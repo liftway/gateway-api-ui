@@ -1,16 +1,30 @@
-/* Gateway API UI — Alpine component. Defined before Alpine boots (non-deferred). */
+/* Gateway API UI. Alpine component, defined before Alpine boots (non-deferred). */
+// localStorage can be unavailable (private windows, blocked storage); never let that break the UI.
+function store(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(key);
+    localStorage.setItem(key, value);
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
 function gatewayUI() {
   return {
     // ---- state ----
-    view: location.hash.replace('#', '') || 'overview',
-    namespace: localStorage.getItem('ns') || 'all',
+    view: 'overview',
+    namespace: store('ns') || 'all',
     routeType: 'all',
     search: '',
     loading: false,
     loaded: false,
-    auto: localStorage.getItem('auto') === '1',
+    auto: store('auto') === '1',
+    loadError: '',
+    sidebarOpen: false,
+    returnHash: '',
+    lastListHash: '',
+    _again: false,
     interval: 15,
-    dark: document.documentElement.classList.contains('dark'),
+    dark: document.documentElement.getAttribute('data-theme') === 'dark',
     toast: '',
 
     ctx: { connected: false },
@@ -34,7 +48,7 @@ function gatewayUI() {
 
     hoverId: null,
     related: new Set(),
-    drawer: { open: false, tab: 'summary', kind: '', name: '', namespace: '', yaml: '', raw: null, loading: false, related: [], relatedLoading: false,
+    drawer: { open: false, tab: 'summary', kind: '', name: '', namespace: '', yaml: '', raw: null, loading: false, error: '', health: '', related: [], relatedLoading: false,
               charts: { loading: false, window: 30, loaded: false, rps: [], p95Ms: [], errorRate: [] } },
     routeMetrics: {},
     editor: { open: false, mode: 'create', tab: 'form', title: '', form: null, formAvailable: true, yaml: '', busy: false, error: '', result: null },
@@ -50,25 +64,111 @@ function gatewayUI() {
 
     // ---- lifecycle ----
     async init() {
-      window.addEventListener('hashchange', () => { this.view = location.hash.replace('#', '') || 'overview'; this.reload(); });
+      window.addEventListener('hashchange', () => this.route());
       // Global ⌘K / Ctrl+K to open the command palette (works regardless of focus).
       window.addEventListener('keydown', (e) => {
         if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); this.openPalette(); }
       });
+      // Load the next page of routes when the window is scrolled near the bottom.
+      window.addEventListener('scroll', () => this.onWindowScroll(), { passive: true });
+      // Follow the OS theme until the user picks one explicitly.
+      if (window.matchMedia) {
+        window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
+          if (!store('theme')) this.applyTheme(e.matches ? 'dark' : 'light');
+        });
+      }
+      await this.boot();
+    },
+
+    async boot() {
+      this.loaded = false; this.loadError = '';
+      const target = this.parseHash();
+      this.view = target.view;
       await this.loadMe();
       if (this.accessDenied()) { this.loaded = true; this.renderIcons(); return; }
       await this.loadContext();
+      if (!this.ctx.connected) { this.loaded = true; this.renderIcons(); return; }
       await this.loadNamespaces();
       await this.reload(true);
       this.setupAuto();
+      this.applyObject(target);
     },
 
     renderIcons() { this.$nextTick(() => window.lucide && window.lucide.createIcons()); },
+    clusterDown() { return this.loaded && !this.ctx.connected; },
+    canWrite() { return !!this.ctx.writeEnabled && this.me.canWrite !== false; },
+    focusContent() { const c = document.getElementById('content'); if (c) c.focus(); },
 
-    go(v) { this.view = v; location.hash = v; this.reload(); },
-    title() {
-      return { overview: 'Overview', topology: 'Topology', gatewayclasses: 'Gateway Classes',
-        gateways: 'Gateways', routes: 'Routes', policies: 'Policies', ai: 'AI Gateway' }[this.view] || 'Gateway API';
+    // ---- hash routing: #/<view>[/<namespace>/<name>][?kind=..&tab=..] ----
+    VIEWS: ['overview', 'topology', 'gatewayclasses', 'gateways', 'routes', 'policies', 'ai'],
+    VIEW_OF_KIND: { GatewayClass: 'gatewayclasses', Gateway: 'gateways', HTTPRoute: 'routes', GRPCRoute: 'routes', TLSRoute: 'routes', TCPRoute: 'routes',
+      AIGatewayRoute: 'ai', SecurityPolicy: 'policies', ClientTrafficPolicy: 'policies', BackendTrafficPolicy: 'policies', BackendSecurityPolicy: 'policies' },
+    parseHash() {
+      let h = location.hash.replace(/^#/, '').replace(/^\//, '');
+      const qi = h.indexOf('?');
+      const q = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
+      if (qi >= 0) h = h.slice(0, qi);
+      let seg = h.split('/').filter(Boolean).map(x => { try { return decodeURIComponent(x); } catch (e) { return x; } });
+      const view = this.VIEWS.includes(seg[0]) ? seg[0] : 'overview';
+      let obj = null;
+      if (view === 'gatewayclasses' && seg[1]) obj = { kind: 'GatewayClass', name: seg[1] };
+      else if (view === 'gateways' && seg[2]) obj = { kind: 'Gateway', namespace: seg[1], name: seg[2] };
+      else if (view === 'ai' && seg[2]) obj = { kind: 'AIGatewayRoute', namespace: seg[1], name: seg[2] };
+      else if (view === 'routes' && seg[2]) obj = { kind: q.get('kind') || 'HTTPRoute', implicit: !q.get('kind'), namespace: seg[1], name: seg[2] };
+      else if (view === 'policies' && seg[2]) obj = { kind: q.get('kind') || 'SecurityPolicy', implicit: !q.get('kind'), namespace: seg[1], name: seg[2] };
+      return { view, obj, tab: q.get('tab') || 'summary' };
+    },
+    objHref(o, tab) {
+      const view = this.VIEW_OF_KIND[o.kind] || 'overview';
+      let path = '#/' + view + '/' + (o.namespace ? encodeURIComponent(o.namespace) + '/' : '') + encodeURIComponent(o.name);
+      const q = new URLSearchParams();
+      if (view === 'policies' || (view === 'routes' && o.kind !== 'HTTPRoute')) q.set('kind', o.kind);
+      if (tab && tab !== 'summary') q.set('tab', tab);
+      const qs = q.toString();
+      return path + (qs ? '?' + qs : '');
+    },
+    viewHref(v) { return '#/' + v; },
+    async route() {
+      const r = this.parseHash();
+      const changed = r.view !== this.view;
+      this.view = r.view;
+      this.sidebarOpen = false;
+      if (!r.obj && this.drawer.open) this.hideDrawer();
+      if (!r.obj) this.lastListHash = location.hash || '#/' + r.view;
+      if (changed && this.ctx.connected) await this.reload();
+      this.applyObject(r);
+      window.scrollTo(0, 0);
+    },
+    applyObject(r) {
+      if (!r.obj) return;
+      const d = this.drawer;
+      if (d.open && d.kind === r.obj.kind && d.name === r.obj.name && d.namespace === (r.obj.namespace || '')) {
+        if (d.tab !== r.tab) this.drawerTab(r.tab, true);
+        return;
+      }
+      if (!d.open) this.returnHash = this.lastListHash || '#/' + r.view;
+      this.loadObject(r.obj, r.tab);
+    },
+    title() { return this.meta().title; },
+    meta() {
+      const m = {
+        overview: ['Dashboard', 'Overview', 'Health of your gateways and routes at a glance.', null],
+        topology: ['Dashboard', 'Topology', 'How classes, gateways, routes and backends connect.', null],
+        gatewayclasses: ['Resources', 'Gateway Classes', 'Controllers registered in the cluster.', this.gatewayClasses.length],
+        gateways: ['Resources', 'Gateways', 'Listeners, addresses and their attached routes.', this.filtered(this.gateways).length],
+        routes: ['Resources', 'Routes', 'HTTP, gRPC, TLS and TCP routes and where they point.', this.routesPage.total],
+        policies: ['Resources', 'Policies', 'Security and traffic policies attached to your resources.', this.policyList().length],
+        ai: ['Resources', 'AI Gateway', 'AI Gateway routes and their model backends.', this.filtered(this.aiRoutes).length],
+      }[this.view] || ['Dashboard', 'Gateway API', '', null];
+      return { group: m[0], title: m[1], desc: m[2], count: m[3] };
+    },
+    methodLabel(m) { return (m && typeof m === 'object') ? [m.service, m.method].filter(Boolean).join('/') || 'method' : String(m); },
+    hasLogo(key) { return ['cilium', 'envoy', 'envoyproxy', 'istio', 'nginx'].includes(key); },
+    healthLabel(h) { return { ok: 'Healthy', warn: 'Warning', error: 'Error' }[h] || 'Unknown'; },
+    policyList() { return this.policyGroups().flatMap(g => g.items); },
+    openSidebar() {
+      this.sidebarOpen = true;
+      this.$nextTick(() => { const a = document.querySelector('#sidebar .nav.active, #sidebar .brand'); a && a.focus(); });
     },
 
     // ---- data loading ----
@@ -106,7 +206,7 @@ function gatewayUI() {
         this.namespaces = (await this.api('/api/namespaces')).namespaces || [];
         // Drop a stale persisted namespace that no longer has any resources.
         if (this.namespace !== 'all' && !this.namespaces.includes(this.namespace)) {
-          this.namespace = 'all'; localStorage.setItem('ns', 'all');
+          this.namespace = 'all'; store('ns', 'all');
         }
       } catch (e) { /* ignore — 'all' still works */ }
     },
@@ -114,9 +214,9 @@ function gatewayUI() {
     qs() { return this.namespace && this.namespace !== 'all' ? `?namespace=${encodeURIComponent(this.namespace)}` : ''; },
 
     async reload(force) {
-      if (this.loading) return;
-      this.loading = true;
-      localStorage.setItem('ns', this.namespace);
+      if (this.loading) { this._again = true; return; }
+      this.loading = true; this.loadError = '';
+      store('ns', this.namespace);
       if (force) { try { await fetch('/api/refresh', { method: 'POST' }); } catch (e) {} }
       try {
         const q = this.qs();
@@ -144,11 +244,12 @@ function gatewayUI() {
         // keep sidebar counts roughly fresh & AI tab visibility
         this.refreshSidebarCounts();
       } catch (e) {
-        this.notify('Load failed: ' + (e.message || e));
+        this.loadError = String(e.message || e);
       } finally {
         this.loading = false; this.loaded = true;
         this.renderIcons();
         if (this.view === 'topology') this.$nextTick(() => this.drawEdges());
+        if (this._again) { this._again = false; this.reload(); }
       }
     },
 
@@ -175,13 +276,17 @@ function gatewayUI() {
       clearInterval(this._timer);
       if (this.auto) this._timer = setInterval(() => this.reload(), this.interval * 1000);
     },
-    toggleAuto() { this.auto = !this.auto; localStorage.setItem('auto', this.auto ? '1' : '0'); this.setupAuto(); this.notify(this.auto ? `Auto-refresh every ${this.interval}s` : 'Auto-refresh off'); },
-    toggleTheme() {
-      this.dark = !this.dark;
-      document.documentElement.classList.toggle('dark', this.dark);
-      localStorage.setItem('theme', this.dark ? 'dark' : 'light');
+    toggleAuto() { this.auto = !this.auto; store('auto', this.auto ? '1' : '0'); this.setupAuto(); this.notify(this.auto ? `Auto-refresh every ${this.interval}s` : 'Auto-refresh off'); },
+    applyTheme(t) {
+      this.dark = t === 'dark';
+      document.documentElement.setAttribute('data-theme', t);
       this.renderIcons();
       if (this.view === 'topology') this.$nextTick(() => this.drawEdges());
+    },
+    toggleTheme() {
+      const t = this.dark ? 'light' : 'dark';
+      store('theme', t);
+      this.applyTheme(t);
     },
 
     // ---- filtering / helpers ----
@@ -225,43 +330,114 @@ function gatewayUI() {
     // ---- detail drawer ----
     DRAWER_KINDS: ['GatewayClass', 'Gateway', 'HTTPRoute', 'GRPCRoute', 'TLSRoute', 'TCPRoute', 'AIGatewayRoute', 'SecurityPolicy', 'ClientTrafficPolicy', 'BackendTrafficPolicy', 'BackendSecurityPolicy'],
     isDrawerKind(kind) { return this.DRAWER_KINDS.includes(kind); },
-    async openObj(o) {
+    // Opening an object is a navigation: the hash is the source of truth (see route()).
+    openObj(o) {
       if (!o || !o.kind) return;
       if (!this.DRAWER_KINDS.includes(o.kind)) {
-        this.notify(o.kind + ' ' + (o.namespace ? o.namespace + '/' : '') + o.name + ' — not a Gateway API object');
+        this.notify(o.kind + ' ' + (o.namespace ? o.namespace + '/' : '') + o.name + ' is not a Gateway API object');
         return;
       }
+      location.hash = this.objHref(o);
+    },
+    async loadObject(o, tab) {
+      if (!this.DRAWER_KINDS.includes(o.kind)) { this.notify('Unknown resource kind: ' + o.kind); return; }
       if (!this.drawer.open) this.lastFocused = document.activeElement;
-      let keepTab = this.drawer.open ? this.drawer.tab : 'summary';
+      let keepTab = tab || (this.drawer.open ? this.drawer.tab : 'summary');
       const isRoute = this.routeKinds.includes(o.kind);
       if (keepTab === 'metrics' && !(isRoute && this.ctx.metricsEnabled)) keepTab = 'summary';
-      this.drawer = { open: true, tab: keepTab, kind: o.kind, name: o.name, namespace: o.namespace || '', yaml: '', raw: null, loading: true, related: [], relatedLoading: true,
-                      charts: { loading: false, window: this.drawer.charts ? this.drawer.charts.window : 30, loaded: false, rps: [], p95Ms: [], errorRate: [] } };
+      if (!['summary', 'metrics', 'related', 'yaml'].includes(keepTab)) keepTab = 'summary';
+      const win = this.drawer.charts ? this.drawer.charts.window : 30;
+      this.drawer = { open: true, tab: keepTab, kind: o.kind, name: o.name, namespace: o.namespace || '', yaml: '', raw: null, loading: true, error: '', health: '', related: [], relatedLoading: true,
+                      charts: { loading: false, window: win, loaded: false, rps: [], p95Ms: [], errorRate: [] } };
+      const token = this._drawerToken = (this._drawerToken || 0) + 1;
       this.renderIcons();
       if (keepTab === 'metrics') this.loadCharts();
       this.$nextTick(() => this.$refs.drawerClose && this.$refs.drawerClose.focus());
-      const q = o.namespace ? `&namespace=${encodeURIComponent(o.namespace)}` : '';
-      const base = `kind=${encodeURIComponent(o.kind)}&name=${encodeURIComponent(o.name)}${q}`;
-      try {
-        const d = await this.api('/api/object?' + base);
-        this.drawer.raw = d.raw; this.drawer.yaml = d.yaml;
-      } catch (e) { this.drawer.yaml = '# ' + (e.message || e); }
-      finally { this.drawer.loading = false; this.renderIcons(); }
+      const kinds = o.implicit && isRoute ? this.routeKinds : [o.kind];
+      let found = null, lastErr = null;
+      for (const kind of kinds) {
+        const q = o.namespace ? `&namespace=${encodeURIComponent(o.namespace)}` : '';
+        const base = `kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(o.name)}${q}`;
+        try { found = { kind, base, d: await this.api('/api/object?' + base) }; break; }
+        catch (e) { lastErr = e; if (this._drawerToken !== token) return; }
+      }
+      if (this._drawerToken !== token) return;  // superseded by another navigation
+      if (!found) {
+        this.drawer.error = String(lastErr && lastErr.message || lastErr || 'not found');
+        this.drawer.loading = false; this.drawer.relatedLoading = false; this.renderIcons();
+        return;
+      }
+      this.drawer.kind = found.kind;
+      this.drawer.raw = found.d.raw; this.drawer.yaml = found.d.yaml;
+      this.drawer.health = this.drawerHealth();
+      this.drawer.loading = false; this.renderIcons();
       // related loads in the background so the Related tab is ready when clicked
-      this.api('/api/related?' + base)
-        .then(d => { this.drawer.related = d.items; })
-        .catch(() => { this.drawer.related = []; })
-        .finally(() => { this.drawer.relatedLoading = false; this.renderIcons(); });
+      this.api('/api/related?' + found.base)
+        .then(d => { if (this._drawerToken === token) this.drawer.related = d.items; })
+        .catch(() => { if (this._drawerToken === token) this.drawer.related = []; })
+        .finally(() => { if (this._drawerToken === token) { this.drawer.relatedLoading = false; this.renderIcons(); } });
     },
+    problemCounts() {
+      const p = this.overview.problems || [];
+      return { fix: p.filter(x => x.health === 'error' || x.health === 'warn').length, unknown: p.filter(x => x.health === 'unknown').length };
+    },
+    // Rows for one problem: prefers details[] (listener-aware, with message), falls back to reasons[].
+    problemRows(p) {
+      if (p.details && p.details.length) {
+        return p.details.map(d => ({
+          text: d.type ? (d.listener ? 'listener ' + d.listener + ' \u00b7 ' : '') + d.type + ': ' + (d.reason || d.status) : (d.reason || 'Condition not met'),
+          msg: d.message || '',
+        }));
+      }
+      const r = (p.reasons || []).map(t => ({ text: t, msg: '' }));
+      if (r.length) return r;
+      return [{ text: p.health === 'unknown' ? 'Not reported by a controller' : 'Condition not met', msg: '' }];
+    },
+    // Listeners of the open Gateway with their own conditions (status.listeners is the source of listenerConditions).
+    gatewayListeners() {
+      const raw = this.drawer.raw || {};
+      const st = {};
+      for (const s of ((raw.status || {}).listeners || [])) st[s.name] = s;
+      return ((raw.spec || {}).listeners || []).map(l => {
+        const s = st[l.name] || {};
+        const conds = (s.conditions || []);
+        const bad = conds.some(c => c.status === 'False');
+        const unk = !conds.length || conds.some(c => c.status === 'Unknown');
+        return { name: l.name, protocol: l.protocol, port: l.port, hostname: l.hostname || '',
+                 attachedRoutes: s.attachedRoutes ?? 0, conds,
+                 health: bad ? 'error' : (unk ? 'unknown' : 'ok') };
+      });
+    },
+    drawerHealth() {
+      if (this.drawer.kind === 'Gateway') {
+        const ls = this.gatewayListeners();
+        if (ls.some(l => l.health === 'error')) return 'error';
+      }
+      const c = this.drawerCondList();
+      if (!c.length) return 'unknown';
+      const bad = c.filter(x => x.status === 'False');
+      if (!bad.length) return 'ok';
+      return bad.some(x => /Accepted|ResolvedRefs|Programmed/.test(x.type)) ? 'error' : 'warn';
+    },
+    drawerCondList() {
+      const own = this.drawer.raw?.status?.conditions;
+      return own && own.length ? own : this.drawerConds();
+    },
+    yamlLines() { return this.drawer.yaml ? this.drawer.yaml.replace(/\n$/, '').split('\n') : []; },
     drawerConds() {
       // routes carry conditions under status.parents[].conditions
       const parents = this.drawer.raw?.status?.parents || [];
-      return parents.flatMap(p => (p.conditions || []).map(c => ({ ...c, controller: p.controllerName })));
+      return parents.flatMap(p => (p.conditions || []).map(c => ({ ...c, controller: p.controllerName, parent: p.parentRef ? p.parentRef.name : '' })));
     },
     drawerIsRoute() { return this.routeKinds.includes(this.drawer.kind); },
-    drawerTab(tab) {
+    drawerTab(tab, fromHash) {
       this.drawer.tab = tab; this.renderIcons();
       if (tab === 'metrics' && !this.drawer.charts.loaded) this.loadCharts();
+      if (!fromHash) {
+        // keep the tab in the URL without adding history entries
+        const href = this.objHref({ kind: this.drawer.kind, name: this.drawer.name, namespace: this.drawer.namespace }, tab);
+        try { history.replaceState(null, '', href); } catch (e) { /* ignore */ }
+      }
     },
     async loadCharts() {
       const d = this.drawer;
@@ -290,7 +466,7 @@ function gatewayUI() {
       const fmt = opts.fmt || (v => '' + Math.round(v));
       if (!points || points.length < 2) return '<div class="chart-empty">no data in this window</div>';
       const W = 560, H = 150, padL = 46, padR = 10, padT = 10, padB = 20;
-      const color = opts.color || '#6366f1';
+      const color = 'currentColor';  // set per chart through the .c-* classes (design tokens)
       const t0 = points[0][0], t1 = points[points.length - 1][0];
       let ymax = this._niceMax(Math.max(...points.map(p => p[1]), opts.floor || 0));
       const plotW = W - padL - padR, plotH = H - padT - padB;
@@ -348,16 +524,16 @@ function gatewayUI() {
         this.counts.routes = d.total;
         this.loadRouteMetricsFor(d.items);
       } catch (e) {
-        this.notify('Load failed: ' + (e.message || e));
+        this.loadError = String(e.message || e);
       } finally { this.routesPage.loading = false; this.renderIcons(); }
     },
     loadMoreRoutes() {
       if (this.routesPage.hasMore && !this.routesPage.loading) this.loadRoutes(false);
     },
-    onContentScroll(e) {
+    onWindowScroll() {
       if (this.view !== 'routes' || !this.routesPage.hasMore || this.routesPage.loading) return;
-      const el = e.target;
-      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 320) this.loadMoreRoutes();
+      const el = document.documentElement;
+      if (window.scrollY + window.innerHeight >= el.scrollHeight - 320) this.loadMoreRoutes();
     },
 
     // ---- route traffic metrics (Prometheus), scoped to the visible page ----
@@ -568,11 +744,13 @@ function gatewayUI() {
       const form = this.blankForm();
       this.editor = { open: true, mode: 'create', tab: 'form', formAvailable: true,
         title: 'New route', form, raw: null, yaml: '', busy: false, error: '', result: null };
+      this._editorReturn = document.activeElement;
       this.formServices = { ns: '', items: [], loading: false };
       this.loadFormNamespaces();
       this.loadFormGateways();
       this.ensureFormServices();
       this.renderIcons();
+      this.focusFirst('#f-name');
     },
     securityPolicyTemplate() {
       const ns = this.namespace !== 'all' ? this.namespace : 'default';
@@ -599,6 +777,7 @@ function gatewayUI() {
       if (!this.ctx.writeEnabled) return;
       this.editor = { open: true, mode: 'create', tab: 'yaml', formAvailable: false,
         title, form: this.blankForm(), raw: null, yaml: template, busy: false, error: '', result: null };
+      this._editorReturn = document.activeElement;
       this.renderIcons();
       this.$nextTick(() => this.$refs.editorArea && this.$refs.editorArea.focus());
     },
@@ -609,14 +788,21 @@ function gatewayUI() {
         title: 'Edit ' + this.drawer.kind + ' · ' + this.drawer.name,
         form: canForm ? this.objToForm(raw) : this.blankForm(), raw,
         yaml: this.drawer.yaml || '', busy: false, error: '', result: null };
+      this._editorReturn = document.activeElement;
       this.formServices = { ns: '', items: [], loading: false };
       this.loadFormNamespaces();
       this.loadFormGateways();
       if (canForm) this.ensureFormServices();
       this.renderIcons();
-      if (!canForm) this.$nextTick(() => this.$refs.editorArea && this.$refs.editorArea.focus());
+      if (canForm) this.focusFirst('#f-name');
+      else this.$nextTick(() => this.$refs.editorArea && this.$refs.editorArea.focus());
     },
-    closeEditor() { this.editor.open = false; },
+    focusFirst(sel) { this.$nextTick(() => { const el = document.querySelector(sel); el && el.focus(); }); },
+    closeEditor() {
+      this.editor.open = false;
+      const back = this._editorReturn; this._editorReturn = null;
+      this.$nextTick(() => { if (back && back.focus && document.contains(back)) back.focus(); });
+    },
     async applyEditor() {
       if (this.editor.tab === 'form') this.editor.yaml = this.formToYaml();
       this.editor.busy = true; this.editor.error = ''; this.editor.result = null;
@@ -628,7 +814,7 @@ function gatewayUI() {
         if (!r.ok) throw new Error(data.detail || r.statusText);
         this.editor.result = data.results || [];
         const verbs = this.editor.result.map(x => `${x.action} ${x.kind}/${x.name}`).join(', ');
-        this.notify('✓ ' + (verbs || 'applied'));
+        this.notify('Applied ' + (verbs || 'manifest'));
         this.editor.open = false;
         await this.reload(true);
       } catch (e) {
@@ -638,10 +824,17 @@ function gatewayUI() {
     deleteObj(o) {
       // open the in-app confirmation dialog (no native confirm())
       if (!this.ctx.writeEnabled || !o) return;
+      this._confirmReturn = document.activeElement;
       this.confirm = { open: true, target: o, busy: false };
       this.renderIcons();
+      this.$nextTick(() => this.$refs.confirmCancel && this.$refs.confirmCancel.focus());
     },
-    closeConfirm() { if (!this.confirm.busy) this.confirm.open = false; },
+    closeConfirm() {
+      if (this.confirm.busy) return;
+      this.confirm.open = false;
+      const back = this._confirmReturn; this._confirmReturn = null;
+      this.$nextTick(() => { if (back && back.focus && document.contains(back)) back.focus(); });
+    },
     async confirmDelete() {
       const o = this.confirm.target;
       if (!o) return;
@@ -654,7 +847,7 @@ function gatewayUI() {
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(data.detail || r.statusText);
         this.confirm.open = false;
-        this.notify('🗑 Deleted ' + label);
+        this.notify('Deleted ' + label);
         this.closeDrawer();
         await this.reload(true);
       } catch (e) {
@@ -709,16 +902,22 @@ function gatewayUI() {
           y: r.top - wrapRect.top + wrap.scrollTop + r.height / 2,
         };
       };
-      let paths = '';
+      const NS = 'http://www.w3.org/2000/svg';
+      svg.replaceChildren();
       for (const e of (this.graph.edges || [])) {
         const s = document.getElementById('node-' + this.cssId(e.source));
         const t = document.getElementById('node-' + this.cssId(e.target));
         if (!s || !t) continue;
         const a = pt(s, 'r'), b = pt(t, 'l');
         const mx = (a.x + b.x) / 2;
-        paths += `<path id="edge-${this.cssId(e.source)}__${this.cssId(e.target)}" d="M${a.x},${a.y} C${mx},${a.y} ${mx},${b.y} ${b.x},${b.y}" fill="none" stroke="var(--border-strong)" stroke-width="1.5"/>`;
+        const p = document.createElementNS(NS, 'path');
+        p.id = `edge-${this.cssId(e.source)}__${this.cssId(e.target)}`;
+        p.setAttribute('d', `M${a.x},${a.y} C${mx},${a.y} ${mx},${b.y} ${b.x},${b.y}`);
+        p.setAttribute('fill', 'none');
+        p.style.stroke = 'var(--control-border)';
+        p.setAttribute('stroke-width', '1.5');
+        svg.appendChild(p);
       }
-      svg.innerHTML = paths;
     },
     highlightEdges() {
       const svg = this.$refs.edges; if (!svg) return;
@@ -726,7 +925,7 @@ function gatewayUI() {
         const [s, t] = p.id.replace('edge-', '').split('__');
         const on = this.hoverId && this.related.size;
         const active = on && this.isRelatedEdge(s, t);
-        p.setAttribute('stroke', active ? 'var(--brand)' : 'var(--border-strong)');
+        p.style.stroke = active ? 'var(--accent)' : 'var(--control-border)';
         p.setAttribute('stroke-width', active ? '2.5' : '1.5');
         p.setAttribute('opacity', on ? (active ? '1' : '0.15') : '1');
       }
@@ -739,22 +938,30 @@ function gatewayUI() {
     },
 
     // ---- drawer close / esc / focus trap ----
-    closeDrawer() {
+    hideDrawer() {
       this.drawer.open = false;
-      this.$nextTick(() => { if (this.lastFocused && this.lastFocused.focus) this.lastFocused.focus(); });
+      this._drawerToken = (this._drawerToken || 0) + 1;
+      this.$nextTick(() => { if (this.lastFocused && this.lastFocused.focus && document.contains(this.lastFocused)) this.lastFocused.focus(); });
+    },
+    closeDrawer() {
+      this.hideDrawer();
+      const back = this.returnHash || ('#/' + this.view);
+      if (location.hash !== back) location.hash = back;
     },
     onEscape() {
       if (this.confirm.open) this.closeConfirm();
       else if (this.palette.open) this.closePalette();
       else if (this.editor.open) this.closeEditor();
+      else if (this.sidebarOpen) this.sidebarOpen = false;
       else if (this.drawer.open) this.closeDrawer();
     },
     trapTab(e) {
       const root = e.currentTarget;
-      const f = root.querySelectorAll('a[href],button:not([disabled]),input,select,textarea,[tabindex]:not([tabindex="-1"])');
+      const f = [...root.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select,textarea,summary,[tabindex]:not([tabindex="-1"])')]
+        .filter(el => el.offsetParent !== null);
       if (!f.length) return;
       const first = f[0], last = f[f.length - 1];
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      if (e.shiftKey && (document.activeElement === first || !root.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     },
 
@@ -786,14 +993,15 @@ function gatewayUI() {
 
     // ---- command palette ----
     async openPalette() {
-      this.lastFocused = document.activeElement;
+      this._palReturn = document.activeElement;
       this.palette.open = true; this.palette.q = ''; this.palette.sel = 0;
       this.$nextTick(() => { this.$refs.paletteInput && this.$refs.paletteInput.focus(); this.renderIcons(); });
       try { this.palette.items = (await this.api('/api/index')).items || []; this.renderIcons(); } catch (e) {}
     },
     closePalette() {
       this.palette.open = false;
-      this.$nextTick(() => { if (this.lastFocused && this.lastFocused.focus) this.lastFocused.focus(); });
+      const back = this._palReturn; this._palReturn = null;
+      this.$nextTick(() => { if (back && back.focus && document.contains(back)) back.focus(); });
     },
     paletteResults() {
       const q = this.palette.q.trim().toLowerCase();
@@ -824,7 +1032,7 @@ function gatewayUI() {
 
     // ---- clipboard + time ----
     copy(text, label) {
-      const done = () => this.notify((label || 'Copied') + ' ✓');
+      const done = () => this.notify(label || 'Copied');
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(done).catch(() => this.notify('Copy failed'));
       } else {
@@ -846,10 +1054,13 @@ function gatewayUI() {
       return 'just now';
     },
 
+    fullDate(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      return isNaN(d) ? '' : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+    },
+
     notify(msg) { this.toast = msg; clearTimeout(this._toast); this._toast = setTimeout(() => this.toast = '', 2600); },
   };
 }
 
-// persist namespace selection
-document.addEventListener('alpine:init', () => {});
-window.addEventListener('beforeunload', () => {});

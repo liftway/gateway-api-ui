@@ -1,655 +1,754 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Gateway API UI</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='6' fill='%236366f1'/><g stroke='white' stroke-width='1.7' stroke-linecap='round' fill='none'><path d='M6.4 12C11 9.4 12.4 6.9 16.6 6.4'/><path d='M6.8 12H16'/><path d='M6.4 12C11 14.6 12.4 17.1 16.6 17.6'/></g><g fill='white'><circle cx='4.8' cy='12' r='2.4'/><circle cx='18.2' cy='6.4' r='1.7'/><circle cx='18.2' cy='12' r='1.7'/><circle cx='18.2' cy='17.6' r='1.7'/></g></svg>" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <meta name="description" content="Dashboard for the Kubernetes Gateway API, from the makers of Liftway." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/app.css" />
-  <script>
-    // Apply saved theme before first paint. Default: light (dark sidebar) like the design.
-    if (localStorage.getItem('theme') === 'dark') document.documentElement.classList.add('dark');
-  </script>
-  <!-- Alpine + Lucide vendored locally; Inter falls back to system-ui if offline. -->
+  <!-- Alpine + Lucide are vendored locally; fonts are self-hosted. Nothing is loaded from another origin. -->
   <script src="/vendor/lucide.min.js"></script>
   <script src="/app.js"></script>
   <script defer src="/vendor/alpine.min.js"></script>
 </head>
 <body x-data="gatewayUI()" x-init="init()" x-cloak @keydown.escape="onEscape()">
-<a href="#content" class="skip-link">Skip to content</a>
-<div class="app">
+<a href="#content" class="skip-link" @click.prevent="focusContent()">Skip to content</a>
 
-  <!-- ===================== Sidebar ===================== -->
-  <aside class="sidebar">
-    <button class="brand" @click="go('overview')" title="Go to Overview" aria-label="Go to Overview">
-      <div class="brand-logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M6.4 12C11 9.4 12.4 6.9 16.6 6.4"/>
-          <path d="M6.8 12H16" opacity=".9"/>
-          <path d="M6.4 12C11 14.6 12.4 17.1 16.6 17.6"/>
-          <circle cx="4.8" cy="12" r="2.4" fill="#fff" stroke="none"/>
-          <circle cx="18.2" cy="6.4" r="1.7" fill="#fff" stroke="none"/>
-          <circle cx="18.2" cy="12" r="1.7" fill="#fff" stroke="none" opacity=".9"/>
-          <circle cx="18.2" cy="17.6" r="1.7" fill="#fff" stroke="none"/>
-        </svg>
-      </div>
-      <div style="text-align:left">
-        <h1>Gateway API</h1>
-        <p>Gateway API dashboard</p>
-      </div>
+<!-- ===================== Sidebar ===================== -->
+<aside class="sidebar" :class="sidebarOpen && 'open'" id="sidebar" aria-label="Sidebar" @keydown.tab="sidebarOpen && trapTab($event)">
+  <a class="brand" href="#/overview" aria-label="Gateway API UI, go to Overview" @click="sidebarOpen=false">
+    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8"/><path d="M11 11h10v10M11 21 21 11"/></svg>
+    <span>Gateway API UI</span>
+  </a>
+  <button class="palette-open" type="button" @click="sidebarOpen=false; openPalette()" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
+    <i data-lucide="search"></i><span>Search…</span><kbd>⌘K</kbd>
+  </button>
+
+  <nav class="sidebar-nav" aria-label="Main navigation">
+    <section class="nav-group" aria-labelledby="g-dash">
+      <h2 class="nav-group-title" id="g-dash">Dashboard</h2>
+      <a class="nav" href="#/overview" :class="view==='overview' && 'active'" :aria-current="view==='overview' ? 'page' : null" @click="sidebarOpen=false">
+        <i data-lucide="layout-dashboard"></i><span class="nav-label">Overview</span>
+      </a>
+      <a class="nav" href="#/topology" :class="view==='topology' && 'active'" :aria-current="view==='topology' ? 'page' : null" @click="sidebarOpen=false">
+        <i data-lucide="git-fork"></i><span class="nav-label">Topology</span>
+      </a>
+    </section>
+    <section class="nav-group" aria-labelledby="g-res">
+      <h2 class="nav-group-title" id="g-res">Resources</h2>
+      <a class="nav" href="#/gatewayclasses" :class="view==='gatewayclasses' && 'active'" :aria-current="view==='gatewayclasses' ? 'page' : null" @click="sidebarOpen=false">
+        <i data-lucide="box"></i><span class="nav-label">Gateway Classes</span><span class="nav-count" x-text="counts.gatewayClasses"></span>
+      </a>
+      <a class="nav" href="#/gateways" :class="view==='gateways' && 'active'" :aria-current="view==='gateways' ? 'page' : null" @click="sidebarOpen=false">
+        <i data-lucide="door-open"></i><span class="nav-label">Gateways</span>
+        <span class="nav-flag" :class="navHealth('gateways')" x-show="navHealth('gateways')" :title="navProblems('gateways')+' need attention'"></span>
+        <span class="sr-only" x-show="navHealth('gateways')" x-text="navProblems('gateways')+' need attention'"></span>
+        <span class="nav-count" x-text="counts.gateways"></span>
+      </a>
+      <a class="nav" href="#/routes" :class="view==='routes' && 'active'" :aria-current="view==='routes' ? 'page' : null" @click="sidebarOpen=false">
+        <i data-lucide="route"></i><span class="nav-label">Routes</span>
+        <span class="nav-flag" :class="navHealth('routes')" x-show="navHealth('routes')" :title="navProblems('routes')+' need attention'"></span>
+        <span class="sr-only" x-show="navHealth('routes')" x-text="navProblems('routes')+' need attention'"></span>
+        <span class="nav-count" x-text="counts.routes"></span>
+      </a>
+      <a class="nav" href="#/policies" :class="view==='policies' && 'active'" :aria-current="view==='policies' ? 'page' : null" x-show="policiesAvailable" @click="sidebarOpen=false">
+        <i data-lucide="shield-check"></i><span class="nav-label">Policies</span><span class="nav-count" x-text="counts.policies || 0"></span>
+      </a>
+      <a class="nav" href="#/ai" :class="view==='ai' && 'active'" :aria-current="view==='ai' ? 'page' : null" x-show="aiAvailable" @click="sidebarOpen=false">
+        <i data-lucide="sparkles"></i><span class="nav-label">AI Gateway</span><span class="nav-count" x-text="aiRoutes.length"></span>
+      </a>
+    </section>
+  </nav>
+
+  <div class="sidebar-status">
+    <div class="system-status" role="status" aria-live="polite">
+      <span class="status-dot" :class="ctx.connected ? 'ok' : 'bad'" aria-hidden="true"></span>
+      <span class="status-copy">
+        <strong x-text="ctx.connected ? 'Cluster connected' : 'Cluster unreachable'"></strong>
+        <small x-text="ctx.context || (ctx.connected ? (ctx.inCluster ? 'in-cluster' : 'cluster') : 'no connection')"></small>
+        <small x-show="ctx.connected && ctx.serverVersion" x-text="'Kubernetes ' + ctx.serverVersion"></small>
+        <span class="status-badges" x-show="ctx.connected">
+          <span class="badge plain" x-show="!ctx.writeEnabled || !canWrite()"><i data-lucide="eye"></i>Read-only</span>
+          <span class="badge write plain" x-show="canWrite()"><i data-lucide="pencil"></i>Write</span>
+        </span>
+      </span>
+    </div>
+    <div class="byline">
+      <span>by</span><a href="https://liftway.dev" target="_blank" rel="noopener noreferrer">Liftway</a>
+    </div>
+  </div>
+</aside>
+<div class="sidebar-scrim" x-show="sidebarOpen" x-cloak @click="sidebarOpen=false"></div>
+
+<!-- ===================== Main ===================== -->
+<div class="main">
+  <header class="topbar">
+    <button class="icon-button menu-btn" type="button" @click="openSidebar()" aria-label="Open menu" title="Open menu" aria-controls="sidebar" :aria-expanded="sidebarOpen">
+      <i data-lucide="menu"></i>
     </button>
-
-    <!-- Cluster / context card -->
-    <div class="cluster-card">
-      <div class="cluster-top">
-        <span class="cluster-icon"><i :data-lucide="ctx.inCluster ? 'server' : 'laptop'"></i></span>
-        <div style="min-width:0;flex:1">
-          <div class="cluster-name" x-text="ctx.context || (ctx.connected ? 'cluster' : 'disconnected')"></div>
-          <div class="cluster-sub" x-text="ctx.inCluster ? 'in-cluster · ServiceAccount' : 'local · kubeconfig'"></div>
-        </div>
-        <span class="ctx-dot" :class="!ctx.connected && 'off'" :title="ctx.connected ? 'connected' : 'disconnected'"></span>
-      </div>
-      <div class="cluster-meta">
-        <span class="mchip" x-show="ctx.serverVersion"><i data-lucide="boxes"></i> k8s <span x-text="ctx.serverVersion"></span></span>
-        <span class="mchip" x-show="!ctx.writeEnabled"><i data-lucide="eye"></i> read-only</span>
-        <span class="mchip mchip--write" x-show="ctx.writeEnabled"><i data-lucide="pencil"></i> write</span>
-        <span class="mchip" x-show="namespace!=='all'"><i data-lucide="layers"></i> <span x-text="namespace"></span></span>
-      </div>
-      <div x-show="ctx.error" class="ctx-err" x-text="ctx.error"></div>
-    </div>
-
-    <div class="sidebar-scroll">
-    <nav class="nav" aria-label="Primary">
-      <div class="nav-label">Dashboard</div>
-      <button class="nav-item" :class="view==='overview' && 'active'" :aria-current="view==='overview' ? 'page' : false" @click="go('overview')">
-        <i data-lucide="layout-dashboard"></i> Overview
-      </button>
-      <button class="nav-item" :class="view==='topology' && 'active'" :aria-current="view==='topology' ? 'page' : false" @click="go('topology')">
-        <i data-lucide="git-fork"></i> Topology
-      </button>
-
-      <div class="nav-label">Resources</div>
-      <button class="nav-item" :class="view==='gatewayclasses' && 'active'" :aria-current="view==='gatewayclasses' ? 'page' : false" @click="go('gatewayclasses')">
-        <i data-lucide="box"></i> Gateway Classes <span class="count" x-text="counts.gatewayClasses"></span>
-      </button>
-      <button class="nav-item" :class="view==='gateways' && 'active'" :aria-current="view==='gateways' ? 'page' : false" @click="go('gateways')">
-        <i data-lucide="door-open"></i> Gateways
-        <span class="nav-dot" :class="navHealth('gateways')" x-show="navHealth('gateways')" :title="navProblems('gateways')+' need attention'"></span>
-        <span class="count" x-text="counts.gateways"></span>
-      </button>
-      <button class="nav-item" :class="view==='routes' && 'active'" :aria-current="view==='routes' ? 'page' : false" @click="go('routes')">
-        <i data-lucide="route"></i> Routes
-        <span class="nav-dot" :class="navHealth('routes')" x-show="navHealth('routes')" :title="navProblems('routes')+' need attention'"></span>
-        <span class="count" x-text="counts.routes"></span>
-      </button>
-      <button class="nav-item" :class="view==='policies' && 'active'" :aria-current="view==='policies' ? 'page' : false" @click="go('policies')" x-show="policiesAvailable">
-        <i data-lucide="shield-check"></i> Policies <span class="count" x-text="counts.policies || 0"></span>
-      </button>
-      <button class="nav-item" :class="view==='ai' && 'active'" :aria-current="view==='ai' ? 'page' : false" @click="go('ai')" x-show="aiAvailable">
-        <i data-lucide="sparkles"></i> AI Gateway <span class="count" x-text="aiRoutes.length"></span>
-      </button>
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <span x-text="meta().group"></span>
+      <i data-lucide="chevron-right"></i>
+      <strong x-text="meta().title"></strong>
     </nav>
+    <div class="progress" x-show="loading" role="progressbar" aria-label="Loading"></div>
 
-    <!-- Providers (controllers) detected in the cluster -->
-    <div x-show="providers.length">
-      <div class="nav-label">Providers</div>
-      <div class="providers">
-        <template x-for="p in providers" :key="p.key">
-          <div class="provider" style="cursor:pointer" role="button" tabindex="0"
-               :style="'--c:'+p.color+';--pc:'+p.color" :title="(p.controllers||[]).join('\n')" :aria-label="p.name+' provider'"
-               @click="go('gatewayclasses')" @keydown.enter="go('gatewayclasses')" @keydown.space.prevent="go('gatewayclasses')">
-            <span class="prov-logo">
-              <img :src="'/vendor/logos/'+p.key+'.svg'" alt="" @error="$el.remove()" />
-              <span x-text="(p.name||'?').charAt(0)"></span>
-            </span>
-            <div style="min-width:0">
-              <div class="prov-name" x-text="p.name"></div>
-              <div class="prov-sub"><span x-text="p.gateways"></span> gateway<span x-show="p.gateways!==1">s</span> · <span x-text="p.classes"></span> class<span x-show="p.classes!==1">es</span></div>
-            </div>
-            <i data-lucide="chevron-right" style="width:15px;height:15px;color:var(--text-faint);margin-left:auto;flex-shrink:0"></i>
-          </div>
-        </template>
-      </div>
-    </div>
-    </div>
-
-    <div class="sidebar-foot">
-      <div class="user-row" x-show="me.authEnabled">
-        <span class="user-avatar" x-text="userInitials()"></span>
-        <div style="min-width:0;flex:1">
-          <div class="user-name" x-text="me.name || me.username || 'Unknown'"></div>
-          <div class="user-sub" x-text="me.username && me.email ? me.email : (me.email || '')"></div>
-        </div>
-        <button class="icon-btn" @click="logout()" title="Log out" aria-label="Log out"><i data-lucide="log-out"></i></button>
-      </div>
-      <div class="health-bar">
-        <button class="health-seg ok" title="Healthy — open overview" @click="go('overview')"><span class="hdot"></span> <span class="hn" x-text="healthTotals().ok"></span></button>
-        <button class="health-seg warn" :class="healthTotals().warn>0 && 'has'" title="Warnings — open overview" @click="go('overview')"><span class="hdot"></span> <span class="hn" x-text="healthTotals().warn"></span></button>
-        <button class="health-seg error" :class="healthTotals().error>0 && 'has'" title="Errors — view problems" @click="go('overview')"><span class="hdot"></span> <span class="hn" x-text="healthTotals().error"></span></button>
-      </div>
-    </div>
-  </aside>
-
-  <!-- ===================== Main ===================== -->
-  <main class="main">
-    <header class="topbar">
-      <h2 x-text="title()"></h2>
-      <div class="progress" x-show="loading" role="progressbar" aria-label="Loading"></div>
-      <div class="spacer"></div>
-
-      <button class="kbd-btn" @click="openPalette()" aria-label="Search all resources" title="Search all resources">
-        <i data-lucide="search"></i> <span class="hide-sm">Search</span> <kbd>⌘K</kbd>
-      </button>
-
-      <div class="field hide-sm" x-show="view!=='gatewayclasses' && view!=='topology'">
+    <div class="header-tools">
+      <label class="search-field" x-show="view!=='overview' && view!=='topology'">
+        <span class="sr-only" x-text="view==='routes' ? 'Search routes' : 'Filter this view'"></span>
         <i data-lucide="filter"></i>
-        <input class="input" :placeholder="view==='routes' ? 'Search routes…' : 'Filter this view…'" x-model="search"
-               @input.debounce.350ms="view==='routes' && loadRoutes(true)" aria-label="Filter current view" />
-      </div>
+        <input class="input" type="search" :placeholder="view==='routes' ? 'Search routes…' : 'Filter this view…'" x-model="search"
+               @input.debounce.350ms="view==='routes' && loadRoutes(true)" />
+      </label>
 
-      <div class="ns-picker" @keydown.escape="nsPicker.open=false" @click.outside="nsPicker.open=false">
-        <button class="ns-trigger" @click="toggleNsPicker()" :aria-expanded="nsPicker.open" aria-haspopup="listbox" aria-label="Filter by namespace">
+      <div class="ns-picker" @keydown.escape.stop="nsPicker.open=false" @click.outside="nsPicker.open=false">
+        <button class="ns-trigger" type="button" @click="toggleNsPicker()" :aria-expanded="nsPicker.open" aria-haspopup="listbox" aria-label="Filter by namespace">
           <i data-lucide="layers"></i>
           <span class="ns-cur" x-text="namespace==='all' ? 'All namespaces' : namespace"></span>
-          <i data-lucide="chevron-down" class="chev"></i>
+          <i data-lucide="chevron-down"></i>
         </button>
-        <div class="ns-pop" x-show="nsPicker.open" role="listbox"
+        <div class="ns-pop" x-show="nsPicker.open" x-cloak role="listbox" aria-label="Namespaces"
              x-transition:enter="fade-enter" x-transition:enter-start="fade-from" x-transition:enter-end="fade-to">
           <div class="ns-search">
             <i data-lucide="search"></i>
-            <input x-ref="nsInput" x-model="nsPicker.q" @input="nsPicker.sel=0" placeholder="Filter namespaces…"
-                   aria-label="Filter namespaces"
+            <input x-ref="nsInput" x-model="nsPicker.q" @input="nsPicker.sel=0" placeholder="Filter namespaces…" aria-label="Filter namespaces"
                    @keydown.arrow-down.prevent="nsMove(1)" @keydown.arrow-up.prevent="nsMove(-1)" @keydown.enter.prevent="nsEnter()" />
           </div>
           <div class="ns-list">
-            <button class="ns-opt" :class="[namespace==='all' && 'sel', nsPicker.sel===0 && 'active']" @click="nsSelect('all')" @mouseenter="nsPicker.sel=0">
-              <i data-lucide="globe" style="width:14px;height:14px;color:var(--text-faint)"></i> All namespaces
-              <i data-lucide="check" class="check" x-show="namespace==='all'"></i>
+            <button class="ns-opt" type="button" role="option" :aria-selected="namespace==='all'" :class="[namespace==='all' && 'sel', nsPicker.sel===0 && 'active']" @click="nsSelect('all')" @mouseenter="nsPicker.sel=0">
+              <i data-lucide="globe"></i> All namespaces
+              <span class="check" x-show="namespace==='all'"><i data-lucide="check"></i></span>
             </button>
             <template x-for="(ns,i) in nsResults()" :key="ns">
-              <button class="ns-opt" :class="[namespace===ns && 'sel', nsPicker.sel===i+1 && 'active']" @click="nsSelect(ns)" @mouseenter="nsPicker.sel=i+1">
-                <span class="ns-mono" x-text="ns"></span>
-                <i data-lucide="check" class="check" x-show="namespace===ns"></i>
+              <button class="ns-opt" type="button" role="option" :aria-selected="namespace===ns" :class="[namespace===ns && 'sel', nsPicker.sel===i+1 && 'active']" @click="nsSelect(ns)" @mouseenter="nsPicker.sel=i+1">
+                <span class="mono" x-text="ns"></span>
+                <span class="check" x-show="namespace===ns"><i data-lucide="check"></i></span>
               </button>
             </template>
             <template x-if="!nsResults().length"><div class="ns-empty" x-text="namespaces.length ? 'No namespace matches' : 'No namespaces with Gateway API resources'"></div></template>
           </div>
-          <div class="ns-foot"><span x-text="namespaces.length + ' namespace(s) with resources'"></span></div>
+          <div class="ns-foot" x-text="namespaces.length + ' namespace(s) with resources'"></div>
         </div>
       </div>
 
-      <div class="field hide-sm" x-show="view==='routes'">
-        <select class="select" x-model="routeType" @change="loadRoutes(true)">
+      <label x-show="view==='routes'">
+        <span class="sr-only">Route type</span>
+        <select class="select select-sm" x-model="routeType" @change="loadRoutes(true)">
           <option value="all">All routes</option>
           <option value="http">HTTP</option>
           <option value="grpc">GRPC</option>
           <option value="tls">TLS</option>
           <option value="tcp">TCP</option>
         </select>
-      </div>
+      </label>
 
-      <button class="btn btn--primary btn--sm" x-show="ctx.writeEnabled" @click="openCreate()" title="Create a resource">
-        <i data-lucide="plus"></i> <span class="hide-sm">New route</span>
-      </button>
-
-      <button class="icon-btn" :class="auto && 'on'" @click="toggleAuto()" :title="auto ? 'Auto-refresh on ('+interval+'s)' : 'Auto-refresh off'">
+      <button class="icon-button" type="button" :class="auto && 'on'" @click="toggleAuto()" :aria-pressed="auto" :title="auto ? 'Auto-refresh on ('+interval+'s)' : 'Auto-refresh off'" aria-label="Auto-refresh">
         <i data-lucide="timer"></i>
       </button>
-      <button class="icon-btn" :class="loading && 'spinning'" @click="reload(true)" title="Refresh">
+      <button class="icon-button" type="button" :class="loading && 'spinning'" @click="reload(true)" title="Refresh" aria-label="Refresh">
         <i data-lucide="refresh-cw"></i>
       </button>
-      <button class="icon-btn" @click="toggleTheme()" :title="dark ? 'Switch to light theme' : 'Switch to dark theme'" aria-label="Toggle theme">
-        <i data-lucide="sun-moon"></i>
+      <button class="icon-button" type="button" @click="toggleTheme()" :title="dark ? 'Switch to light theme' : 'Switch to dark theme'" :aria-label="dark ? 'Switch to light theme' : 'Switch to dark theme'">
+        <span x-show="!dark"><i data-lucide="moon"></i></span>
+        <span x-show="dark" x-cloak><i data-lucide="sun"></i></span>
       </button>
-    </header>
+      <div class="account" x-show="me.authEnabled" x-cloak>
+        <span class="avatar" x-text="userInitials()" aria-hidden="true"></span>
+        <span x-text="me.name || me.username || 'Unknown'"></span>
+        <button class="icon-button ghost" type="button" @click="logout()" title="Log out" aria-label="Log out"><i data-lucide="log-out"></i></button>
+      </div>
+    </div>
+  </header>
 
-    <section class="content" id="content" tabindex="-1" @scroll.passive="onContentScroll($event)">
+  <main class="content" id="content" tabindex="-1">
 
-      <!-- loading skeletons -->
+    <section class="page-heading">
+      <div>
+        <span class="page-eyebrow"><span x-text="ctx.context || 'Gateway API'"></span><span x-show="namespace!=='all'"> · <span x-text="namespace"></span></span></span>
+        <h1><span x-text="meta().title"></span><span class="count" x-show="meta().count!==null" x-text="meta().count"></span></h1>
+        <p x-text="meta().desc"></p>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-primary" type="button" x-show="canWrite() && (view==='routes' || view==='overview')" @click="openCreate()"><i data-lucide="plus"></i>New route</button>
+        <button class="btn btn-primary" type="button" x-show="canWrite() && view==='policies'" @click="openCreateYaml('New SecurityPolicy', securityPolicyTemplate())"><i data-lucide="plus"></i>Add policy</button>
+      </div>
+    </section>
+
+    <!-- cluster unreachable -->
+    <div class="empty bad" x-show="loaded && clusterDown()" x-cloak role="alert">
+      <i data-lucide="plug-zap"></i>
+      <h3>Cannot reach the cluster</h3>
+      <p>The dashboard could not talk to the Kubernetes API. Check the kubeconfig context or the in-cluster ServiceAccount, then retry.</p>
+      <div class="err-detail" x-show="ctx.error" x-text="ctx.error"></div><br />
+      <button class="btn btn-primary" type="button" @click="boot()"><i data-lucide="refresh-cw"></i>Retry</button>
+    </div>
+
+    <div class="banner" x-show="loadError && !clusterDown()" x-cloak role="alert">
+      <span class="hs" data-h="error" aria-hidden="true"></span>
+      <span x-text="'Load failed: ' + loadError"></span>
+      <button class="btn btn-secondary btn-sm" type="button" @click="reload(true)">Retry</button>
+    </div>
+
+    <div x-show="!clusterDown()">
+
+      <!-- loading skeleton -->
       <template x-if="loading && !loaded">
-        <div class="grid cards">
+        <div class="panel" aria-busy="true" aria-label="Loading"><div class="skeleton-stack">
           <template x-for="i in 6" :key="i"><div class="skeleton"></div></template>
-        </div>
+        </div></div>
       </template>
 
       <!-- ============ OVERVIEW ============ -->
       <div x-show="view==='overview' && loaded">
-        <div class="grid stats">
-          <div class="stat"><div class="k"><i data-lucide="door-open"></i> Gateways</div><div class="v" x-text="overview.counts?.gateways ?? 0"></div><div class="sub"><span x-text="overview.counts?.listeners ?? 0"></span> listeners</div></div>
-          <div class="stat"><div class="k"><i data-lucide="route"></i> Routes</div><div class="v" x-text="overview.counts?.routes ?? 0"></div><div class="sub"><span x-text="overview.counts?.attachedRoutes ?? 0"></span> attached</div></div>
-          <div class="stat"><div class="k"><i data-lucide="box"></i> Classes</div><div class="v" x-text="overview.counts?.gatewayClasses ?? 0"></div><div class="sub">controllers</div></div>
-          <div class="stat"><div class="k"><i data-lucide="activity"></i> Healthy</div><div class="v" x-text="healthyPct()+'%'"></div><div class="sub">gateways + routes ok</div></div>
+        <div class="kpi-strip" aria-label="Summary">
+          <a class="kpi-cell" href="#/gateways"><span>Gateways</span><strong x-text="overview.counts?.gateways ?? 0"></strong><small><span x-text="overview.counts?.listeners ?? 0"></span> listeners</small></a>
+          <a class="kpi-cell" href="#/routes"><span>Routes</span><strong x-text="overview.counts?.routes ?? 0"></strong><small><span x-text="overview.counts?.attachedRoutes ?? 0"></span> attached</small></a>
+          <a class="kpi-cell" href="#/gatewayclasses"><span>Classes</span><strong x-text="overview.counts?.gatewayClasses ?? 0"></strong><small>controllers</small></a>
+          <div class="kpi-cell"><span>Healthy</span><strong :class="healthyPct()<100 && 'bad'" x-text="healthyPct()+'%'"></strong><small>gateways and routes</small></div>
         </div>
 
-        <div class="panel" x-show="(overview.problems||[]).length">
-          <div class="panel-head"><i data-lucide="alert-triangle" style="color:var(--warn)"></i> Problems
-            <span class="pill warn" style="margin-left:auto" x-text="(overview.problems||[]).length"></span>
-          </div>
-          <template x-for="p in overview.problems" :key="p.kind+p.namespace+p.name">
-            <div class="problem">
-              <span class="pill" :class="p.health"><i :data-lucide="p.health==='error'?'x-circle':'alert-circle'"></i></span>
-              <div style="flex:1;min-width:0">
-                <div><span class="tag" x-text="p.kind"></span> <strong x-text="p.name"></strong> <span style="color:var(--text-faint)" x-text="p.namespace"></span></div>
-                <div class="reasons" x-text="(p.reasons||[]).join('  ·  ') || 'condition not met'"></div>
-              </div>
-              <button class="icon-btn" @click="openObj(p)"><i data-lucide="arrow-right"></i></button>
+        <div class="overview-grid">
+          <section class="panel" aria-labelledby="problems-h">
+            <div class="panel-head">
+              <h2 id="problems-h">Problems</h2>
+              <span class="badge" :class="problemCounts().fix ? 'error' : 'ok'" x-text="problemCounts().fix ? (problemCounts().fix + ' to fix') : 'None to fix'"></span>
+              <span class="badge" x-show="problemCounts().unknown" x-text="problemCounts().unknown + ' unknown'"></span>
+              <span class="grow hint">The failing condition behind each broken resource</span>
             </div>
-          </template>
-        </div>
+            <template x-for="p in overview.problems" :key="p.kind+p.namespace+p.name">
+              <div class="problem">
+                <span class="badge" :class="p.health" x-text="healthLabel(p.health)"></span>
+                <div style="min-width:0">
+                  <div class="problem-title">
+                    <span class="tag" x-text="p.kind"></span>
+                    <a :href="objHref(p)" x-text="p.name"></a>
+                    <span class="cell-sub" style="margin:0" x-text="p.namespace"></span>
+                  </div>
+                  <div class="reasons">
+                    <template x-for="(r,ri) in problemRows(p)" :key="ri">
+                      <div class="reason-wrap">
+                        <div class="reason" :class="p.health==='warn' ? 'warn' : (p.health==='unknown' && 'unknown')" x-text="r.text"></div>
+                        <div class="reason-msg" x-show="r.msg" x-text="r.msg"></div>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+                <a class="icon-button" :href="objHref(p)" :aria-label="'Open '+p.name" :title="'Open '+p.name"><i data-lucide="arrow-right"></i></a>
+              </div>
+            </template>
+            <div class="all-clear" x-show="!(overview.problems||[]).length">
+              <span class="hs" data-h="ok" aria-hidden="true"></span> All resources healthy
+            </div>
+          </section>
 
-        <div class="panel" x-show="!(overview.problems||[]).length">
-          <div class="problem"><span class="pill ok"><i data-lucide="check-circle"></i> All resources healthy</span></div>
-        </div>
-
-        <div class="section-title">Routes by type</div>
-        <div class="grid stats">
-          <template x-for="(n,t) in (overview.routesByType||{})" :key="t">
-            <div class="stat"><div class="k"><span class="proto" :class="t.toUpperCase()" x-text="t.toUpperCase()"></span></div><div class="v" x-text="n"></div></div>
-          </template>
-          <template x-if="!Object.keys(overview.routesByType||{}).length"><div class="empty" style="padding:24px">No routes in scope</div></template>
+          <div style="display:grid;gap:1.125rem;min-width:0">
+            <section class="panel" aria-labelledby="bytype-h">
+              <div class="panel-head"><h2 id="bytype-h">Routes by type</h2></div>
+              <div class="side-list">
+                <template x-for="(n,t) in (overview.routesByType||{})" :key="t">
+                  <a class="side-row" href="#/routes">
+                    <span class="tag proto" x-text="t.toUpperCase()"></span><span class="grow side-num" x-text="n"></span>
+                  </a>
+                </template>
+                <div class="side-row hint" x-show="!Object.keys(overview.routesByType||{}).length">No routes in scope</div>
+              </div>
+            </section>
+            <section class="panel" aria-labelledby="prov-h" x-show="providers.length">
+              <div class="panel-head"><h2 id="prov-h">Providers</h2></div>
+              <div class="side-list">
+                <template x-for="p in providers" :key="p.key">
+                  <a class="side-row" href="#/gatewayclasses" :title="(p.controllers||[]).join('\n')">
+                    <span class="prov-logo" aria-hidden="true">
+                      <span x-text="(p.name||'?').charAt(0)"></span>
+                      <img x-show="hasLogo(p.key)" :src="hasLogo(p.key) ? '/vendor/logos/'+p.key+'.svg' : null" alt="" @error="$el.remove()" />
+                    </span>
+                    <span style="min-width:0">
+                      <strong x-text="p.name"></strong>
+                      <span class="cell-sub" style="margin:0"><span x-text="p.gateways"></span> gateway<span x-show="p.gateways!==1">s</span> · <span x-text="p.classes"></span> class<span x-show="p.classes!==1">es</span></span>
+                    </span>
+                  </a>
+                </template>
+              </div>
+            </section>
+          </div>
         </div>
       </div>
 
       <!-- ============ GATEWAY CLASSES ============ -->
       <div x-show="view==='gatewayclasses' && loaded">
-        <div class="grid cards">
-          <template x-for="gc in gatewayClasses" :key="gc.name">
-            <div class="card" style="cursor:pointer" role="button" tabindex="0"
-                 :aria-label="'GatewayClass '+gc.name"
-                 @click="openObj({kind:'GatewayClass',name:gc.name})"
-                 @keydown.enter="openObj({kind:'GatewayClass',name:gc.name})" @keydown.space.prevent="openObj({kind:'GatewayClass',name:gc.name})">
-              <div class="card-head">
-                <i data-lucide="box" style="color:var(--brand)"></i>
-                <div class="card-title"><span class="name" x-text="gc.name"></span></div>
-                <span class="pill" :class="gc.health" style="margin-left:auto" x-text="gc.health"></span>
-              </div>
-              <div class="card-body">
-                <div class="kv"><span class="k">controller</span><span class="val" x-text="gc.controller"></span></div>
-                <div class="kv" x-show="gc.description"><span class="k">desc</span><span class="val" x-text="gc.description"></span></div>
-              </div>
-            </div>
-          </template>
+        <div class="panel" x-show="filtered(gatewayClasses).length">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th scope="col">Name</th><th scope="col">Controller</th><th scope="col" class="hide-md">Description</th><th scope="col">Status</th></tr></thead>
+              <tbody>
+                <template x-for="gc in filtered(gatewayClasses)" :key="gc.name">
+                  <tr>
+                    <td><a class="cell-link" :href="objHref({kind:'GatewayClass',name:gc.name})"><span class="cell-title" x-text="gc.name"></span></a></td>
+                    <td class="cell-mono" x-text="gc.controller"></td>
+                    <td class="hide-md muted" x-text="gc.description || '—'"></td>
+                    <td><span class="badge" :class="gc.health" x-text="healthLabel(gc.health)"></span></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
         </div>
-        <template x-if="!gatewayClasses.length"><div class="empty"><i data-lucide="box"></i><h3>No GatewayClasses</h3><p>No Gateway API controller registered.</p></div></template>
+        <div class="empty" x-show="!filtered(gatewayClasses).length"><i data-lucide="box"></i><h3>No Gateway Classes</h3><p>No Gateway API controller is registered in this cluster.</p></div>
       </div>
 
       <!-- ============ GATEWAYS ============ -->
       <div x-show="view==='gateways' && loaded">
-        <div class="grid cards">
-          <template x-for="g in filtered(gateways)" :key="g.namespace+g.name">
-            <div class="card" style="cursor:pointer" role="button" tabindex="0"
-                 :aria-label="'Gateway '+g.namespace+'/'+g.name"
-                 @click="openObj({kind:'Gateway',name:g.name,namespace:g.namespace})"
-                 @keydown.enter="openObj({kind:'Gateway',name:g.name,namespace:g.namespace})" @keydown.space.prevent="openObj({kind:'Gateway',name:g.name,namespace:g.namespace})">
-              <div class="card-head">
-                <i data-lucide="door-open" style="color:var(--brand)"></i>
-                <div class="card-title"><span class="name" x-text="g.name"></span></div>
-                <span class="pill" :class="g.health" style="margin-left:auto"><i :data-lucide="healthIcon(g.health)"></i><span x-text="g.health"></span></span>
-              </div>
-              <div class="card-body">
-                <div style="margin-bottom:8px"><span class="ns-chip"><i data-lucide="layers"></i><span x-text="g.namespace"></span></span></div>
-                <div class="kv"><span class="k">class</span><span class="val" x-text="g.gatewayClassName"></span></div>
-                <div class="addr-row" x-show="g.addresses?.length">
-                  <i data-lucide="network" class="ic"></i>
-                  <span class="lbl">IP</span>
-                  <template x-for="a in addrShown(g)" :key="a">
-                    <button class="addr-chip" @click.stop="copy(a, 'IP address copied')" :title="'Copy '+a"><span x-text="a"></span><i data-lucide="copy"></i></button>
-                  </template>
-                  <button class="addr-chip more" x-show="(g.addresses||[]).length > addrLimit" @click.stop="toggleAddr(g.namespace+'/'+g.name)"
-                          x-text="isAddrExpanded(g.namespace+'/'+g.name) ? 'show less' : ('+'+((g.addresses||[]).length-addrLimit)+' more')"></button>
-                </div>
-                <div class="section-title" style="margin:12px 0 4px">Listeners</div>
-                <template x-for="l in g.listeners" :key="l.name">
-                  <div class="listener">
-                    <span class="proto" :class="l.protocol" x-text="l.protocol"></span>
-                    <span class="host" x-text="(l.hostname||'*')+':'+l.port"></span>
-                    <span class="meta">
-                      <span class="tag" x-show="l.tlsMode" x-text="'TLS '+l.tlsMode"></span>
-                      <span class="pill brand" x-text="l.attachedRoutes+' rt'"></span>
-                      <i :data-lucide="healthIcon(l.health)" :style="'width:14px;height:14px;color:var(--'+healthVar(l.health)+')'"></i>
-                    </span>
-                  </div>
+        <div class="panel" x-show="filtered(gateways).length">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr>
+                <th scope="col">Name</th><th scope="col" class="hide-sm">Namespace</th><th scope="col" class="hide-md">Class</th>
+                <th scope="col" class="hide-md">Addresses</th><th scope="col" class="hide-lg">Listeners</th>
+                <th scope="col" class="hide-sm">Routes</th><th scope="col">Status</th>
+              </tr></thead>
+              <tbody>
+                <template x-for="g in filtered(gateways)" :key="g.namespace+g.name">
+                  <tr>
+                    <td>
+                      <a class="cell-link" :href="objHref({kind:'Gateway',name:g.name,namespace:g.namespace})"><span class="cell-title" x-text="g.name"></span></a>
+                      <span class="cell-sub ns-sub" x-text="g.namespace"></span>
+                    </td>
+                    <td class="hide-sm cell-mono nowrap" x-text="g.namespace"></td>
+                    <td class="hide-md cell-mono" x-text="g.gatewayClassName"></td>
+                    <td class="hide-md">
+                      <div class="row-wrap">
+                        <template x-for="a in addrShown(g)" :key="a">
+                          <button class="chip-btn" type="button" @click="copy(a, 'IP address copied')" :title="'Copy '+a" :aria-label="'Copy '+a"><span x-text="a"></span><i data-lucide="copy"></i></button>
+                        </template>
+                        <button class="btn btn-ghost btn-sm" type="button" x-show="(g.addresses||[]).length > addrLimit" @click="toggleAddr(g.namespace+'/'+g.name)"
+                                x-text="isAddrExpanded(g.namespace+'/'+g.name) ? 'Show less' : ('+'+((g.addresses||[]).length-addrLimit)+' more')"></button>
+                        <span class="dash" x-show="!(g.addresses||[]).length">—</span>
+                      </div>
+                    </td>
+                    <td class="hide-lg">
+                      <div class="stack">
+                        <template x-for="l in g.listeners" :key="l.name">
+                          <div class="listener">
+                            <span class="hs" :data-h="l.health" aria-hidden="true"></span>
+                            <span class="tag proto" x-text="l.protocol"></span>
+                            <span x-text="(l.hostname||'*')+':'+l.port"></span>
+                            <span class="tag" x-show="l.tlsMode" x-text="'TLS '+l.tlsMode"></span>
+                            <span class="muted" x-text="l.attachedRoutes+(l.attachedRoutes===1?' route':' routes')"></span>
+                          </div>
+                        </template>
+                      </div>
+                    </td>
+                    <td class="hide-sm cell-mono" x-text="g.attachedRoutes"></td>
+                    <td><span class="badge" :class="g.health" x-text="healthLabel(g.health)"></span></td>
+                  </tr>
                 </template>
-              </div>
-              <div class="card-foot">
-                <span><i data-lucide="route" style="width:13px;height:13px;vertical-align:-2px"></i> <span x-text="g.attachedRoutes"></span> routes</span>
-                <button class="pill muted" style="margin-left:auto;cursor:pointer;border:0" @click.stop="openObj({kind:'Gateway',name:g.name,namespace:g.namespace})"><i data-lucide="file-code"></i> YAML</button>
-              </div>
-            </div>
-          </template>
+              </tbody>
+            </table>
+          </div>
         </div>
-        <template x-if="!filtered(gateways).length"><div class="empty"><i data-lucide="door-open"></i><h3>No Gateways</h3><p>Nothing matches the current scope.</p></div></template>
+        <div class="empty" x-show="!filtered(gateways).length"><i data-lucide="door-open"></i><h3>No Gateways</h3><p>Nothing matches the current scope.</p></div>
       </div>
 
-      <!-- ============ ROUTES (paginated, slim) ============ -->
+      <!-- ============ ROUTES (server-side pagination and search) ============ -->
       <div x-show="view==='routes' && loaded">
-        <div class="list-meta" x-show="routesPage.total">
-          <span><strong x-text="routesPage.items.length"></strong> of <strong x-text="routesPage.total"></strong> routes</span>
-          <span class="list-meta-hint" x-show="search.trim()">· filtered by “<span x-text="search.trim()"></span>”</span>
-        </div>
-        <div class="grid cards">
-          <template x-for="r in routesPage.items" :key="r.routeType+r.namespace+r.name">
-            <div class="card" style="cursor:pointer" role="button" tabindex="0"
-                 :aria-label="r.kind+' '+r.namespace+'/'+r.name"
-                 @click="openObj({kind:r.kind,name:r.name,namespace:r.namespace})"
-                 @keydown.enter="openObj({kind:r.kind,name:r.name,namespace:r.namespace})" @keydown.space.prevent="openObj({kind:r.kind,name:r.name,namespace:r.namespace})">
-              <div class="card-head">
-                <span class="proto" :class="r.routeType.toUpperCase()" x-text="r.kind.replace('Route','')"></span>
-                <div class="card-title"><span class="name" x-text="r.name"></span></div>
-                <span class="pill" :class="r.health" style="margin-left:auto"><i :data-lucide="healthIcon(r.health)"></i><span x-text="r.health"></span></span>
-              </div>
-              <div class="card-body">
-                <div style="margin-bottom:8px"><span class="ns-chip"><i data-lucide="layers"></i><span x-text="r.namespace"></span></span></div>
-                <div class="chip-row" x-show="r.hostnames?.length" :title="(r.hostnames||[]).join(', ')">
-                  <i data-lucide="globe" class="ic"></i>
-                  <template x-for="h in r.hostnames" :key="h"><span class="chip host"><span x-text="h"></span></span></template>
-                </div>
-                <div class="chip-row">
-                  <i data-lucide="door-open" class="ic"></i>
-                  <template x-for="p in r.parentRefs" :key="p.namespace+p.name+(p.sectionName||'')">
-                    <span class="chip parent"><span x-text="p.name"></span><span class="chip-sub" x-show="p.sectionName" x-text="p.sectionName"></span></span>
-                  </template>
-                  <span x-show="!(r.parentRefs||[]).length" class="val">—</span>
-                </div>
-                <template x-for="(rule,ri) in (r.rules||[])" :key="ri">
-                  <div class="rule">
-                    <div class="match">
-                      <span class="tag" x-show="rule.method" x-text="rule.method"></span>
-                      <span x-text="rule.path || 'any'"></span>
-                    </div>
-                    <div class="match" style="margin-top:6px">
-                      <span class="arrow">↳</span>
-                      <template x-for="b in rule.backends" :key="b.name+':'+b.port">
-                        <span class="backend tag"><i data-lucide="server" style="width:11px;height:11px"></i><span x-text="b.name+':'+b.port"></span></span>
-                      </template>
-                      <span x-show="!(rule.backends||[]).length" class="val">—</span>
-                      <template x-for="f in (rule.filters||[])" :key="f"><span class="pill brand" x-text="f"></span></template>
-                    </div>
-                  </div>
+        <div class="panel" x-show="routesPage.items.length">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr>
+                <th scope="col">Name</th><th scope="col" class="hide-sm">Namespace</th><th scope="col" class="hide-md">Type</th>
+                <th scope="col" class="hide-md">Hostnames</th><th scope="col" class="hide-lg">Parents</th>
+                <th scope="col" class="hide-lg">Rules</th><th scope="col" class="hide-xl" x-show="ctx.metricsEnabled">Traffic</th>
+                <th scope="col">Status</th>
+              </tr></thead>
+              <tbody>
+                <template x-for="r in routesPage.items" :key="r.kind+r.namespace+r.name">
+                  <tr>
+                    <td>
+                      <a class="cell-link" :href="objHref({kind:r.kind,name:r.name,namespace:r.namespace})"><span class="cell-title" x-text="r.name"></span></a>
+                      <span class="cell-sub ns-sub" x-text="r.namespace"></span>
+                      <span class="mx show-lt-xl" x-show="ctx.metricsEnabled && routeMx(r)">
+                        <span><b>RPS</b><span x-text="fmtRps(routeMx(r)?.rps ?? 0)"></span></span>
+                        <span><b>p95</b><span x-text="(routeMx(r)?.p95Ms ?? 0) + 'ms'"></span></span>
+                        <span :class="(routeMx(r)?.errorRate ?? 0) > 0.01 && 'bad'"><b>err</b><span x-text="fmtErr(routeMx(r)?.errorRate ?? 0)"></span></span>
+                      </span>
+                    </td>
+                    <td class="hide-sm cell-mono nowrap" x-text="r.namespace"></td>
+                    <td class="hide-md"><span class="tag proto" x-text="r.kind.replace('Route','')"></span></td>
+                    <td class="hide-md">
+                      <div class="stack">
+                        <template x-for="h in r.hostnames" :key="h"><span class="cell-mono" x-text="h"></span></template>
+                        <span class="dash" x-show="!(r.hostnames||[]).length">—</span>
+                      </div>
+                    </td>
+                    <td class="hide-lg">
+                      <div class="stack">
+                        <template x-for="p in r.parentRefs" :key="p.namespace+p.name+(p.sectionName||'')">
+                          <span class="cell-mono"><span x-text="p.name"></span><span class="muted" x-show="p.sectionName" x-text="':'+p.sectionName"></span></span>
+                        </template>
+                        <span class="dash" x-show="!(r.parentRefs||[]).length">—</span>
+                      </div>
+                    </td>
+                    <td class="hide-lg">
+                      <div class="stack">
+                        <template x-for="(rule,ri) in (r.rules||[]).slice(0,2)" :key="ri">
+                          <div class="rule">
+                            <span class="tag" x-show="rule.method" x-text="methodLabel(rule.method)"></span>
+                            <span x-text="rule.path || 'any'"></span>
+                            <span class="arrow">→</span>
+                            <template x-for="b in rule.backends" :key="b.name+':'+b.port"><span x-text="b.name+':'+b.port"></span></template>
+                            <span class="dash" x-show="!(rule.backends||[]).length">no backend</span>
+                          </div>
+                        </template>
+                        <span class="muted cell-sub" style="margin:0" x-text="r.ruleCount+(r.ruleCount===1?' rule':' rules')+' · '+r.backendCount+(r.backendCount===1?' backend':' backends')"></span>
+                      </div>
+                    </td>
+                    <td class="hide-xl" x-show="ctx.metricsEnabled">
+                      <div class="mx" x-show="routeMx(r)">
+                        <span><b>RPS</b><span x-text="fmtRps(routeMx(r)?.rps ?? 0)"></span></span>
+                        <span><b>p95</b><span x-text="(routeMx(r)?.p95Ms ?? 0) + 'ms'"></span></span>
+                        <span :class="(routeMx(r)?.errorRate ?? 0) > 0.01 && 'bad'"><b>err</b><span x-text="fmtErr(routeMx(r)?.errorRate ?? 0)"></span></span>
+                        <svg class="spark" viewBox="0 0 80 22" preserveAspectRatio="none" aria-hidden="true" x-show="routeMx(r)?.spark && routeMx(r).spark.length>1">
+                          <polyline :points="sparkPoints(routeMx(r)?.spark)" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+                        </svg>
+                      </div>
+                      <span class="dash" x-show="!routeMx(r)">—</span>
+                    </td>
+                    <td><span class="badge" :class="r.health" x-text="healthLabel(r.health)"></span></td>
+                  </tr>
                 </template>
-                <template x-if="ctx.metricsEnabled && routeMx(r)">
-                  <div class="mx-row">
-                    <div class="mx"><span class="mx-k">RPS</span><span class="mx-v" x-text="fmtRps(routeMx(r).rps)"></span></div>
-                    <div class="mx"><span class="mx-k">p95</span><span class="mx-v" x-text="routeMx(r).p95Ms + 'ms'"></span></div>
-                    <div class="mx" :class="routeMx(r).errorRate > 0.01 && 'bad'"><span class="mx-k">err</span><span class="mx-v" x-text="fmtErr(routeMx(r).errorRate)"></span></div>
-                    <svg class="spark" viewBox="0 0 80 22" preserveAspectRatio="none" x-show="routeMx(r).spark && routeMx(r).spark.length>1">
-                      <polyline :points="sparkPoints(routeMx(r).spark)" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
-                    </svg>
-                  </div>
-                </template>
-              </div>
-              <div class="card-foot">
-                <span x-text="r.ruleCount+' rule(s) · '+r.backendCount+' backend(s)'"></span>
-                <button class="pill muted" style="margin-left:auto;cursor:pointer;border:0" @click.stop="openObj({kind:r.kind,name:r.name,namespace:r.namespace})"><i data-lucide="file-code"></i> YAML</button>
-              </div>
-            </div>
-          </template>
+              </tbody>
+            </table>
+          </div>
+          <div class="table-foot">
+            <span class="range">Showing <b x-text="routesPage.items.length"></b> of <b x-text="routesPage.total"></b></span>
+            <span x-show="search.trim()">· filtered by “<span x-text="search.trim()"></span>”</span>
+            <button class="btn btn-secondary btn-sm" type="button" :class="routesPage.loading && 'busy'" :disabled="routesPage.loading" @click="loadMoreRoutes()" x-show="routesPage.hasMore">
+              <span x-show="routesPage.loading"><i data-lucide="loader-2"></i></span>
+              <span x-text="routesPage.loading ? 'Loading…' : 'Load more'"></span>
+            </button>
+          </div>
         </div>
-        <div class="list-foot" x-show="routesPage.hasMore || routesPage.loading">
-          <button class="btn btn--secondary" :class="routesPage.loading && 'busy'" :disabled="routesPage.loading" @click="loadMoreRoutes()" x-show="routesPage.hasMore">
-            <i :data-lucide="routesPage.loading ? 'loader-2' : 'chevron-down'"></i>
-            <span x-text="routesPage.loading ? 'Loading…' : 'Load more'"></span>
-          </button>
-        </div>
-        <template x-if="!routesPage.items.length && !routesPage.loading"><div class="empty"><i data-lucide="route"></i><h3>No Routes</h3><p x-text="search.trim() ? 'No routes match your search.' : 'Nothing in the current scope.'"></p></div></template>
+        <div class="empty" x-show="!routesPage.items.length && !routesPage.loading"><i data-lucide="route"></i><h3>No Routes</h3><p x-text="search.trim() ? 'No routes match your search.' : 'Nothing in the current scope.'"></p></div>
       </div>
 
       <!-- ============ AI GATEWAY ============ -->
       <div x-show="view==='ai' && loaded">
-        <div class="grid cards">
-          <template x-for="r in aiRoutes" :key="r.namespace+r.name">
-            <div class="card">
-              <div class="card-head"><i data-lucide="sparkles" style="color:var(--brand)"></i><div class="card-title"><span class="name" x-text="r.name"></span></div></div>
-              <div class="card-body">
-                <div style="margin-bottom:8px"><span class="ns-chip"><i data-lucide="layers"></i><span x-text="r.namespace"></span></span></div>
-                <div class="kv"><span class="k">parents</span><span class="val" x-text="(r.parentRefs||[]).map(p=>p.name).join(', ')"></span></div>
-                <template x-for="(rule,ri) in r.rules" :key="ri">
-                  <div class="rule">
-                    <template x-for="(mm,mi) in rule.matches" :key="mi"><div class="match"><template x-for="h in mm" :key="h"><span class="tag" x-text="h"></span></template></div></template>
-                    <div class="match" style="margin-top:6px"><span class="arrow">↳</span>
-                      <template x-for="b in rule.backendRefs" :key="b.name"><span class="backend tag" x-text="b.name+' w'+b.weight"></span></template>
-                    </div>
-                  </div>
+        <div class="panel" x-show="filtered(aiRoutes).length">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th scope="col">Name</th><th scope="col" class="hide-sm">Namespace</th><th scope="col" class="hide-md">Parents</th><th scope="col">Rules</th><th scope="col" class="hide-md">Request costs</th></tr></thead>
+              <tbody>
+                <template x-for="r in filtered(aiRoutes)" :key="r.namespace+r.name">
+                  <tr>
+                    <td>
+                      <a class="cell-link" :href="objHref({kind:'AIGatewayRoute',name:r.name,namespace:r.namespace})"><span class="cell-title" x-text="r.name"></span></a>
+                      <span class="cell-sub ns-sub" x-text="r.namespace"></span>
+                    </td>
+                    <td class="hide-sm cell-mono nowrap" x-text="r.namespace"></td>
+                    <td class="hide-md cell-mono" x-text="(r.parentRefs||[]).map(p=>p.name).join(', ') || '—'"></td>
+                    <td>
+                      <div class="stack">
+                        <template x-for="(rule,ri) in r.rules" :key="ri">
+                          <div class="rule">
+                            <template x-for="(mm,mi) in rule.matches" :key="mi"><span class="row-wrap"><template x-for="h in mm" :key="h"><span class="tag" x-text="h"></span></template></span></template>
+                            <span class="arrow">→</span>
+                            <template x-for="b in rule.backendRefs" :key="b.name"><span x-text="b.name+' w'+b.weight"></span></template>
+                          </div>
+                        </template>
+                      </div>
+                    </td>
+                    <td class="hide-md"><div class="row-wrap"><template x-for="c in r.llmRequestCosts" :key="c.key"><span class="tag" x-text="c.type"></span></template><span class="dash" x-show="!(r.llmRequestCosts||[]).length">—</span></div></td>
+                  </tr>
                 </template>
-                <div class="card-foot" style="border:0;padding:8px 0 0;background:none">
-                  <template x-for="c in r.llmRequestCosts" :key="c.key"><span class="pill muted" x-text="c.type"></span></template>
-                </div>
-              </div>
-            </div>
-          </template>
+              </tbody>
+            </table>
+          </div>
         </div>
-        <template x-if="!aiRoutes.length"><div class="empty"><i data-lucide="sparkles"></i><h3>No AIGatewayRoutes</h3></div></template>
+        <div class="empty" x-show="!filtered(aiRoutes).length"><i data-lucide="sparkles"></i><h3>No AI Gateway Routes</h3><p>Nothing matches the current scope.</p></div>
       </div>
 
       <!-- ============ POLICIES ============ -->
       <div x-show="view==='policies' && loaded">
-        <div class="view-actions" x-show="ctx.writeEnabled">
-          <button class="btn btn--primary btn--sm" @click="openCreateYaml('New SecurityPolicy', securityPolicyTemplate())">
-            <i data-lucide="plus"></i> Add policy
-          </button>
-        </div>
-        <template x-for="grp in policyGroups()" :key="grp.kind">
-          <div x-show="grp.items.length" style="margin-bottom:8px">
-            <div class="section-title" x-text="grp.kind + ' · ' + grp.items.length"></div>
-            <div class="grid cards">
-              <template x-for="p in grp.items" :key="p.namespace+p.name">
-                <div class="card" style="cursor:pointer" role="button" tabindex="0"
-                     :aria-label="p.kind+' '+p.namespace+'/'+p.name"
-                     @click="openObj({kind:p.kind,name:p.name,namespace:p.namespace})"
-                     @keydown.enter="openObj({kind:p.kind,name:p.name,namespace:p.namespace})" @keydown.space.prevent="openObj({kind:p.kind,name:p.name,namespace:p.namespace})">
-                  <div class="card-head">
-                    <i data-lucide="shield-check" style="color:var(--brand)"></i>
-                    <div class="card-title"><span class="name" x-text="p.name"></span></div>
-                    <span class="pill" :class="p.health" style="margin-left:auto"><i :data-lucide="healthIcon(p.health)"></i><span x-text="p.health"></span></span>
-                  </div>
-                  <div class="card-body">
-                    <div style="margin-bottom:8px"><span class="ns-chip"><i data-lucide="layers"></i><span x-text="p.namespace"></span></span></div>
-                    <div class="section-title" style="margin:10px 0 4px">Targets</div>
-                    <template x-for="(t,ti) in p.targetRefs" :key="ti">
-                      <div class="match"><span class="tag" x-text="t.kind"></span><span class="arrow">→</span><span class="val" x-text="t.name + (t.sectionName ? (':'+t.sectionName) : '')"></span></div>
-                    </template>
-                    <template x-if="!p.targetRefs.length"><div style="font-size:12px;color:var(--text-faint)">no targetRef</div></template>
-                  </div>
-                  <div class="card-foot">
-                    <button class="pill muted" style="margin-left:auto;cursor:pointer;border:0" @click.stop="openObj({kind:p.kind,name:p.name,namespace:p.namespace})"><i data-lucide="file-code"></i> YAML</button>
-                  </div>
-                </div>
-              </template>
-            </div>
+        <div class="panel" x-show="policyList().length">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th scope="col">Name</th><th scope="col" class="hide-sm">Namespace</th><th scope="col" class="hide-md">Kind</th><th scope="col">Targets</th><th scope="col">Status</th></tr></thead>
+              <tbody>
+                <template x-for="p in policyList()" :key="p.kind+p.namespace+p.name">
+                  <tr>
+                    <td>
+                      <a class="cell-link" :href="objHref({kind:p.kind,name:p.name,namespace:p.namespace})"><span class="cell-title" x-text="p.name"></span></a>
+                      <span class="cell-sub ns-sub" x-text="p.namespace"></span>
+                    </td>
+                    <td class="hide-sm cell-mono nowrap" x-text="p.namespace"></td>
+                    <td class="hide-md"><span class="tag" x-text="p.kind"></span></td>
+                    <td>
+                      <div class="stack">
+                        <template x-for="(t,ti) in p.targetRefs" :key="ti">
+                          <div class="rule"><span class="tag" x-text="t.kind"></span><span class="arrow">→</span><span x-text="t.name + (t.sectionName ? (':'+t.sectionName) : '')"></span></div>
+                        </template>
+                        <span class="dash" x-show="!(p.targetRefs||[]).length">No target</span>
+                      </div>
+                    </td>
+                    <td><span class="badge" :class="p.health" x-text="healthLabel(p.health)"></span></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
           </div>
-        </template>
-        <template x-if="!policies.length"><div class="empty"><i data-lucide="shield-check"></i><h3>No Policies</h3><p>No Envoy Gateway / AI Gateway policies in scope.</p></div></template>
+        </div>
+        <div class="empty" x-show="!policyList().length"><i data-lucide="shield-check"></i><h3>No Policies</h3><p>No Envoy Gateway or AI Gateway policies in scope.</p></div>
       </div>
 
       <!-- ============ TOPOLOGY ============ -->
       <div x-show="view==='topology' && loaded">
         <div class="graph-wrap" x-ref="graphWrap">
-          <svg class="edges" x-ref="edges"></svg>
+          <svg class="edges" x-ref="edges" aria-hidden="true"></svg>
           <div class="graph-cols">
             <template x-for="col in graphColumns()" :key="col.type">
               <div class="graph-col">
                 <div class="graph-col-title" x-text="col.title"></div>
                 <template x-for="n in col.nodes" :key="n.id">
                   <div class="node" :class="'h-'+n.health + (hoverId && !related.has(n.id) ? ' dim':'') + (related.has(n.id)?' hl':'')"
-                       :id="'node-'+cssId(n.id)" role="button" tabindex="0" :aria-label="n.type+' '+n.label"
+                       :id="'node-'+cssId(n.id)" role="link" tabindex="0" :aria-label="n.type+' '+n.label+', '+healthLabel(n.health)"
                        @mouseenter="hover(n.id)" @mouseleave="unhover()" @focus="hover(n.id)" @blur="unhover()"
                        @click="openNode(n)" @keydown.enter="openNode(n)" @keydown.space.prevent="openNode(n)">
-                    <div class="nt"><i :data-lucide="nodeIcon(n.type)"></i><span x-text="n.type"></span></div>
+                    <div class="nt"><i :data-lucide="nodeIcon(n.type)"></i><span x-text="n.type"></span><span class="hs" :data-h="n.health" aria-hidden="true"></span></div>
                     <div class="nl" x-text="n.label"></div>
                     <div class="ns" x-text="n.sub"></div>
                   </div>
                 </template>
-                <template x-if="!col.nodes.length"><div style="font-size:12px;color:var(--text-faint)">none</div></template>
+                <div class="graph-empty" x-show="!col.nodes.length && !loading">None</div>
               </div>
             </template>
           </div>
         </div>
       </div>
-
-    </section>
+    </div>
   </main>
+
+  <footer class="foot">
+    <span>Gateway API UI · open source</span>
+    <span>From the makers of <a href="https://liftway.dev" target="_blank" rel="noopener noreferrer">Liftway</a></span>
+  </footer>
 </div>
 
-<!-- ===================== Detail drawer ===================== -->
+<!-- ===================== Detail side panel ===================== -->
 <div x-cloak>
   <div class="scrim" x-show="drawer.open" @click="closeDrawer()"
        x-transition:enter="fade-enter" x-transition:enter-start="fade-from" x-transition:enter-end="fade-to"
        x-transition:leave="fade-leave" x-transition:leave-start="fade-to" x-transition:leave-end="fade-from"></div>
-  <div class="drawer" x-show="drawer.open" role="dialog" aria-modal="true" :aria-label="drawer.kind+' '+drawer.name"
+  <aside class="drawer" x-show="drawer.open" role="dialog" aria-modal="true" :aria-label="drawer.kind+' '+drawer.name"
        @keydown.tab="trapTab($event)"
        x-transition:enter="drawer-enter" x-transition:enter-start="drawer-from" x-transition:enter-end="drawer-to"
        x-transition:leave="drawer-leave" x-transition:leave-start="drawer-to" x-transition:leave-end="drawer-from">
     <div class="drawer-head">
       <div class="drawer-head-row">
-        <span class="pill brand" x-text="drawer.kind"></span>
+        <span class="badge accent plain" x-text="drawer.kind"></span>
+        <span class="badge" x-show="drawer.health" :class="drawer.health" x-text="healthLabel(drawer.health)"></span>
         <div class="drawer-actions">
-          <button class="btn btn--secondary btn--sm" x-show="ctx.writeEnabled && !drawer.loading" @click="openEdit()"><i data-lucide="pencil"></i> Edit</button>
-          <button class="btn btn--danger btn--sm" x-show="ctx.writeEnabled && !drawer.loading" @click="deleteObj({kind:drawer.kind,name:drawer.name,namespace:drawer.namespace})"><i data-lucide="trash-2"></i> Delete</button>
-          <button class="icon-btn" x-ref="drawerClose" @click="closeDrawer()" aria-label="Close"><i data-lucide="x"></i></button>
+          <button class="btn btn-secondary btn-sm" type="button" x-show="canWrite() && !drawer.loading && drawer.raw" @click="openEdit()"><i data-lucide="pencil"></i>Edit</button>
+          <button class="btn btn-danger btn-sm" type="button" x-show="canWrite() && !drawer.loading && drawer.raw" @click="deleteObj({kind:drawer.kind,name:drawer.name,namespace:drawer.namespace})"><i data-lucide="trash-2"></i>Delete</button>
+          <button class="icon-button" type="button" x-ref="drawerClose" @click="closeDrawer()" aria-label="Close" title="Close"><i data-lucide="x"></i></button>
         </div>
       </div>
-      <h3 class="drawer-title" x-text="drawer.name"></h3>
+      <h2 class="drawer-title" x-text="drawer.name"></h2>
       <div class="drawer-sub" x-show="drawer.namespace" x-text="drawer.namespace"></div>
-    </div>
-    <div class="tabs">
-      <button class="tab" :class="drawer.tab==='summary' && 'active'" @click="drawerTab('summary')">Summary</button>
-      <button class="tab" x-show="ctx.metricsEnabled && drawerIsRoute()" :class="drawer.tab==='metrics' && 'active'" @click="drawerTab('metrics')">Metrics</button>
-      <button class="tab" :class="drawer.tab==='related' && 'active'" @click="drawerTab('related')">
-        Related <span class="count" x-show="drawer.related.length" x-text="drawer.related.length"></span>
-      </button>
-      <button class="tab" :class="drawer.tab==='yaml' && 'active'" @click="drawerTab('yaml')">YAML</button>
+      <div class="tabs" role="tablist" aria-label="Details">
+        <button class="tab" type="button" role="tab" :aria-selected="drawer.tab==='summary'" :class="drawer.tab==='summary' && 'active'" @click="drawerTab('summary')">Summary</button>
+        <button class="tab" type="button" role="tab" :aria-selected="drawer.tab==='metrics'" x-show="ctx.metricsEnabled && drawerIsRoute()" :class="drawer.tab==='metrics' && 'active'" @click="drawerTab('metrics')">Metrics</button>
+        <button class="tab" type="button" role="tab" :aria-selected="drawer.tab==='related'" :class="drawer.tab==='related' && 'active'" @click="drawerTab('related')">
+          Related <span class="count" x-show="drawer.related.length" x-text="drawer.related.length"></span>
+        </button>
+        <button class="tab" type="button" role="tab" :aria-selected="drawer.tab==='yaml'" :class="drawer.tab==='yaml' && 'active'" @click="drawerTab('yaml')">YAML</button>
+      </div>
     </div>
     <div class="drawer-body">
-      <template x-if="drawer.loading"><div class="skeleton" style="height:200px"></div></template>
-      <div x-show="drawer.tab==='summary' && !drawer.loading">
-        <div class="kv"><span class="k">namespace</span><span class="val" x-text="drawer.namespace || 'cluster-scoped'"></span></div>
-        <div class="kv" x-show="drawer.raw?.metadata?.creationTimestamp"><span class="k">created</span><span class="val" x-text="timeAgo(drawer.raw?.metadata?.creationTimestamp)"></span></div>
-        <div class="section-title">Conditions</div>
-        <template x-for="c in (drawer.raw?.status?.conditions || drawerConds())" :key="c.type+(c.controller||'')">
-          <div class="problem" style="border-color:var(--border)">
-            <span class="pill" :class="c.status==='True'?'ok':'error'" x-text="c.type"></span>
-            <div style="flex:1"><div style="font-size:12px" x-text="c.reason"></div><div class="reasons" x-text="c.message"></div></div>
-          </div>
-        </template>
-        <template x-if="!(drawer.raw?.status?.conditions || drawerConds()).length"><div style="color:var(--text-muted);font-size:13px">No status conditions reported.</div></template>
-      </div>
+      <div class="skeleton-stack" style="padding:0" x-show="drawer.loading"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
 
-      <!-- Metrics (traffic graphs from Prometheus) -->
-      <div x-show="drawer.tab==='metrics'">
-        <div class="chart-toolbar">
-          <div class="chart-windows">
-            <template x-for="w in [15,30,60,180,360]" :key="w">
-              <button class="chart-win" :class="drawer.charts.window===w && 'active'" @click="setChartWindow(w)" x-text="w<60 ? w+'m' : (w/60)+'h'"></button>
+      <div class="empty bad" x-show="drawer.error && !drawer.loading"><i data-lucide="circle-alert"></i><h3>Cannot load this object</h3><div class="err-detail" x-text="drawer.error"></div></div>
+
+      <div x-show="drawer.tab==='summary' && !drawer.loading && !drawer.error">
+        <dl class="detail-kv">
+          <dt>namespace</dt><dd x-text="drawer.namespace || 'cluster-scoped'"></dd>
+          <template x-if="drawer.raw?.metadata?.creationTimestamp">
+            <dt>created</dt>
+          </template>
+          <template x-if="drawer.raw?.metadata?.creationTimestamp">
+            <dd><span :title="fullDate(drawer.raw.metadata.creationTimestamp)" x-text="timeAgo(drawer.raw.metadata.creationTimestamp)"></span></dd>
+          </template>
+        </dl>
+        <template x-if="drawer.kind==='Gateway' && gatewayListeners().length">
+          <div>
+            <div class="section-heading section-gap"><h2>Listeners</h2><span x-text="gatewayListeners().length"></span></div>
+            <template x-for="l in gatewayListeners()" :key="l.name">
+              <div class="listener-card">
+                <div class="listener-head">
+                  <span class="hs" :data-h="l.health" role="img" :aria-label="healthLabel(l.health)"></span>
+                  <strong x-text="l.name"></strong>
+                  <span class="tag proto" x-text="l.protocol"></span>
+                  <span class="cell-mono" x-text="(l.hostname||'*')+':'+l.port"></span>
+                  <span class="muted grow" x-text="l.attachedRoutes+(l.attachedRoutes===1?' route':' routes')"></span>
+                </div>
+                <template x-for="c in l.conds" :key="c.type">
+                  <div class="cond" :class="c.status!=='True' && 'cond-bad'">
+                    <span class="hs" :data-h="c.status==='True' ? 'ok' : (c.status==='False' ? 'error' : 'unknown')" role="img" :aria-label="c.status==='True' ? 'True' : (c.status==='False' ? 'False' : 'Unknown')"></span>
+                    <div style="min-width:0">
+                      <div class="cond-head"><strong x-text="c.type"></strong><span class="cond-reason" x-text="c.reason"></span></div>
+                      <div class="cond-msg" x-show="c.status!=='True' && c.message" x-text="c.message"></div>
+                    </div>
+                  </div>
+                </template>
+                <p class="hint" style="margin:.5rem 0 0" x-show="!l.conds.length">No conditions reported for this listener.</p>
+              </div>
             </template>
           </div>
-          <button class="icon-btn" :class="drawer.charts.loading && 'spinning'" @click="loadCharts()" title="Refresh"><i data-lucide="refresh-cw"></i></button>
+        </template>
+        <div class="section-heading section-gap"><h2>Conditions</h2></div>
+        <template x-for="c in drawerCondList()" :key="c.type+(c.controller||'')+(c.parent||'')">
+          <div class="cond">
+            <span class="hs" :data-h="c.status==='True' ? 'ok' : (c.status==='False' ? 'error' : 'unknown')" role="img" :aria-label="c.status==='True' ? 'True' : (c.status==='False' ? 'False' : 'Unknown')"></span>
+            <div style="min-width:0">
+              <div class="cond-head"><strong x-text="c.type"></strong><span class="cond-reason" x-text="c.reason"></span></div>
+              <div class="cond-msg" x-show="c.message" x-text="c.message"></div>
+              <div class="cond-when" x-show="c.lastTransitionTime || c.controller">
+                <span x-show="c.controller" x-text="c.controller"></span><span x-show="c.controller && c.lastTransitionTime"> · </span>
+                <span x-show="c.lastTransitionTime" :title="fullDate(c.lastTransitionTime)" x-text="'changed '+timeAgo(c.lastTransitionTime)"></span>
+              </div>
+            </div>
+          </div>
+        </template>
+        <p class="hint" x-show="!drawerCondList().length">No status conditions reported.</p>
+      </div>
+
+      <!-- Metrics -->
+      <div x-show="drawer.tab==='metrics'">
+        <div class="chart-toolbar">
+          <div class="segmented" role="group" aria-label="Time window">
+            <template x-for="w in [15,30,60,180,360]" :key="w">
+              <button type="button" :aria-pressed="drawer.charts.window===w" @click="setChartWindow(w)" x-text="w<60 ? w+'m' : (w/60)+'h'"></button>
+            </template>
+          </div>
+          <button class="icon-button" type="button" style="margin-left:auto" :class="drawer.charts.loading && 'spinning'" @click="loadCharts()" title="Refresh metrics" aria-label="Refresh metrics"><i data-lucide="refresh-cw"></i></button>
         </div>
-        <template x-if="drawer.charts.loading && !drawer.charts.loaded"><div class="skeleton" style="height:150px;margin-bottom:12px"></div></template>
+        <div class="skeleton" style="height:9rem;margin-bottom:.75rem" x-show="drawer.charts.loading && !drawer.charts.loaded"></div>
         <div x-show="drawer.charts.loaded || !drawer.charts.loading">
-          <div class="chart-block">
-            <div class="chart-title">Requests / sec <span class="chart-cur" x-text="chartCurrent(drawer.charts.rps, fmtAxisRps)"></span></div>
-            <div x-html="chartSvg(drawer.charts.rps, {color:'#6366f1', fmt:fmtAxisRps})"></div>
+          <div class="chart-block c-rps">
+            <div class="chart-title">Requests per second <span class="chart-cur" x-text="chartCurrent(drawer.charts.rps, fmtAxisRps)"></span></div>
+            <div x-html="chartSvg(drawer.charts.rps, {fmt:fmtAxisRps})"></div>
           </div>
-          <div class="chart-block">
+          <div class="chart-block c-p95">
             <div class="chart-title">p95 latency <span class="chart-cur" x-text="chartCurrent(drawer.charts.p95Ms, fmtAxisMs)"></span></div>
-            <div x-html="chartSvg(drawer.charts.p95Ms, {color:'#0ea5e9', fmt:fmtAxisMs})"></div>
+            <div x-html="chartSvg(drawer.charts.p95Ms, {fmt:fmtAxisMs})"></div>
           </div>
-          <div class="chart-block">
+          <div class="chart-block c-err">
             <div class="chart-title">Error rate (5xx) <span class="chart-cur" x-text="chartCurrent(drawer.charts.errorRate, fmtAxisPct)"></span></div>
-            <div x-html="chartSvg(drawer.charts.errorRate, {color:'#ef4444', fmt:fmtAxisPct, floor:0.01})"></div>
+            <div x-html="chartSvg(drawer.charts.errorRate, {fmt:fmtAxisPct, floor:0.01})"></div>
           </div>
         </div>
       </div>
 
       <div x-show="drawer.tab==='related' && !drawer.loading">
-        <template x-if="drawer.relatedLoading"><div class="skeleton" style="height:120px"></div></template>
+        <div class="skeleton" style="height:4rem" x-show="drawer.relatedLoading"></div>
         <template x-for="r in drawer.related" :key="r.relation+r.kind+r.namespace+r.name">
-          <div class="problem" style="border-color:var(--border)" :style="isDrawerKind(r.kind) && 'cursor:pointer'"
-               :role="isDrawerKind(r.kind) ? 'button' : null" :tabindex="isDrawerKind(r.kind) ? '0' : null"
-               :aria-label="r.relation+' '+r.kind+' '+r.name"
-               @click="isDrawerKind(r.kind) && openObj(r)" @keydown.enter="isDrawerKind(r.kind) && openObj(r)" @keydown.space.prevent="isDrawerKind(r.kind) && openObj(r)">
-            <span class="pill muted" x-text="r.relation"></span>
-            <div style="flex:1;min-width:0">
-              <div><span class="tag" x-text="r.kind"></span> <strong x-text="r.name"></strong></div>
-              <div class="reasons" x-text="r.namespace || 'cluster-scoped'"></div>
+          <div>
+            <a class="related-row" x-show="isDrawerKind(r.kind)" :href="objHref(r)" :aria-label="r.relation+' '+r.kind+' '+r.name+', '+healthLabel(r.health)">
+              <span class="badge plain" x-text="r.relation"></span>
+              <span style="min-width:0">
+                <span class="tag" x-text="r.kind"></span> <strong x-text="r.name"></strong>
+                <span class="cell-sub" x-text="r.namespace || 'cluster-scoped'"></span>
+              </span>
+              <span class="badge" :class="r.health" x-text="healthLabel(r.health)"></span>
+            </a>
+            <div class="related-row" x-show="!isDrawerKind(r.kind)">
+              <span class="badge plain" x-text="r.relation"></span>
+              <span style="min-width:0">
+                <span class="tag" x-text="r.kind"></span> <strong x-text="r.name"></strong>
+                <span class="cell-sub" x-text="r.namespace || 'cluster-scoped'"></span>
+              </span>
+              <span class="badge" :class="r.health" x-text="healthLabel(r.health)"></span>
             </div>
-            <span class="pill" :class="r.health"><i :data-lucide="healthIcon(r.health)"></i></span>
-            <i data-lucide="arrow-right" x-show="isDrawerKind(r.kind)" style="width:15px;height:15px;color:var(--text-faint)"></i>
           </div>
         </template>
-        <template x-if="!drawer.relatedLoading && !drawer.related.length"><div style="color:var(--text-muted);font-size:13px">No related resources found.</div></template>
+        <p class="hint" x-show="!drawer.relatedLoading && !drawer.related.length">No related resources found.</p>
       </div>
-      <div x-show="drawer.tab==='yaml' && !drawer.loading">
-        <div class="code-head">
-          <button class="copy-btn" @click="copy(kubectlCmd(), 'kubectl command copied')"><i data-lucide="terminal"></i> Copy kubectl</button>
-          <button class="copy-btn" @click="copy(drawer.yaml, 'YAML copied')"><i data-lucide="copy"></i> Copy YAML</button>
+
+      <div x-show="drawer.tab==='yaml' && !drawer.loading && !drawer.error">
+        <div class="log-panel">
+          <div class="log-heading">
+            <span x-text="drawer.kind.toLowerCase()+'/'+drawer.name+' · '+yamlLines().length+' lines'"></span>
+            <span class="log-actions">
+              <button class="log-btn" type="button" @click="copy(kubectlCmd(), 'kubectl command copied')"><i data-lucide="terminal"></i>Copy kubectl</button>
+              <button class="log-btn" type="button" @click="copy(drawer.yaml, 'YAML copied')"><i data-lucide="copy"></i>Copy YAML</button>
+            </span>
+          </div>
+          <pre class="code" tabindex="0" aria-label="YAML"><template x-for="(ln,i) in yamlLines()" :key="i"><span x-text="ln"></span></template></pre>
         </div>
-        <pre class="yaml" x-text="drawer.yaml"></pre>
       </div>
     </div>
-  </div>
+  </aside>
 </div>
 
 <!-- ===================== Access denied ===================== -->
-<div class="denied-scrim" x-show="accessDenied()" x-cloak>
-  <div class="denied-card">
-    <div class="denied-icon"><i data-lucide="shield-x"></i></div>
-    <h2>Access denied</h2>
-    <p>You’re signed in, but your account isn’t in a group that’s allowed to use this dashboard.</p>
+<div class="dialog-scrim center" x-show="accessDenied()" x-cloak style="z-index:90;background:var(--bg)">
+  <div class="dialog narrow denied-card" role="alertdialog" aria-modal="true" aria-labelledby="denied-h">
+    <div class="confirm-icon"><i data-lucide="shield-x"></i></div>
+    <h2 id="denied-h" style="font-size:1.312rem;letter-spacing:-.02em">Access denied</h2>
+    <p style="margin:0">You are signed in, but your account is not in a group that is allowed to use this dashboard.</p>
     <div class="denied-who">
-      <span class="user-avatar lg" x-text="userInitials()"></span>
+      <span class="avatar lg" x-text="userInitials()" aria-hidden="true"></span>
       <div style="min-width:0">
-        <div class="user-name" x-text="me.name || me.username || 'Unknown'"></div>
-        <div class="user-sub" x-text="me.email || me.username"></div>
+        <div style="font-weight:600" x-text="me.name || me.username || 'Unknown'"></div>
+        <div class="cell-sub" style="margin:0" x-text="me.email || me.username"></div>
       </div>
     </div>
     <div x-show="me.groups && me.groups.length">
-      <div class="section-title">Your groups</div>
-      <div class="chip-row"><template x-for="g in me.groups" :key="g"><span class="chip" x-text="g"></span></template></div>
+      <div class="eyebrow" style="margin-bottom:.5rem">Your groups</div>
+      <div class="row-wrap"><template x-for="g in me.groups" :key="g"><span class="tag" x-text="g"></span></template></div>
     </div>
     <div x-show="me.allowedGroups && me.allowedGroups.length">
-      <div class="section-title">Allowed groups</div>
-      <div class="chip-row"><template x-for="g in me.allowedGroups" :key="g"><span class="chip parent" x-text="g"></span></template></div>
+      <div class="eyebrow" style="margin-bottom:.5rem">Allowed groups</div>
+      <div class="row-wrap"><template x-for="g in me.allowedGroups" :key="g"><span class="tag accent" x-text="g"></span></template></div>
     </div>
-    <button class="denied-btn" @click="logout()"><i data-lucide="log-out"></i> Log out</button>
+    <button class="btn btn-primary" type="button" @click="logout()"><i data-lucide="log-out"></i>Log out</button>
   </div>
 </div>
 
 <!-- ===================== Resource editor (write mode) ===================== -->
-<div class="editor-scrim" x-show="editor.open" x-cloak @keydown.escape.window="closeEditor()"
+<div class="dialog-scrim" x-show="editor.open" x-cloak
      x-transition:enter="fade-enter" x-transition:enter-start="fade-from" x-transition:enter-end="fade-to">
-  <div class="editor-modal" role="dialog" aria-modal="true" :aria-label="editor.title">
-    <div class="editor-head">
-      <i data-lucide="file-code" style="color:var(--brand)"></i>
+  <div class="dialog" role="dialog" aria-modal="true" :aria-label="editor.title" x-ref="editorDialog" @keydown.tab="trapTab($event)">
+    <div class="dialog-head">
+      <i data-lucide="file-code" style="color:var(--accent)"></i>
       <h3 x-text="editor.title"></h3>
-      <span class="pill warn" style="margin-left:auto" x-show="editor.mode==='create'">write mode</span>
-      <button class="icon-btn" :style="editor.mode==='create' ? '' : 'margin-left:auto'" @click="closeEditor()" aria-label="Close"><i data-lucide="x"></i></button>
+      <span class="badge write plain grow" x-show="editor.mode==='create'">Write mode</span>
+      <button class="icon-button" type="button" :class="editor.mode!=='create' && 'grow'" @click="closeEditor()" aria-label="Close" title="Close"><i data-lucide="x"></i></button>
     </div>
-    <div class="tabs" style="padding:0 18px" x-show="editor.formAvailable">
-      <button class="tab" :class="editor.tab==='form' && 'active'" @click="editorSetTab('form')">Form</button>
-      <button class="tab" :class="editor.tab==='yaml' && 'active'" @click="editorSetTab('yaml')">YAML</button>
+    <div class="dialog-tabs" x-show="editor.formAvailable">
+      <div class="tabs" role="tablist">
+        <button class="tab" type="button" role="tab" :aria-selected="editor.tab==='form'" :class="editor.tab==='form' && 'active'" @click="editorSetTab('form')">Form</button>
+        <button class="tab" type="button" role="tab" :aria-selected="editor.tab==='yaml'" :class="editor.tab==='yaml' && 'active'" @click="editorSetTab('yaml')">YAML</button>
+      </div>
     </div>
 
-    <!-- guided form (create/edit a route without writing YAML) -->
     <template x-if="editor.tab==='form' && editor.form">
     <div class="editor-form">
-      <div class="ftype" x-show="editor.mode==='create'">
+      <div class="ftype" x-show="editor.mode==='create'" role="group" aria-label="Route kind">
         <template x-for="k in routeKinds" :key="k">
-          <button type="button" class="ftype-btn" :class="editor.form.kind===k && 'active'" @click="editor.form.kind=k">
+          <button type="button" class="btn btn-secondary btn-sm" :class="editor.form.kind===k && 'active'" :aria-pressed="editor.form.kind===k" @click="editor.form.kind=k">
             <span x-text="k.replace('Route','')"></span>
           </button>
         </template>
       </div>
       <div class="fgrid">
-        <label class="ffield"><span class="flabel">Name</span>
-          <input class="input2" x-model="editor.form.name" placeholder="my-route" /></label>
-        <div class="ffield"><span class="flabel">Namespace</span>
+        <div class="ffield"><label for="f-name">Name</label>
+          <input id="f-name" class="input" style="width:100%" x-model="editor.form.name" placeholder="my-route" /></div>
+        <div class="ffield"><label for="f-ns">Namespace</label>
           <div class="combo" x-data="{open:false,q:'',rect:null}" @click.outside="open=false" @keydown.escape.stop="open=false">
             <div class="combo-input">
-              <input class="input2" :value="editor.form.namespace" placeholder="default"
+              <input id="f-ns" class="input" style="width:100%" :value="editor.form.namespace" placeholder="default" autocomplete="off"
                      @focus="open=true;q='';rect=$el.getBoundingClientRect()" @click="open=true;rect=$el.getBoundingClientRect()"
                      @input="editor.form.namespace=$event.target.value; q=$event.target.value; open=true" />
               <i data-lucide="chevron-down" class="combo-chev"></i>
@@ -657,12 +756,10 @@
             <div class="combo-pop" :style="comboStyle(rect)" x-show="open" x-cloak>
               <template x-for="o in formNamespaces.filter(x=>!q || x.toLowerCase().includes(q.toLowerCase())).slice(0,50)" :key="o">
                 <button type="button" class="combo-opt" :class="o===editor.form.namespace && 'sel'" @click="editor.form.namespace=o; open=false">
-                  <span x-text="o"></span><span class="combo-check" x-show="o===editor.form.namespace">✓</span>
+                  <span x-text="o"></span><span x-show="o===editor.form.namespace">✓</span>
                 </button>
               </template>
-              <button type="button" class="combo-opt create" x-show="q && !formNamespaces.includes(q)" @click="editor.form.namespace=q; open=false">
-                + Create “<span x-text="q"></span>”
-              </button>
+              <button type="button" class="combo-opt create" x-show="q && !formNamespaces.includes(q)" @click="editor.form.namespace=q; open=false">+ Create “<span x-text="q"></span>”</button>
               <div class="combo-empty" x-show="!formNamespaces.length">No namespaces found</div>
             </div>
           </div>
@@ -671,10 +768,10 @@
 
       <div class="fsection">Parent gateway</div>
       <div class="fgrid fgrid-3">
-        <div class="ffield"><span class="flabel">Gateway name</span>
+        <div class="ffield"><label for="f-gw">Gateway name</label>
           <div class="combo" x-data="{open:false,q:'',rect:null}" @click.outside="open=false" @keydown.escape.stop="open=false">
             <div class="combo-input">
-              <input class="input2" :value="editor.form.parent.name" placeholder="my-gateway"
+              <input id="f-gw" class="input" style="width:100%" :value="editor.form.parent.name" placeholder="my-gateway" autocomplete="off"
                      @focus="open=true;q='';rect=$el.getBoundingClientRect()" @click="open=true;rect=$el.getBoundingClientRect()"
                      @input="editor.form.parent.name=$event.target.value; q=$event.target.value; open=true" />
               <i data-lucide="chevron-down" class="combo-chev"></i>
@@ -682,7 +779,7 @@
             <div class="combo-pop" :style="comboStyle(rect)" x-show="open" x-cloak>
               <template x-for="o in gatewayNameOptions().filter(x=>!q || x.toLowerCase().includes(q.toLowerCase())).slice(0,50)" :key="o">
                 <button type="button" class="combo-opt" :class="o===editor.form.parent.name && 'sel'" @click="pickGatewayName(o); open=false">
-                  <span x-text="o"></span><span class="combo-check" x-show="o===editor.form.parent.name">✓</span>
+                  <span x-text="o"></span><span x-show="o===editor.form.parent.name">✓</span>
                 </button>
               </template>
               <button type="button" class="combo-opt create" x-show="q && !gatewayNameOptions().includes(q)" @click="editor.form.parent.name=q; open=false">+ Use “<span x-text="q"></span>”</button>
@@ -690,10 +787,10 @@
             </div>
           </div>
         </div>
-        <div class="ffield"><span class="flabel">Gateway namespace</span>
+        <div class="ffield"><label for="f-gwns">Gateway namespace</label>
           <div class="combo" x-data="{open:false,q:'',rect:null}" @click.outside="open=false" @keydown.escape.stop="open=false">
             <div class="combo-input">
-              <input class="input2" :value="editor.form.parent.namespace" placeholder="gateway-system"
+              <input id="f-gwns" class="input" style="width:100%" :value="editor.form.parent.namespace" placeholder="gateway-system" autocomplete="off"
                      @focus="open=true;q='';rect=$el.getBoundingClientRect()" @click="open=true;rect=$el.getBoundingClientRect()"
                      @input="editor.form.parent.namespace=$event.target.value; q=$event.target.value; open=true" />
               <i data-lucide="chevron-down" class="combo-chev"></i>
@@ -701,7 +798,7 @@
             <div class="combo-pop" :style="comboStyle(rect)" x-show="open" x-cloak>
               <template x-for="o in gatewayNsOptions().filter(x=>!q || x.toLowerCase().includes(q.toLowerCase())).slice(0,50)" :key="o">
                 <button type="button" class="combo-opt" :class="o===editor.form.parent.namespace && 'sel'" @click="editor.form.parent.namespace=o; open=false">
-                  <span x-text="o"></span><span class="combo-check" x-show="o===editor.form.parent.namespace">✓</span>
+                  <span x-text="o"></span><span x-show="o===editor.form.parent.namespace">✓</span>
                 </button>
               </template>
               <button type="button" class="combo-opt create" x-show="q && !gatewayNsOptions().includes(q)" @click="editor.form.parent.namespace=q; open=false">+ Use “<span x-text="q"></span>”</button>
@@ -709,10 +806,10 @@
             </div>
           </div>
         </div>
-        <div class="ffield"><span class="flabel">Listener <span class="fopt">(sectionName)</span></span>
+        <div class="ffield"><label for="f-sec">Listener <span class="fopt">(sectionName)</span></label>
           <div class="combo" x-data="{open:false,q:'',rect:null}" @click.outside="open=false" @keydown.escape.stop="open=false">
             <div class="combo-input">
-              <input class="input2" :value="editor.form.parent.sectionName" placeholder="https"
+              <input id="f-sec" class="input" style="width:100%" :value="editor.form.parent.sectionName" placeholder="https" autocomplete="off"
                      @focus="open=true;q='';rect=$el.getBoundingClientRect()" @click="open=true;rect=$el.getBoundingClientRect()"
                      @input="editor.form.parent.sectionName=$event.target.value; q=$event.target.value; open=true" />
               <i data-lucide="chevron-down" class="combo-chev"></i>
@@ -720,7 +817,7 @@
             <div class="combo-pop" :style="comboStyle(rect)" x-show="open" x-cloak>
               <template x-for="o in listenerOptions().filter(x=>!q || x.toLowerCase().includes(q.toLowerCase())).slice(0,50)" :key="o">
                 <button type="button" class="combo-opt" :class="o===editor.form.parent.sectionName && 'sel'" @click="editor.form.parent.sectionName=o; open=false">
-                  <span x-text="o"></span><span class="combo-check" x-show="o===editor.form.parent.sectionName">✓</span>
+                  <span x-text="o"></span><span x-show="o===editor.form.parent.sectionName">✓</span>
                 </button>
               </template>
               <button type="button" class="combo-opt create" x-show="q && !listenerOptions().includes(q)" @click="editor.form.parent.sectionName=q; open=false">+ Use “<span x-text="q"></span>”</button>
@@ -732,39 +829,42 @@
 
       <template x-if="routeHasHostnames(editor.form.kind)">
         <div>
-          <div class="fsection"><span x-text="editor.form.kind==='TLSRoute' ? 'Hostnames (SNI)' : 'Hostnames'"></span> <button class="fadd" @click="addHostname()"><i data-lucide="plus"></i></button></div>
+          <div class="fsection"><span x-text="editor.form.kind==='TLSRoute' ? 'Hostnames (SNI)' : 'Hostnames'"></span>
+            <button class="icon-button" type="button" @click="addHostname()" title="Add hostname" aria-label="Add hostname"><i data-lucide="plus"></i></button></div>
           <template x-for="(h,i) in editor.form.hostnames" :key="i">
             <div class="frow">
-              <input class="input2" x-model="editor.form.hostnames[i]" placeholder="app.example.com" />
-              <button class="fdel" @click="removeHostname(i)" title="Remove"><i data-lucide="x"></i></button>
+              <input class="input" x-model="editor.form.hostnames[i]" placeholder="app.example.com" aria-label="Hostname" />
+              <button class="icon-button" type="button" @click="removeHostname(i)" title="Remove hostname" aria-label="Remove hostname"><i data-lucide="x"></i></button>
             </div>
           </template>
         </div>
       </template>
 
-      <div class="fsection">Rules <button class="fadd" @click="addRule()"><i data-lucide="plus"></i></button></div>
+      <div class="fsection">Rules
+        <button class="icon-button" type="button" @click="addRule()" title="Add rule" aria-label="Add rule"><i data-lucide="plus"></i></button></div>
       <template x-for="(rule,ri) in editor.form.rules" :key="ri">
         <div class="rule-card">
           <div class="rule-head">
             <span class="rule-badge" x-text="'Rule '+(ri+1)"></span>
-            <button class="fdel" x-show="editor.form.rules.length>1" @click="removeRule(ri)" title="Remove rule"><i data-lucide="trash-2"></i></button>
+            <button class="icon-button" type="button" x-show="editor.form.rules.length>1" @click="removeRule(ri)" title="Remove rule" aria-label="Remove rule"><i data-lucide="trash-2"></i></button>
           </div>
 
           <template x-if="routeHasPath(editor.form.kind)">
-            <div class="fgrid fgrid-pathwidth" style="margin-bottom:10px">
-              <label class="ffield"><span class="flabel">Path type</span>
-                <select class="select2" x-model="rule.path.type"><option>PathPrefix</option><option>Exact</option><option>RegularExpression</option></select></label>
-              <label class="ffield"><span class="flabel">Path value</span>
-                <input class="input2" x-model="rule.path.value" placeholder="/" /></label>
+            <div class="fgrid fgrid-path" style="margin-bottom:.75rem">
+              <div class="ffield"><label>Path type</label>
+                <select class="select" style="width:100%" x-model="rule.path.type"><option>PathPrefix</option><option>Exact</option><option>RegularExpression</option></select></div>
+              <div class="ffield"><label>Path value</label>
+                <input class="input" style="width:100%" x-model="rule.path.value" placeholder="/" /></div>
             </div>
           </template>
 
-          <div class="flabel" style="margin-bottom:5px">Backends <span class="fopt" style="text-transform:none;letter-spacing:0">· service in <span x-text="editor.form.namespace || 'namespace'"></span></span> <button class="fadd" @click="addRuleBackend(ri)"><i data-lucide="plus"></i></button></div>
+          <div class="flabel">Backends <span class="fopt">· service in <span x-text="editor.form.namespace || 'namespace'"></span></span>
+            <button class="icon-button" type="button" style="width:1.75rem;height:1.75rem;margin-left:.5rem" @click="addRuleBackend(ri)" title="Add backend" aria-label="Add backend"><i data-lucide="plus"></i></button></div>
           <template x-for="(b,bi) in rule.backends" :key="bi">
-            <div class="frow frow-backend">
+            <div class="frow">
               <div class="combo" style="flex:1" x-data="{open:false,q:'',rect:null}" @click.outside="open=false" @keydown.escape.stop="open=false">
                 <div class="combo-input">
-                  <input class="input2" :value="rule.backends[bi].name" placeholder="service name"
+                  <input class="input" style="width:100%" :value="rule.backends[bi].name" placeholder="service name" aria-label="Backend service" autocomplete="off"
                          @focus="open=true;q='';ensureFormServices();rect=$el.getBoundingClientRect()" @click="open=true;ensureFormServices();rect=$el.getBoundingClientRect()"
                          @input="rule.backends[bi].name=$event.target.value; q=$event.target.value; open=true" />
                   <i data-lucide="chevron-down" class="combo-chev"></i>
@@ -772,35 +872,36 @@
                 <div class="combo-pop" :style="comboStyle(rect)" x-show="open" x-cloak>
                   <div class="combo-empty" x-show="formServices.loading">Loading services…</div>
                   <template x-for="o in serviceNames().filter(x=>!q || x.toLowerCase().includes(q.toLowerCase())).slice(0,50)" :key="o">
-                    <button type="button" class="combo-opt" :class="o===rule.backends[bi].name && 'sel'" @click="pickService(ri,bi,o); open=false"><span x-text="o"></span><span class="combo-check" x-show="o===rule.backends[bi].name">✓</span></button>
+                    <button type="button" class="combo-opt" :class="o===rule.backends[bi].name && 'sel'" @click="pickService(ri,bi,o); open=false"><span x-text="o"></span><span x-show="o===rule.backends[bi].name">✓</span></button>
                   </template>
                   <button type="button" class="combo-opt create" x-show="q && !serviceNames().includes(q)" @click="rule.backends[bi].name=q; open=false">+ Use “<span x-text="q"></span>”</button>
                   <div class="combo-empty" x-show="!formServices.loading && !serviceNames().length">No services in this namespace</div>
                 </div>
               </div>
-              <input class="input2" type="number" x-model.number="rule.backends[bi].port" placeholder="port" style="max-width:80px" />
-              <input class="input2" type="number" x-model.number="rule.backends[bi].weight" placeholder="weight" style="max-width:80px" x-show="rule.backends.length>1" />
-              <button class="fdel" @click="removeRuleBackend(ri,bi)" title="Remove"><i data-lucide="x"></i></button>
+              <input class="input" type="number" x-model.number="rule.backends[bi].port" placeholder="port" aria-label="Port" style="max-width:5.5rem" />
+              <input class="input" type="number" x-model.number="rule.backends[bi].weight" placeholder="weight" aria-label="Weight" style="max-width:5.5rem" x-show="rule.backends.length>1" />
+              <button class="icon-button" type="button" @click="removeRuleBackend(ri,bi)" title="Remove backend" aria-label="Remove backend"><i data-lucide="x"></i></button>
             </div>
           </template>
 
           <template x-if="editor.form.kind==='HTTPRoute'">
             <details class="rule-adv">
-              <summary>Advanced <span class="fopt">— rewrite · headers · timeouts</span></summary>
-              <div style="padding-top:12px">
-                <label class="ffield" style="margin-bottom:12px"><span class="flabel">URL rewrite — replace prefix <span class="fopt">(empty = none)</span></span>
-                  <input class="input2" x-model="rule.rewritePrefix" placeholder="e.g. /" /></label>
-                <div class="flabel" style="margin-bottom:5px">Set request headers <button class="fadd" @click="addSetHeader(ri)"><i data-lucide="plus"></i></button></div>
+              <summary>Advanced <span class="fopt">· rewrite, headers, timeouts</span></summary>
+              <div style="padding-top:.75rem">
+                <div class="ffield" style="margin-bottom:.75rem"><label>URL rewrite, replace prefix <span class="fopt">(empty means none)</span></label>
+                  <input class="input" style="width:100%" x-model="rule.rewritePrefix" placeholder="e.g. /" /></div>
+                <div class="flabel">Set request headers
+                  <button class="icon-button" type="button" style="width:1.75rem;height:1.75rem;margin-left:.5rem" @click="addSetHeader(ri)" title="Add header" aria-label="Add header"><i data-lucide="plus"></i></button></div>
                 <template x-for="(h,hi) in rule.setHeaders" :key="hi">
                   <div class="frow">
-                    <input class="input2" x-model="rule.setHeaders[hi].name" placeholder="Header-Name" />
-                    <input class="input2" x-model="rule.setHeaders[hi].value" placeholder="value" />
-                    <button class="fdel" @click="removeSetHeader(ri,hi)" title="Remove"><i data-lucide="x"></i></button>
+                    <input class="input" x-model="rule.setHeaders[hi].name" placeholder="Header-Name" aria-label="Header name" />
+                    <input class="input" x-model="rule.setHeaders[hi].value" placeholder="value" aria-label="Header value" />
+                    <button class="icon-button" type="button" @click="removeSetHeader(ri,hi)" title="Remove header" aria-label="Remove header"><i data-lucide="x"></i></button>
                   </div>
                 </template>
-                <div class="fgrid" style="margin-top:12px">
-                  <label class="ffield"><span class="flabel">Request timeout</span><input class="input2" x-model="rule.timeoutRequest" placeholder="e.g. 300s" /></label>
-                  <label class="ffield"><span class="flabel">Backend timeout</span><input class="input2" x-model="rule.timeoutBackend" placeholder="e.g. 300s" /></label>
+                <div class="fgrid" style="margin-top:.75rem">
+                  <div class="ffield"><label>Request timeout</label><input class="input" style="width:100%" x-model="rule.timeoutRequest" placeholder="e.g. 300s" /></div>
+                  <div class="ffield"><label>Backend timeout</label><input class="input" style="width:100%" x-model="rule.timeoutBackend" placeholder="e.g. 300s" /></div>
                 </div>
               </div>
             </details>
@@ -810,15 +911,16 @@
     </div>
     </template>
 
-    <textarea class="editor-area" x-show="editor.tab==='yaml'" x-ref="editorArea" x-model="editor.yaml" spellcheck="false"
+    <textarea class="editor-area" x-show="editor.tab==='yaml'" x-ref="editorArea" x-model="editor.yaml" spellcheck="false" aria-label="Manifest YAML"
               @keydown.meta.enter.prevent="applyEditor()" @keydown.ctrl.enter.prevent="applyEditor()"
               placeholder="Paste a Gateway API manifest (YAML)…"></textarea>
-    <div class="editor-err" x-show="editor.error" x-text="editor.error"></div>
-    <div class="editor-foot">
-      <span class="editor-hint">Applies to the live cluster · <kbd>⌘↵</kbd> to apply</span>
-      <button class="btn btn--secondary" @click="closeEditor()">Cancel</button>
-      <button class="btn btn--primary" :class="editor.busy && 'busy'" :disabled="editor.busy" @click="applyEditor()">
-        <i :data-lucide="editor.busy ? 'loader-2' : 'check'"></i>
+    <div class="editor-err" x-show="editor.error" x-text="editor.error" role="alert"></div>
+    <div class="dialog-foot">
+      <span class="hint">Applies to the live cluster · <kbd>⌘↵</kbd> to apply</span>
+      <button class="btn btn-secondary" type="button" @click="closeEditor()">Cancel</button>
+      <button class="btn btn-primary" type="button" :class="editor.busy && 'busy'" :disabled="editor.busy" @click="applyEditor()">
+        <span x-show="editor.busy"><i data-lucide="loader-2"></i></span>
+        <span x-show="!editor.busy"><i data-lucide="check"></i></span>
         <span x-text="editor.busy ? 'Applying…' : 'Apply'"></span>
       </button>
     </div>
@@ -826,19 +928,21 @@
 </div>
 
 <!-- ===================== Delete confirmation ===================== -->
-<div class="confirm-scrim" x-show="confirm.open" x-cloak @click="closeConfirm()"
+<div class="dialog-scrim center" style="z-index:70" x-show="confirm.open" x-cloak @click="closeConfirm()"
      x-transition:enter="fade-enter" x-transition:enter-start="fade-from" x-transition:enter-end="fade-to">
-  <div class="confirm-card" @click.stop role="alertdialog" aria-modal="true" aria-label="Confirm delete">
-    <div class="confirm-icon"><i data-lucide="trash-2"></i></div>
-    <h3>Delete this resource?</h3>
-    <p>This permanently deletes
-      <strong x-text="confirm.target && confirm.target.kind"></strong>
-      <span class="confirm-name" x-text="confirm.target && ((confirm.target.namespace ? confirm.target.namespace + '/' : '') + confirm.target.name)"></span>
-      from the live cluster. This cannot be undone.</p>
-    <div class="confirm-actions">
-      <button class="btn btn--secondary" :disabled="confirm.busy" @click="closeConfirm()">Cancel</button>
-      <button class="btn btn--danger-solid" :class="confirm.busy && 'busy'" :disabled="confirm.busy" @click="confirmDelete()">
-        <i :data-lucide="confirm.busy ? 'loader-2' : 'trash-2'"></i>
+  <div class="dialog narrow" @click.stop role="alertdialog" aria-modal="true" aria-labelledby="confirm-h" @keydown.tab="trapTab($event)">
+    <div class="confirm-body">
+      <div class="confirm-icon"><i data-lucide="trash-2"></i></div>
+      <h3 id="confirm-h">Delete this resource?</h3>
+      <p>This permanently deletes <strong x-text="confirm.target && confirm.target.kind"></strong>
+        <span class="confirm-name" x-text="confirm.target && ((confirm.target.namespace ? confirm.target.namespace + '/' : '') + confirm.target.name)"></span>
+        from the live cluster. This cannot be undone.</p>
+    </div>
+    <div class="dialog-foot" style="justify-content:flex-end">
+      <button class="btn btn-secondary" type="button" x-ref="confirmCancel" :disabled="confirm.busy" @click="closeConfirm()">Cancel</button>
+      <button class="btn btn-danger-solid" type="button" :class="confirm.busy && 'busy'" :disabled="confirm.busy" @click="confirmDelete()">
+        <span x-show="confirm.busy"><i data-lucide="loader-2"></i></span>
+        <span x-show="!confirm.busy"><i data-lucide="trash-2"></i></span>
         <span x-text="confirm.busy ? 'Deleting…' : 'Delete'"></span>
       </button>
     </div>
@@ -846,34 +950,34 @@
 </div>
 
 <!-- ===================== Command palette (⌘K) ===================== -->
-<div class="palette-scrim" x-show="palette.open" x-cloak @click="closePalette()"
+<div class="dialog-scrim" style="z-index:75" x-show="palette.open" x-cloak @click="closePalette()"
      x-transition:enter="fade-enter" x-transition:enter-start="fade-from" x-transition:enter-end="fade-to"
      x-transition:leave="fade-leave" x-transition:leave-start="fade-to" x-transition:leave-end="fade-from">
-  <div class="palette" @click.stop role="dialog" aria-modal="true" aria-label="Search resources">
+  <div class="palette" @click.stop role="dialog" aria-modal="true" aria-label="Search resources" @keydown.tab="trapTab($event)">
     <div class="palette-input">
       <i data-lucide="search"></i>
       <input x-ref="paletteInput" x-model="palette.q" @input="palette.sel=0"
              @keydown.arrow-down.prevent="paletteMove(1)" @keydown.arrow-up.prevent="paletteMove(-1)"
              @keydown.enter.prevent="paletteEnter()" @keydown.escape.prevent="closePalette()"
-             placeholder="Search gateways, routes, policies…" aria-label="Search resources" />
+             placeholder="Search gateways, routes, policies…" aria-label="Search resources" role="combobox" aria-expanded="true" aria-controls="palette-list" autocomplete="off" />
       <kbd>esc</kbd>
     </div>
-    <div class="palette-list">
+    <div class="palette-list" id="palette-list" role="listbox" aria-label="Results">
       <template x-for="(r,i) in paletteResults()" :key="r.kind+r.namespace+r.name">
-        <div class="palette-item" :class="i===palette.sel && 'sel'" @click="paletteOpen(r)" @mouseenter="palette.sel=i">
-          <span class="pill" :class="r.health" style="width:8px;height:8px;padding:0;border-radius:50%"></span>
-          <i :data-lucide="kindIcon(r.kind)" style="width:16px;height:16px;color:var(--text-muted)"></i>
+        <div class="palette-item" role="option" :aria-selected="i===palette.sel" :class="i===palette.sel && 'sel'" @click="paletteOpen(r)" @mouseenter="palette.sel=i">
+          <span class="hs" :data-h="r.health" role="img" :aria-label="healthLabel(r.health)"></span>
+          <i :data-lucide="kindIcon(r.kind)"></i>
           <div style="flex:1;min-width:0">
             <div class="pi-name" x-text="r.name"></div>
             <div class="pi-meta" x-text="r.kind + (r.namespace ? ' · '+r.namespace : '')"></div>
           </div>
-          <i data-lucide="corner-down-left" style="width:14px;height:14px;color:var(--text-faint)" x-show="i===palette.sel"></i>
+          <span x-show="i===palette.sel"><i data-lucide="corner-down-left"></i></span>
         </div>
       </template>
-      <template x-if="!paletteResults().length"><div class="palette-empty" x-text="palette.q ? 'No matches for “'+palette.q+'”' : 'Type to search across all namespaces'"></div></template>
+      <div class="palette-empty" x-show="!paletteResults().length" x-text="palette.q ? 'No matches for “'+palette.q+'”' : 'Type to search across all namespaces'"></div>
     </div>
     <div class="palette-foot">
-      <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+      <span><kbd>↑</kbd> <kbd>↓</kbd> navigate</span>
       <span><kbd>↵</kbd> open</span>
       <span><kbd>esc</kbd> close</span>
     </div>
