@@ -26,7 +26,7 @@ DEFAULT_CSP = (
 
 DEFAULT_PERMISSIONS_POLICY = (
     "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), "
-    "microphone=(), payment=(), usb=(), interest-cohort=()"
+    "microphone=(), payment=(), usb=()"
 )
 
 MAX_MANIFEST_BYTES = 256 * 1024

@@ -55,11 +55,17 @@ SECURITY
 {{- end }}
 {{- if .Values.write.enabled }}
 
-* Write mode is ON: members of {{ if .Values.auth.writeGroups }}{{ join ", " .Values.auth.writeGroups }}{{ else }}no group (auth.writeGroups is empty, so every write is denied){{ end }} can create, replace and delete
-  Gateway API and policy objects. Writes are audit-logged (logger gateway-api-ui.audit).
-{{- if and .Values.write.allowUnauthenticated (not .Values.auth.enabled) }}
-  WARNING: write.allowUnauthenticated=true and authentication is off.
+* Write mode is ON.
+{{- if not .Values.auth.enabled }}
+  WARNING: write.allowUnauthenticated=true and authentication is off, so anyone who can
+  reach this Service can create, replace and delete Gateway API and policy objects.
+{{- else if .Values.auth.writeGroups }}
+  Members of {{ join ", " .Values.auth.writeGroups }} can create, replace and delete
+  Gateway API and policy objects.
+{{- else }}
+  auth.writeGroups is empty, so every write is denied until you set it.
 {{- end }}
+  Writes are audit-logged (logger gateway-api-ui.audit).
 {{- else }}
 
 * Read-only: the ClusterRole grants get/list/watch only.
