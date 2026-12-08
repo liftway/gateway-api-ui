@@ -24,6 +24,7 @@ def _meta(obj: dict) -> dict:
         "namespace": m.get("namespace"),
         "uid": m.get("uid"),
         "created": m.get("creationTimestamp"),
+        "createdAt": m.get("creationTimestamp"),  # RFC 3339, same value as `created`
         "labels": m.get("labels", {}),
     }
 

@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- `GET /api/routes`, `/api/gateways`, `/api/gatewayclasses` and `/api/policies` accept `status`
+  (repeatable or comma-separated `error|warn|unknown|ok`), `sort` (`name|namespace|status|age`) and `order`,
+  and return `counts` (`all`, `error`, `warn`, `unknown`, `ok`, computed before the status filter) and
+  `total`. Gateways, gateway classes and policies also accept `q`, and optionally `limit`/`offset`
+  (default: everything). Every item has `createdAt`. All of it runs on the cached lists.
+
 ## 2.0.0 (unreleased)
 
 The first release under the `liftway` GitHub organisation, and a security hardening release. It
