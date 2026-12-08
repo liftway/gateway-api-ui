@@ -213,7 +213,8 @@
           <section class="panel" aria-labelledby="problems-h">
             <div class="panel-head">
               <h2 id="problems-h">Problems</h2>
-              <span class="badge" :class="(overview.problems||[]).length ? 'error' : 'ok'" x-text="(overview.problems||[]).length ? ((overview.problems||[]).length + ' to fix') : 'None'"></span>
+              <span class="badge" :class="problemCounts().fix ? 'error' : 'ok'" x-text="problemCounts().fix ? (problemCounts().fix + ' to fix') : 'None to fix'"></span>
+              <span class="badge" x-show="problemCounts().unknown" x-text="problemCounts().unknown + ' unknown'"></span>
               <span class="grow hint">The failing condition behind each broken resource</span>
             </div>
             <template x-for="p in overview.problems" :key="p.kind+p.namespace+p.name">
@@ -226,8 +227,12 @@
                     <span class="cell-sub" style="margin:0" x-text="p.namespace"></span>
                   </div>
                   <div class="reasons">
-                    <template x-for="r in (p.reasons||[])" :key="r"><div class="reason" :class="p.health==='warn' && 'warn'" x-text="r"></div></template>
-                    <div class="reason" :class="p.health==='warn' && 'warn'" x-show="!(p.reasons||[]).length">Condition not met</div>
+                    <template x-for="(r,ri) in problemRows(p)" :key="ri">
+                      <div class="reason-wrap">
+                        <div class="reason" :class="p.health==='warn' ? 'warn' : (p.health==='unknown' && 'unknown')" x-text="r.text"></div>
+                        <div class="reason-msg" x-show="r.msg" x-text="r.msg"></div>
+                      </div>
+                    </template>
                   </div>
                 </div>
                 <a class="icon-button" :href="objHref(p)" :aria-label="'Open '+p.name" :title="'Open '+p.name"><i data-lucide="arrow-right"></i></a>
@@ -575,6 +580,32 @@
             <dd><span :title="fullDate(drawer.raw.metadata.creationTimestamp)" x-text="timeAgo(drawer.raw.metadata.creationTimestamp)"></span></dd>
           </template>
         </dl>
+        <template x-if="drawer.kind==='Gateway' && gatewayListeners().length">
+          <div>
+            <div class="section-heading section-gap"><h2>Listeners</h2><span x-text="gatewayListeners().length"></span></div>
+            <template x-for="l in gatewayListeners()" :key="l.name">
+              <div class="listener-card">
+                <div class="listener-head">
+                  <span class="hs" :data-h="l.health" role="img" :aria-label="healthLabel(l.health)"></span>
+                  <strong x-text="l.name"></strong>
+                  <span class="tag proto" x-text="l.protocol"></span>
+                  <span class="cell-mono" x-text="(l.hostname||'*')+':'+l.port"></span>
+                  <span class="muted grow" x-text="l.attachedRoutes+(l.attachedRoutes===1?' route':' routes')"></span>
+                </div>
+                <template x-for="c in l.conds" :key="c.type">
+                  <div class="cond" :class="c.status!=='True' && 'cond-bad'">
+                    <span class="hs" :data-h="c.status==='True' ? 'ok' : (c.status==='False' ? 'error' : 'unknown')" role="img" :aria-label="c.status==='True' ? 'True' : (c.status==='False' ? 'False' : 'Unknown')"></span>
+                    <div style="min-width:0">
+                      <div class="cond-head"><strong x-text="c.type"></strong><span class="cond-reason" x-text="c.reason"></span></div>
+                      <div class="cond-msg" x-show="c.status!=='True' && c.message" x-text="c.message"></div>
+                    </div>
+                  </div>
+                </template>
+                <p class="hint" style="margin:.5rem 0 0" x-show="!l.conds.length">No conditions reported for this listener.</p>
+              </div>
+            </template>
+          </div>
+        </template>
         <div class="section-heading section-gap"><h2>Conditions</h2></div>
         <template x-for="c in drawerCondList()" :key="c.type+(c.controller||'')+(c.parent||'')">
           <div class="cond">

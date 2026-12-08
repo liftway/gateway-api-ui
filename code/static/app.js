@@ -377,7 +377,42 @@ function gatewayUI() {
         .catch(() => { if (this._drawerToken === token) this.drawer.related = []; })
         .finally(() => { if (this._drawerToken === token) { this.drawer.relatedLoading = false; this.renderIcons(); } });
     },
+    problemCounts() {
+      const p = this.overview.problems || [];
+      return { fix: p.filter(x => x.health === 'error' || x.health === 'warn').length, unknown: p.filter(x => x.health === 'unknown').length };
+    },
+    // Rows for one problem: prefers details[] (listener-aware, with message), falls back to reasons[].
+    problemRows(p) {
+      if (p.details && p.details.length) {
+        return p.details.map(d => ({
+          text: d.type ? (d.listener ? 'listener ' + d.listener + ' \u00b7 ' : '') + d.type + ': ' + (d.reason || d.status) : (d.reason || 'Condition not met'),
+          msg: d.message || '',
+        }));
+      }
+      const r = (p.reasons || []).map(t => ({ text: t, msg: '' }));
+      if (r.length) return r;
+      return [{ text: p.health === 'unknown' ? 'Not reported by a controller' : 'Condition not met', msg: '' }];
+    },
+    // Listeners of the open Gateway with their own conditions (status.listeners is the source of listenerConditions).
+    gatewayListeners() {
+      const raw = this.drawer.raw || {};
+      const st = {};
+      for (const s of ((raw.status || {}).listeners || [])) st[s.name] = s;
+      return ((raw.spec || {}).listeners || []).map(l => {
+        const s = st[l.name] || {};
+        const conds = (s.conditions || []);
+        const bad = conds.some(c => c.status === 'False');
+        const unk = !conds.length || conds.some(c => c.status === 'Unknown');
+        return { name: l.name, protocol: l.protocol, port: l.port, hostname: l.hostname || '',
+                 attachedRoutes: s.attachedRoutes ?? 0, conds,
+                 health: bad ? 'error' : (unk ? 'unknown' : 'ok') };
+      });
+    },
     drawerHealth() {
+      if (this.drawer.kind === 'Gateway') {
+        const ls = this.gatewayListeners();
+        if (ls.some(l => l.health === 'error')) return 'error';
+      }
       const c = this.drawerCondList();
       if (!c.length) return 'unknown';
       const bad = c.filter(x => x.status === 'False');
