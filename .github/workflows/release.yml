@@ -1,0 +1,367 @@
+name: Release
+
+# Merging a version bump to main is the release. One workflow, strictly ordered:
+#
+#   plan  ->  image  ->  release  ->  chart
+#
+#   plan     reads Chart.yaml, validates CHANGELOG.md, decides whether anything is left to release
+#   image    multi-arch image to GHCR with SBOM, provenance and a keyless cosign signature;
+#            verifies that it can be pulled by digest
+#   release  annotated tag v<version> on the released commit + GitHub Release (CHANGELOG notes)
+#   chart    chart-releaser publishes the chart to gh-pages
+#
+# A job only runs when the previous one succeeded, so a published chart never points at a
+# missing image. Re-running is safe: every step tolerates work that is already done.
+# Manually pushed tags do NOT trigger this workflow (tags created with GITHUB_TOKEN would
+# not either), so there is no second path. Nothing here pushes a commit to main.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: build, render notes and package the chart, but publish nothing"
+        type: boolean
+        default: true
+      force:
+        description: "Release even if the tags already exist (recovery, e.g. image missing)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/liftway/gateway-api-ui
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
+      dry_run: ${{ steps.plan.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Decide what to release
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DRY_INPUT: ${{ inputs.dry_run }}
+          FORCE_INPUT: ${{ inputs.force }}
+        run: |
+          set -eu
+          has_tag() {
+            rc=0
+            git ls-remote --exit-code --tags origin "refs/tags/$1" >/dev/null 2>&1 || rc=$?
+            case "$rc" in
+              0) return 0 ;;
+              2) return 1 ;;
+              *) echo "::error::cannot query tags on origin (exit $rc)"; exit 1 ;;
+            esac
+          }
+
+          version="$(python3 scripts/release_tools.py version)"        # also checks version == appVersion
+          python3 scripts/release_tools.py notes > /dev/null           # fails early without a dated CHANGELOG section
+
+          dry=false
+          if [ "$EVENT" = workflow_dispatch ] && [ "$DRY_INPUT" = true ]; then dry=true; fi
+          force=false
+          if [ "$EVENT" = workflow_dispatch ] && [ "$FORCE_INPUT" = true ]; then force=true; fi
+          if [ "$dry" = false ] && [ "$REF" != refs/heads/main ]; then
+            echo "::error::real releases run from main only (this run is on $REF); use a dry run elsewhere"
+            exit 1
+          fi
+
+          app_tag=false;   if has_tag "v${version}"; then app_tag=true; fi
+          # chart-releaser names its tag <chart>-<version>
+          chart_tag=false; if has_tag "gateway-api-ui-${version}"; then chart_tag=true; fi
+
+          release=false
+          if [ "$dry" = true ] || [ "$force" = true ] || [ "$app_tag" = false ] || [ "$chart_tag" = false ]; then
+            release=true
+          fi
+
+          {
+            echo "version=${version}"
+            echo "release=${release}"
+            echo "dry_run=${dry}"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release plan"
+            echo "- version: \`${version}\`"
+            echo "- tag \`v${version}\` exists: ${app_tag}"
+            echo "- chart tag \`gateway-api-ui-${version}\` exists: ${chart_tag}"
+            echo "- dry run: ${dry}, force: ${force}"
+            echo "- **release: ${release}**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    name: Image
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push to GHCR
+      id-token: write # keyless signing and provenance
+      attestations: write
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      DRY: ${{ needs.plan.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        if: env.DRY == 'false'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image tags
+        id: tags
+        run: |
+          set -eu
+          {
+            echo "tags<<EOF"
+            python3 scripts/release_tools.py tags | sed "s#^#${IMAGE}:#"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # An existing version tag is never rebuilt (a rebuild would produce another digest).
+      - name: Is the image already published?
+        id: existing
+        run: |
+          digest="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          if [ -n "$digest" ]; then echo "::notice::${IMAGE}:${VERSION} already exists (${digest}); reusing it"; fi
+
+      - name: Build and push (multi-arch, SBOM and provenance)
+        id: build
+        if: steps.existing.outputs.digest == ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: ${{ env.DRY == 'false' }}
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+          sbom: ${{ env.DRY == 'false' }}
+          provenance: ${{ env.DRY == 'false' && 'mode=max' || 'false' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Image digest
+        id: digest
+        env:
+          EXISTING: ${{ steps.existing.outputs.digest }}
+          BUILT: ${{ steps.build.outputs.digest }}
+        run: |
+          set -eu
+          digest="${EXISTING:-$BUILT}"
+          if [ "$DRY" = false ] && [ -z "$digest" ]; then echo "::error::no image digest"; exit 1; fi
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: The version tag must point at that digest
+        if: env.DRY == 'false'
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          set -eu
+          current="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{.Manifest.Digest}}')"
+          if [ "$current" != "$DIGEST" ]; then
+            echo "::error::${IMAGE}:${VERSION} resolves to ${current}, expected ${DIGEST}"
+            exit 1
+          fi
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: env.DRY == 'false'
+
+      - name: Sign the image (keyless), unless already signed
+        if: env.DRY == 'false'
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          set -eu
+          if cosign verify "${IMAGE}@${DIGEST}" \
+              --certificate-identity-regexp '^https://github.com/liftway/gateway-api-ui/\.github/workflows/release(-image)?\.yml@' \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>&1; then
+            echo "already signed"
+          else
+            cosign sign --yes "${IMAGE}@${DIGEST}"
+          fi
+
+      - name: GitHub build provenance attestation
+        if: env.DRY == 'false' && steps.existing.outputs.digest == ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: true
+
+      - name: Verify the image can be pulled by digest
+        if: env.DRY == 'false'
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          set -eu
+          docker pull "${IMAGE}@${DIGEST}" > /dev/null
+          platforms="$(docker buildx imagetools inspect "${IMAGE}@${DIGEST}" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')"
+          echo "platforms: ${platforms}"
+          case "$platforms" in *linux/amd64*linux/arm64*|*linux/arm64*linux/amd64*) ;; *) echo "::error::missing platform"; exit 1 ;; esac
+
+      - name: Summary
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          {
+            if [ "$DRY" = true ]; then echo "### Image (dry run: built for amd64 and arm64, nothing pushed)"; else echo "### Image"; fi
+            echo "digest: \`${DIGEST:-n/a}\`"
+            echo "tags:"
+            for t in $TAGS; do echo "- \`${t}\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Tag and GitHub Release
+    needs: [plan, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the release
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      DRY: ${{ needs.plan.outputs.dry_run }}
+      SHA: ${{ github.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: ${{ needs.plan.outputs.dry_run == 'false' }} # the tag is pushed
+
+      - name: Release notes from CHANGELOG.md
+        run: python3 scripts/release_tools.py notes --out release-notes.md
+
+      - name: Dry run
+        if: env.DRY == 'true'
+        run: |
+          {
+            echo "### Would create tag \`v${VERSION}\` on \`${SHA}\` and a GitHub Release with these notes"
+            echo
+            cat release-notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Annotated tag on the released commit. A tag that already exists is kept as is.
+      - name: Create the tag
+        if: env.DRY == 'false'
+        run: |
+          set -eu
+          if git ls-remote --exit-code --tags origin "refs/tags/v${VERSION}" >/dev/null 2>&1; then
+            existing="$(git ls-remote origin "refs/tags/v${VERSION}^{}" | cut -f1)"
+            [ -n "$existing" ] || existing="$(git ls-remote origin "refs/tags/v${VERSION}" | cut -f1)"
+            if [ "$existing" != "$SHA" ]; then
+              echo "::warning::tag v${VERSION} already exists and points at ${existing}, not at ${SHA}; keeping it"
+            else
+              echo "tag v${VERSION} already exists on ${SHA}"
+            fi
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "v${VERSION}" -m "Release v${VERSION}" "$SHA"
+            git push origin "refs/tags/v${VERSION}"
+          fi
+
+      - name: Create the GitHub Release
+        if: env.DRY == 'false'
+        run: |
+          set -eu
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "release v${VERSION} already exists"
+          else
+            gh release create "v${VERSION}" --verify-tag --title "v${VERSION}" \
+              --notes-file release-notes.md --latest
+          fi
+
+  chart:
+    name: Helm chart
+    needs: [plan, image, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # chart-releaser pushes to gh-pages and creates the chart release
+    env:
+      DRY: ${{ needs.plan.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: ${{ needs.plan.outputs.dry_run == 'false' }} # gh-pages is pushed (never main)
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Package the chart (dry run)
+        if: env.DRY == 'true'
+        run: |
+          set -eu
+          mkdir -p .cr-dry
+          helm package charts/gateway-api-ui --destination .cr-dry
+          ls -l .cr-dry
+          {
+            echo "### Would publish to gh-pages"
+            for f in .cr-dry/*; do echo "- \`$(basename "$f")\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure Git
+        if: env.DRY == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Ensure the gh-pages branch exists
+        if: env.DRY == 'false'
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            echo "gh-pages already exists"
+          else
+            git switch --orphan gh-pages
+            printf '%s\n' '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=https://github.com/liftway/gateway-api-ui"><title>Gateway API UI Helm repository</title><a href="https://github.com/liftway/gateway-api-ui">Gateway API UI</a>' > index.html
+            git add index.html
+            git commit -m "chore: initialize gh-pages (Helm chart repository)"
+            git push origin gh-pages
+            git switch "${BRANCH}"
+          fi
+
+      - name: Run chart-releaser
+        if: env.DRY == 'false'
+        uses: helm/chart-releaser-action@92c6b97fa9f664492a2592e0d1d80bc6bf378957 # v1.9.0
+        with:
+          charts_dir: charts
+          config: cr.yaml
+          skip_existing: true
+          mark_as_latest: false # the application release v<version> is the latest release
+        env:
+          CR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

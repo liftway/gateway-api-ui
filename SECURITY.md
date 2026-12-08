@@ -66,10 +66,12 @@ Out of scope:
 ## Verifying releases
 
 Release images are published to `ghcr.io/liftway/gateway-api-ui`, signed with cosign (keyless) and
-carry SBOM and provenance attestations:
+carry SBOM and provenance attestations. The workflow that publishes a release is `release.yml` (images up to
+2.1.0 were signed by `release-image.yml`; use `release(-image)?\.yml` in the identity pattern to verify
+those too). The git tag `v<version>` is created by that workflow and is not itself signed:
 
 ```sh
 cosign verify ghcr.io/liftway/gateway-api-ui:<version> \
-  --certificate-identity-regexp '^https://github.com/liftway/gateway-api-ui/\.github/workflows/release-image\.yml@' \
+  --certificate-identity-regexp '^https://github.com/liftway/gateway-api-ui/\.github/workflows/release\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
