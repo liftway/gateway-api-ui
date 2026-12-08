@@ -1,0 +1,90 @@
+"""Runtime settings, read once from the environment at startup."""
+
+from __future__ import annotations
+
+import logging
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+from auth import AuthConfig, env_bool, env_csv
+
+log = logging.getLogger("gateway-api-ui")
+
+DEFAULT_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-eval'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "font-src 'self'; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'none'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+
+DEFAULT_PERMISSIONS_POLICY = (
+    "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), "
+    "microphone=(), payment=(), usb=(), interest-cohort=()"
+)
+
+MAX_MANIFEST_BYTES = 256 * 1024
+MAX_MANIFEST_DOCS = 20
+
+
+@dataclass(frozen=True)
+class Settings:
+    auth: AuthConfig = field(default_factory=AuthConfig)
+    cache_ttl: float = 5.0
+    write_enabled: bool = False
+    write_allow_unauthenticated: bool = False
+    trusted_origins: frozenset[str] = frozenset()
+    csp: str = DEFAULT_CSP
+    api_docs_enabled: bool = False
+    refresh_min_interval: float = 1.0
+    max_manifest_bytes: int = MAX_MANIFEST_BYTES
+    max_manifest_docs: int = MAX_MANIFEST_DOCS
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
+        env = os.environ if env is None else env
+        return cls(
+            auth=AuthConfig.from_env(env),
+            cache_ttl=float(env.get("CACHE_TTL_SECONDS") or "5"),
+            write_enabled=env_bool(env.get("WRITE_ENABLED")),
+            write_allow_unauthenticated=env_bool(env.get("WRITE_ALLOW_UNAUTHENTICATED")),
+            trusted_origins=frozenset(o.lower().rstrip("/") for o in env_csv(env.get("TRUSTED_ORIGINS"))),
+            csp=(env.get("CONTENT_SECURITY_POLICY") or "").strip() or DEFAULT_CSP,
+            api_docs_enabled=env_bool(env.get("API_DOCS_ENABLED")),
+        )
+
+    @property
+    def write_effective(self) -> bool:
+        """Write mode as actually in force (WRITE_ENABLED plus its safety gate)."""
+        return self.write_enabled and (self.auth.enabled or self.write_allow_unauthenticated)
+
+    def startup_warnings(self) -> list[str]:
+        out: list[str] = []
+        a = self.auth
+        if a.enabled and a.mode == "headers":
+            out.append(
+                "AUTH_MODE=headers: identity is read from request headers that this app "
+                "cannot verify. This is only safe when nothing but the trusted proxy can "
+                "reach the pod (enable the NetworkPolicy) - otherwise use AUTH_MODE=jwt.")
+        if self.write_enabled and not self.write_effective:
+            out.append(
+                "WRITE_ENABLED=true is ignored because AUTH_ENABLED=false: write mode needs "
+                "authentication. Set WRITE_ALLOW_UNAUTHENTICATED=true to allow it anyway "
+                "(local kubeconfig use only).")
+        if self.write_effective and not a.enabled:
+            out.append(
+                "Write mode is on WITHOUT authentication (WRITE_ALLOW_UNAUTHENTICATED=true): "
+                "anyone who can reach this port can modify Gateway API objects.")
+        if self.write_effective and a.enabled and not a.write_groups:
+            out.append(
+                "WRITE_ENABLED=true but AUTH_WRITE_GROUPS is empty: all write requests will "
+                "be denied with 403.")
+        if not a.enabled and not self.write_enabled:
+            log.info("authentication is disabled; the app is open to anyone who can reach it")
+        return out

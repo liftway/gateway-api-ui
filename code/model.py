@@ -79,23 +79,23 @@ def gateway_view(obj: dict) -> dict:
     status = obj.get("status") or {}
     listeners = []
     # status.listeners carries attachedRoutes + per-listener conditions
-    status_listeners = {l.get("name"): l for l in (status.get("listeners") or [])}
-    for l in spec.get("listeners", []):
-        sl = status_listeners.get(l.get("name"), {})
+    status_listeners = {ls.get("name"): ls for ls in (status.get("listeners") or [])}
+    for ls in spec.get("listeners", []):
+        sl = status_listeners.get(ls.get("name"), {})
         lconds = [
             {"type": c.get("type"), "status": c.get("status"),
              "reason": c.get("reason"), "message": c.get("message")}
             for c in (sl.get("conditions") or [])
         ]
-        tls = l.get("tls") or {}
+        tls = ls.get("tls") or {}
         listeners.append({
-            "name": l.get("name"),
-            "hostname": l.get("hostname"),
-            "port": l.get("port"),
-            "protocol": l.get("protocol"),
+            "name": ls.get("name"),
+            "hostname": ls.get("hostname"),
+            "port": ls.get("port"),
+            "protocol": ls.get("protocol"),
             "tlsMode": tls.get("mode"),
             "tlsRefs": [r.get("name") for r in (tls.get("certificateRefs") or [])],
-            "allowedRoutes": (l.get("allowedRoutes") or {}).get("namespaces", {}),
+            "allowedRoutes": (ls.get("allowedRoutes") or {}).get("namespaces", {}),
             "attachedRoutes": sl.get("attachedRoutes", 0),
             "conditions": lconds,
             "health": _health_from_conditions(lconds),
@@ -110,8 +110,8 @@ def gateway_view(obj: dict) -> dict:
         "addresses": addresses,
         "listeners": listeners,
         "conditions": conds,
-        "health": _health_from_conditions(conds + [c for l in listeners for c in l["conditions"]]),
-        "attachedRoutes": sum(l["attachedRoutes"] for l in listeners),
+        "health": _health_from_conditions(conds + [c for ls in listeners for c in ls["conditions"]]),
+        "attachedRoutes": sum(ls["attachedRoutes"] for ls in listeners),
     }
 
 
@@ -349,7 +349,6 @@ def build_graph(gatewayclasses: list[dict], gateways: list[dict],
             seen.add(node["id"])
             nodes.append(node)
 
-    gw_index = {f"{g['namespace']}/{g['name']}": g for g in gateways}
 
     for gc in gatewayclasses:
         add_node({"id": f"gatewayclass/{gc['name']}", "type": "gatewayclass",
@@ -359,7 +358,7 @@ def build_graph(gatewayclasses: list[dict], gateways: list[dict],
     for g in gateways:
         gid = f"gateway/{g['namespace']}/{g['name']}"
         listeners = ", ".join(
-            f"{l['protocol']}:{l['port']}" for l in g["listeners"]) or "—"
+            f"{ls['protocol']}:{ls['port']}" for ls in g["listeners"]) or "—"
         add_node({"id": gid, "type": "gateway", "label": g["name"],
                   "sub": f"{g['namespace']} · {listeners}", "health": g["health"],
                   "ref": {"kind": "Gateway", "name": g["name"], "namespace": g["namespace"]}})
