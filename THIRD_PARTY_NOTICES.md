@@ -37,38 +37,24 @@ SOFTWARE.
 
 ## Lucide
 
-- Files: `code/static/vendor/lucide.min.js` (version 0.395.0)
+- Files: `code/static/icons/*.svg` (individual, unmodified icon files; list and versions in
+  `code/static/icons/README.md`, source: the `lucide-static` package 1.80.0, plus icons shared with the
+  Liftway product)
 - Project: https://lucide.dev/ (https://github.com/lucide-icons/lucide)
-- License: ISC. Parts derived from Feather are MIT-licensed (Copyright (c) 2013-2022 Cole Bemis).
-
-```
-ISC License
-
-Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT).
-All other copyright (c) for Lucide are held by Lucide Contributors 2022.
-
-Permission to use, copy, modify, and/or distribute this software for any purpose with or without
-fee is hereby granted, provided that the above copyright notice and this permission notice appear
-in all copies.
-
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
-SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
-AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
-NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
-THIS SOFTWARE.
-```
+- License: ISC. Parts derived from Feather are MIT-licensed (Copyright (c) 2013-2022 Cole Bemis). The
+  license text is in `code/static/icons/LICENSE`.
 
 ## Provider logos
 
-- Files: `code/static/vendor/logos/*.svg` (Cilium, Envoy, Istio, NGINX)
-- These marks are **trademarks of their respective owners** (Cilium and Envoy are Cloud Native
-  Computing Foundation / Linux Foundation projects; Istio is a CNCF project; NGINX is a trademark of
-  F5, Inc.). They are shown only to identify which gateway controller a cluster runs and do not imply
-  any endorsement or affiliation. Each file is used under the owning project's brand and logo
-  guidelines; the license of this repository does not grant any right to these marks. See
-  [code/static/vendor/logos/README.md](code/static/vendor/logos/README.md). If you are a rights holder
-  and want a logo removed or changed, please open an issue.
+- Files: `code/static/vendor/logos/*.svg` (Cilium, Envoy / Envoy Gateway, Istio, Contour)
+- Official, unmodified artwork from the CNCF artwork repository (https://github.com/cncf/artwork,
+  pinned commit `99e5ecd550bc065e5af27e55e9e64652ad6f6111`). Exact file URLs are listed in
+  [code/static/vendor/logos/README.md](code/static/vendor/logos/README.md).
+- These marks are **trademarks of their respective owners** (Cilium, Envoy, Istio and Contour are
+  Cloud Native Computing Foundation projects). They are shown only to identify which gateway controller
+  a cluster runs and do not imply any endorsement or affiliation. The license of this repository does not
+  grant any right to these marks. If you are a rights holder and want a logo removed or changed, please
+  open an issue.
 
 ## Geist fonts
 
