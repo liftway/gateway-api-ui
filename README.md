@@ -20,10 +20,13 @@ The overview lists broken routes together with the exact condition reason behind
 
 ![Overview with problem detection](images/gateway-api-ui-1.png)
 
-When everything is healthy it stays quiet and shows a per-type route breakdown, the cluster
-context, the detected gateway controllers and a command palette:
+The route list in the dark theme, with hostnames, parents, rules and backends:
 
-![Healthy overview](images/gateway-api-ui-2.png)
+![Routes in the dark theme](images/gateway-api-ui-2.png)
+
+The topology view follows a request from GatewayClass to Gateway, Route and backend Service:
+
+![Topology](images/gateway-api-ui-3.png)
 
 ## Features
 
