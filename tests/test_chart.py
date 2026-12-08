@@ -152,6 +152,17 @@ def test_allowed_hosts_and_backend_tls_policy_rbac():
     assert len(btp) == 1 and btp[0]["verbs"] == ["get", "list", "watch"]    # never write verbs
     assert not any("backendtlspolicies" in r["resources"] and "delete" in r["verbs"] for r in rules
                    if r is not btp[0])
+    assert set(btp[0]["resources"]) == {"backendtlspolicies", "listenersets"}
+
+
+def test_crd_read_is_get_only_and_restricted_by_name():
+    for sets in ([], ["write.enabled=true", "auth.enabled=true", "auth.writeGroups={ops}"]):
+        rules = next(d for d in render(*sets) if d["kind"] == "ClusterRole")["rules"]
+        crd = [r for r in rules if "customresourcedefinitions" in r["resources"]]
+        assert len(crd) == 1 and crd[0]["verbs"] == ["get"]
+        names = crd[0]["resourceNames"]
+        assert "gateways.gateway.networking.k8s.io" in names and "listenersets.gateway.networking.k8s.io" in names
+        assert all(n.endswith((".k8s.io", ".envoyproxy.io")) for n in names) and "*" not in names
 
 
 def test_everything_enabled_renders():

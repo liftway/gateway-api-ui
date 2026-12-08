@@ -57,6 +57,10 @@ contains breaking changes; read "Breaking changes and migration" before upgradin
 - `GET /api/capabilities`: served version and channel of each known kind, and each GatewayClass's
   supported features. The chart and `deploy/rbac.yaml` gain read-only access to `backendtlspolicies`
   (ReferenceGrant already shared the Gateway API rule, including its write verbs when write mode is on).
+- `/api/capabilities` also reports the installed Gateway API `bundle` (version and channel from the CRD
+  annotations), `upstreamRelease`, per-kind `servedVersions` and `installedChannel`, and ListenerSet.
+  The chart and `deploy/rbac.yaml` allow `get` on the named CRDs only (no listing) and read-only access to
+  `listenersets`; ListenerSets are detected but not yet displayed (see the roadmap).
 - `POST /api/apply?dryRun=true` (server-side dry run, same authorization and limits, audit verb suffix
   `(dry-run)`); apply responses carry `dryRun`.
 - `/api/object` returns the rolled-up `health` (and `listenerConditions` for Gateways).

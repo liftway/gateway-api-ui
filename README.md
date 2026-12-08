@@ -185,7 +185,9 @@ user with a read-only root filesystem, no capabilities and the `RuntimeDefault` 
 ### What the dashboard can see
 
 The dashboard lists Gateway API objects, the supported policy CRDs, Services and EndpointSlices
-**cluster-wide**, and namespaces, using its ServiceAccount. Everyone who may use the dashboard sees
+**cluster-wide**, and namespaces, using its ServiceAccount. It may also `get` (by name, never list) the
+CustomResourceDefinitions of those kinds to report the installed Gateway API version and channel; if that
+is denied the capabilities view simply shows less. Everyone who may use the dashboard sees
 all of them, including hostnames, backend names and the raw object YAML. It does not read Secrets
 (TLS certificate references are shown by name only). The raw object view drops `managedFields` and
 the `kubectl.kubernetes.io/last-applied-configuration` annotation. If that visibility is too broad
@@ -337,6 +339,9 @@ To report a vulnerability see [SECURITY.md](SECURITY.md).
 
 ## Supported gateway controllers
 
+ListenerSets (`gateway.networking.k8s.io`, standard since Gateway API v1.7) are detected and reported
+by `/api/capabilities`, but not yet displayed; see the [roadmap](ROADMAP.md).
+
 The dashboard reads standard Gateway API objects (`gateway.networking.k8s.io`: `GatewayClass`, `Gateway`,
 `HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute`; it tries `v1` first and falls back to `v1beta1` or
 `v1alpha2`) plus core `Service` and `EndpointSlice`. It does not depend on a specific controller for that.
@@ -379,7 +384,7 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 | `GET /api/context` | connection mode, context, Kubernetes version, effective write state |
 | `GET /api/overview`, `/api/gateways`, `/api/routes`, `/api/policies`, `/api/graph` | listings (optional `namespace`) |
 | `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health` (and `listenerConditions` for Gateways) |
-| `GET /api/capabilities` | which Gateway API and controller kinds the cluster serves (`version` is `null` when the CRD is missing or unreadable; `channel` is `standard` for Gateway API kinds in the current release, v1.7, and `implementation` for Envoy Gateway / AI Gateway kinds) and each GatewayClass's `supportedFeatures` |
+| `GET /api/capabilities` | what the cluster serves: `bundle` (installed Gateway API version and channel, read from the CRD annotations; `null` when the CRDs cannot be read), `upstreamRelease` (the release the `channel` field refers to, currently v1.7.0), and per kind `version` (first served version found by probing, `null` when the CRD is missing or unreadable), `servedVersions` and `installedChannel` (from the CRD; `null` when unreadable), `channel` (`standard` for Gateway API kinds in the upstream release, `implementation` for Envoy Gateway / AI Gateway kinds); plus each GatewayClass's `supportedFeatures` |
 | `GET /api/related?kind=&name=&namespace=` | neighbours with health |
 | `GET /api/metrics/routes`, `/api/metrics/route`, `/api/metrics/check` | Prometheus-backed route metrics and diagnostics |
 | `POST /api/apply`, `DELETE /api/object` | write mode only. `POST /api/apply?dryRun=true` has the apiserver validate the manifest (server-side dry run) and changes nothing; it needs the same authorization and is audit-logged with a `(dry-run)` verb suffix |

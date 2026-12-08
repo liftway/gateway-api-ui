@@ -826,7 +826,7 @@ def create_app(settings: Settings | None = None,
                     "controller": (o.get("spec") or {}).get("controllerName"),
                     "supportedFeatures": model.supported_features(o)}
                    for o in k.list_gateway("gatewayclasses")]
-        return {"resources": k.capability_resources(), "classes": classes}
+        return {**k.capabilities(), "classes": classes}
 
     # ---------------------------------------------------------------------
     # cache refresh (rate limited: one effective invalidation per interval)

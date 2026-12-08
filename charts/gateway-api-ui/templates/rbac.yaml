@@ -21,10 +21,10 @@ rules:
       - udproutes
       - referencegrants
     verbs: {{ $verbs | toJson }}
-  # BackendTLSPolicy is only read (capabilities view); never granted write verbs.
+  # BackendTLSPolicy and ListenerSet are only read (capabilities view); never granted write verbs.
   # (ReferenceGrant above shares the Gateway API write set, as it always did.)
   - apiGroups: ["gateway.networking.k8s.io"]
-    resources: ["backendtlspolicies"]
+    resources: ["backendtlspolicies", "listenersets"]
     verbs: ["get", "list", "watch"]
   # Optional Envoy Gateway policy CRDs — harmless if the group is absent.
   - apiGroups: ["gateway.envoyproxy.io"]
@@ -34,6 +34,28 @@ rules:
   - apiGroups: ["aigateway.envoyproxy.io"]
     resources: ["aigatewayroutes", "aiservicebackends", "backendsecuritypolicies"]
     verbs: {{ $verbs | toJson }}
+  # Capabilities view: read exactly these CRDs (get by name, no listing) to report the
+  # installed Gateway API bundle version and channel. Optional; the app falls back to
+  # probing when this is denied.
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    resourceNames:
+      - gatewayclasses.gateway.networking.k8s.io
+      - gateways.gateway.networking.k8s.io
+      - httproutes.gateway.networking.k8s.io
+      - grpcroutes.gateway.networking.k8s.io
+      - tlsroutes.gateway.networking.k8s.io
+      - tcproutes.gateway.networking.k8s.io
+      - udproutes.gateway.networking.k8s.io
+      - referencegrants.gateway.networking.k8s.io
+      - backendtlspolicies.gateway.networking.k8s.io
+      - listenersets.gateway.networking.k8s.io
+      - securitypolicies.gateway.envoyproxy.io
+      - clienttrafficpolicies.gateway.envoyproxy.io
+      - backendtrafficpolicies.gateway.envoyproxy.io
+      - aigatewayroutes.aigateway.envoyproxy.io
+      - backendsecuritypolicies.aigateway.envoyproxy.io
+    verbs: ["get"]
   # Core lookups for backend resolution / namespace selector.
   - apiGroups: [""]
     resources: ["namespaces", "services"]

@@ -36,3 +36,12 @@ def test_no_legacy_account_references():
                 continue
             assert ("wac" + "ken") not in text, path
             assert ("drake" + "0103") not in text, path
+
+
+def test_plain_rbac_crd_read_is_get_only_with_names():
+    docs = [d for d in yaml.safe_load_all((ROOT / "deploy" / "rbac.yaml").read_text()) if d]
+    rules = next(d for d in docs if d["kind"] == "ClusterRole")["rules"]
+    crd = [r for r in rules if "customresourcedefinitions" in r["resources"]]
+    assert len(crd) == 1 and crd[0]["verbs"] == ["get"] and crd[0]["resourceNames"]
+    ro = [r for r in rules if "listenersets" in r["resources"]]
+    assert ro and ro[0]["verbs"] == ["get", "list", "watch"]

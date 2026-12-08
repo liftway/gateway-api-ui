@@ -59,6 +59,9 @@ a statement of intent, not a promise of dates.
 - **Live updates**: `watch`-based updates instead of polling.
 - **Request-path tester**: given host, path and method, show which listener, route and backend match.
 - **Deep links** to Hubble, Grafana or Kiali for the selected route.
+- **ListenerSet support.** ListenerSets (standard channel since Gateway API v1.7) let other teams attach
+  listeners to a Gateway. They are detected today (capabilities, read-only RBAC) but have no list, detail
+  or topology view, and their listeners are not counted in Gateway health.
 - **Chart as an OCI artifact** on GHCR in addition to the GitHub Pages repository.
 
 ## Left out on purpose (for now)

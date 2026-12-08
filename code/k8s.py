@@ -76,13 +76,20 @@ CAPABILITY_EXTRA: list[tuple[str, str, list[str], str]] = [
     ("UDPRoute", GROUP, ["v1", "v1alpha2"], "udproutes"),
     ("ReferenceGrant", GROUP, ["v1", "v1beta1", "v1alpha2"], "referencegrants"),
     ("BackendTLSPolicy", GROUP, ["v1", "v1alpha3"], "backendtlspolicies"),
+    # Detected only: there is no list or detail view for ListenerSets yet.
+    ("ListenerSet", GROUP, ["v1"], "listenersets"),
 ]
+
+# The upstream Gateway API release the `channel` statements below refer to.
+UPSTREAM_RELEASE = "v1.7.0"
+BUNDLE_VERSION_ANNOTATION = "gateway.networking.k8s.io/bundle-version"
+BUNDLE_CHANNEL_ANNOTATION = "gateway.networking.k8s.io/channel"
 
 # Channel of each Gateway API kind in the current official release (v1.7.0): all of
 # them ship in the Standard channel at v1 (config/crd/standard in the release).
 # Other API groups are controller-specific.
 GATEWAY_API_STANDARD = {"GatewayClass", "Gateway", "HTTPRoute", "GRPCRoute", "TLSRoute",
-                        "TCPRoute", "UDPRoute", "ReferenceGrant", "BackendTLSPolicy"}
+                        "TCPRoute", "UDPRoute", "ReferenceGrant", "BackendTLSPolicy", "ListenerSet"}
 
 CLUSTER_SCOPED = {"gatewayclasses"}
 
@@ -111,6 +118,7 @@ class KubeClient:
         self.core = client.CoreV1Api()
         self.custom = client.CustomObjectsApi()
         self.version_api = client.VersionApi()
+        self.apiext = client.ApiextensionsV1Api()
 
     # ----- config loading -------------------------------------------------
 
@@ -243,17 +251,48 @@ class KubeClient:
                 return None
         return None
 
-    def capability_resources(self) -> list[dict]:
-        """Served version and channel of every kind the dashboard knows (cached)."""
-        def _do() -> list[dict]:
+    def _read_crd(self, name: str):
+        """(status, served_versions, annotations) of one CRD.
+
+        status: "ok", "absent" (404) or "unreadable" (403 or any other failure)."""
+        try:
+            crd = self.apiext.read_custom_resource_definition(name)
+        except ApiException as exc:
+            return ("absent", [], {}) if exc.status == 404 else ("unreadable", None, {})
+        except Exception:
+            return "unreadable", None, {}
+        served = [v.name for v in (crd.spec.versions or []) if v.served]
+        return "ok", served, dict(crd.metadata.annotations or {})
+
+    def capabilities(self) -> dict:
+        """What the cluster serves: per-kind versions/channels and the installed bundle.
+
+        Installed information comes from the CRD objects (`get` on exactly the CRDs we
+        know, no listing). If a CRD cannot be read the entry falls back to probing and
+        reports `servedVersions`/`installedChannel` as null."""
+        def _do() -> dict:
             specs = [(kind, group, versions, plural)
                      for kind, (group, versions, plural, _ns) in KIND_REGISTRY.items()]
             specs += CAPABILITY_EXTRA
-            return [{
-                "kind": kind, "group": group,
-                "version": self.probe_version(group, versions, plural),
-                "channel": ("standard" if kind in GATEWAY_API_STANDARD else "implementation"),
-            } for kind, group, versions, plural in specs]
+            resources, bundles = [], []
+            for kind, group, versions, plural in specs:
+                status, served, ann = self._read_crd(f"{plural}.{group}")
+                gateway_api = group == GROUP
+                ver, chan = ann.get(BUNDLE_VERSION_ANNOTATION), ann.get(BUNDLE_CHANNEL_ANNOTATION)
+                if gateway_api and ver and chan:
+                    bundles.append((ver, chan))
+                resources.append({
+                    "kind": kind, "group": group,
+                    "version": None if status == "absent" else self.probe_version(group, versions, plural),
+                    "channel": "standard" if kind in GATEWAY_API_STANDARD else "implementation",
+                    "installedChannel": chan if (status == "ok" and gateway_api) else None,
+                    "servedVersions": served if status != "unreadable" else None,
+                })
+            bundle = None
+            if bundles:
+                v, c = max(set(bundles), key=bundles.count)
+                bundle = {"version": v, "channel": c}
+            return {"upstreamRelease": UPSTREAM_RELEASE, "bundle": bundle, "resources": resources}
         return self._cached("capabilities", _do)
 
     def apply_object(self, obj: dict, dry_run: bool = False) -> dict:

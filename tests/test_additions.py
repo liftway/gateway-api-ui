@@ -91,8 +91,11 @@ def test_allowed_hosts_unset_accepts_any(make):
 
 def test_capabilities(make):
     body = make.client().get("/api/capabilities").json()
+    assert body["upstreamRelease"] == "v1.7.0"
+    assert body["bundle"] == {"version": "v1.6.1", "channel": "experimental"}
     assert body["resources"][0] == {"kind": "Gateway", "group": "gateway.networking.k8s.io",
-                                    "version": "v1", "channel": "standard"}
+                                    "version": "v1", "channel": "standard",
+                                    "installedChannel": "experimental", "servedVersions": ["v1", "v1beta1"]}
     assert body["resources"][1]["version"] is None
     assert body["classes"] == [{"name": "eg", "controller": "gateway.envoyproxy.io/gatewayclass-controller",
                                 "supportedFeatures": ["Gateway", "HTTPRoute"]}]
@@ -128,22 +131,46 @@ class FakeCustomApi:
         return {"items": []}
 
 
-def probe_client(api):
+def probe_client(api, apiext=None):
     k = k8s.KubeClient.__new__(k8s.KubeClient)
     k._cache, k._keylocks, k._cache_ttl = {}, {}, 5.0
     import threading
     k._lock = threading.Lock()
     k.custom = api
+    k.apiext = apiext or FakeApiext({})
     return k
+
+
+class FakeApiext:
+    """read_custom_resource_definition stand-in. `crds`: name -> (annotations, served versions)."""
+
+    def __init__(self, crds, forbidden=False):
+        self.crds, self.forbidden, self.reads = crds, forbidden, []
+
+    def read_custom_resource_definition(self, name):
+        from types import SimpleNamespace as NS
+        self.reads.append(name)
+        if self.forbidden:
+            raise ApiException(status=403)
+        if name not in self.crds:
+            raise ApiException(status=404)
+        ann, served = self.crds[name]
+        versions = [NS(name=v, served=sv) for v, sv in served]
+        return NS(metadata=NS(annotations=ann), spec=NS(versions=versions))
+
+
+BUNDLE = {"gateway.networking.k8s.io/bundle-version": "v1.6.1",
+          "gateway.networking.k8s.io/channel": "experimental"}
 
 
 def test_capability_resources_probe_served_versions_and_channels():
     api = FakeCustomApi({("v1", "gateways"), ("v1beta1", "referencegrants"), ("v1alpha2", "tcproutes"),
                          ("v1alpha1", "securitypolicies"), ("v1", "backendtlspolicies")},
                         forbidden={"httproutes"})
-    res = {r["kind"]: r for r in probe_client(api).capability_resources()}
+    res = {r["kind"]: r for r in probe_client(api, FakeApiext({}, forbidden=True)).capabilities()['resources']}
     assert res["Gateway"] == {"kind": "Gateway", "group": "gateway.networking.k8s.io",
-                              "version": "v1", "channel": "standard"}
+                              "version": "v1", "channel": "standard",
+                              "installedChannel": None, "servedVersions": None}   # CRD unreadable: probed only
     assert res["ReferenceGrant"]["version"] == "v1beta1"          # falls through v1
     assert res["TCPRoute"]["version"] == "v1alpha2"
     assert res["BackendTLSPolicy"]["version"] == "v1" and res["BackendTLSPolicy"]["channel"] == "standard"
@@ -151,15 +178,62 @@ def test_capability_resources_probe_served_versions_and_channels():
     assert res["GatewayClass"]["version"] is None                 # CRD absent
     assert res["UDPRoute"]["version"] is None
     assert res["SecurityPolicy"] == {"kind": "SecurityPolicy", "group": "gateway.envoyproxy.io",
-                                     "version": "v1alpha1", "channel": "implementation"}
+                                     "version": "v1alpha1", "channel": "implementation",
+                                     "installedChannel": None, "servedVersions": None}
     assert res["AIGatewayRoute"]["channel"] == "implementation"
-    assert {"UDPRoute", "ReferenceGrant", "BackendTLSPolicy"} <= set(res)
+    assert {"UDPRoute", "ReferenceGrant", "BackendTLSPolicy", "ListenerSet"} <= set(res)
     assert set(k8s.KIND_REGISTRY) <= set(res)
     assert all(kw == {"limit": 1} for _, _, kw in api.calls)
 
 
+def test_capabilities_read_installed_bundle_from_crds():
+    crds = {
+        "gateways.gateway.networking.k8s.io": (BUNDLE, [("v1", True), ("v1beta1", True), ("v1alpha2", False)]),
+        "httproutes.gateway.networking.k8s.io": (BUNDLE, [("v1", True)]),
+        "listenersets.gateway.networking.k8s.io": (BUNDLE, [("v1", True)]),
+        "securitypolicies.gateway.envoyproxy.io": ({}, [("v1alpha1", True)]),
+    }
+    api = FakeApiext(crds)
+    k = probe_client(FakeCustomApi({("v1", "gateways"), ("v1", "listenersets"),
+                                    ("v1alpha1", "securitypolicies")}), api)
+    out = k.capabilities()
+    assert out["bundle"] == {"version": "v1.6.1", "channel": "experimental"}
+    assert out["upstreamRelease"] == "v1.7.0"
+    res = {r["kind"]: r for r in out["resources"]}
+    assert res["Gateway"]["installedChannel"] == "experimental"
+    assert res["Gateway"]["servedVersions"] == ["v1", "v1beta1"]            # only served: true
+    assert res["Gateway"]["channel"] == "standard"                           # upstream statement unchanged
+    assert res["ListenerSet"] == {"kind": "ListenerSet", "group": "gateway.networking.k8s.io",
+                                  "version": "v1", "channel": "standard",
+                                  "installedChannel": "experimental", "servedVersions": ["v1"]}
+    assert res["SecurityPolicy"]["installedChannel"] is None                 # not a Gateway API CRD
+    assert res["SecurityPolicy"]["servedVersions"] == ["v1alpha1"]
+    assert res["TCPRoute"]["version"] is None and res["TCPRoute"]["servedVersions"] == []
+    assert set(api.reads) == {f"{p}.{g}" for kind, (g, _v, p, _n) in k8s.KIND_REGISTRY.items()} | {
+        "udproutes.gateway.networking.k8s.io", "referencegrants.gateway.networking.k8s.io",
+        "backendtlspolicies.gateway.networking.k8s.io", "listenersets.gateway.networking.k8s.io"}
+
+
+def test_capabilities_without_annotations_have_no_bundle():
+    api = FakeApiext({"gateways.gateway.networking.k8s.io": ({}, [("v1", True)])})
+    out = probe_client(FakeCustomApi({("v1", "gateways")}), api).capabilities()
+    assert out["bundle"] is None
+    gw = next(r for r in out["resources"] if r["kind"] == "Gateway")
+    assert gw["installedChannel"] is None and gw["servedVersions"] == ["v1"] and gw["version"] == "v1"
+
+
+def test_capabilities_fall_back_to_probing_when_crd_read_is_forbidden():
+    api = FakeCustomApi({("v1", "gateways"), ("v1", "httproutes")})
+    out = probe_client(api, FakeApiext({}, forbidden=True)).capabilities()
+    assert out["bundle"] is None
+    res = {r["kind"]: r for r in out["resources"]}
+    assert res["Gateway"] == {"kind": "Gateway", "group": "gateway.networking.k8s.io", "version": "v1",
+                              "channel": "standard", "installedChannel": None, "servedVersions": None}
+    assert res["TCPRoute"]["version"] is None and res["TCPRoute"]["servedVersions"] is None
+
+
 def test_extra_capability_kinds_are_not_writable():
-    for kind in ("UDPRoute", "ReferenceGrant", "BackendTLSPolicy"):
+    for kind in ("UDPRoute", "ReferenceGrant", "BackendTLSPolicy", "ListenerSet"):
         assert kind not in k8s.KIND_REGISTRY
 
 

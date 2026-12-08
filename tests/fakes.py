@@ -61,11 +61,14 @@ class FakeKube:
     def invalidate(self):
         self.invalidations += 1
 
-    def capability_resources(self):
-        return [{"kind": "Gateway", "group": "gateway.networking.k8s.io", "version": "v1",
-                 "channel": "standard"},
-                {"kind": "TCPRoute", "group": "gateway.networking.k8s.io", "version": None,
-                 "channel": "standard"}]
+    def capabilities(self):
+        return {"upstreamRelease": "v1.7.0",
+                "bundle": {"version": "v1.6.1", "channel": "experimental"},
+                "resources": [
+                    {"kind": "Gateway", "group": "gateway.networking.k8s.io", "version": "v1",
+                     "channel": "standard", "installedChannel": "experimental", "servedVersions": ["v1", "v1beta1"]},
+                    {"kind": "TCPRoute", "group": "gateway.networking.k8s.io", "version": None,
+                     "channel": "standard", "installedChannel": None, "servedVersions": []}]}
 
     def list_gateway(self, plural, namespace=None):
         data = {"gateways": [GW], "httproutes": [ROUTE], "gatewayclasses": [CLASS]}.get(plural, [])
