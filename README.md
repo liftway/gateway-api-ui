@@ -16,44 +16,161 @@ authentication; see [Security model](#security-model) before enabling it.
 
 ## Screenshots
 
-The overview lists broken routes together with the exact condition reason behind each one:
+The Overview lists what is broken, with the controller's message and a plain-English explanation
+of each reason on demand:
 
-![Overview with problem detection](images/gateway-api-ui-1.png)
+![Overview with the Problems list and an open explanation](images/overview.png)
 
-The route list in the dark theme, with hostnames, parents, rules and backends:
+The Routes list with status chips. The detail panel docks beside the list and shows the
+conditions and their explanations:
 
-![Routes in the dark theme](images/gateway-api-ui-2.png)
+![Routes list with the detail panel docked on the right](images/routes-panel.png)
 
-The topology view follows a request from GatewayClass to Gateway, Route and backend Service:
+The same view in the dark theme:
 
-![Topology](images/gateway-api-ui-3.png)
+![Routes list and detail panel in the dark theme](images/routes-dark.png)
+
+The topology follows a request from GatewayClass to Gateway, Route and backend Service:
+
+![Topology graph from gateway classes to backends](images/topology.png)
+
+The Gateway API guide has six interactive topics. Request flow, paused with TLS termination,
+authentication and Backend TLS turned on:
+
+![Guide, Request flow topic](images/guide-request-flow.png)
+
+Traffic splitting, a lab with weight sliders and a live request simulation:
+
+![Guide, Traffic splitting topic](images/guide-traffic-splitting.png)
+
+The screenshots show the dashboard against a test cluster with sample objects. The guide topics
+use built-in sample data.
 
 ## Features
 
-- **Overview**: object counts, a health summary and a list of problems that surfaces the
-  `Accepted`, `Programmed` and `ResolvedRefs` condition reasons behind a broken object.
+- **Overview**: counts of gateways, routes and classes, the share of healthy objects, routes by
+  type and a Providers panel. The **Problems** list groups broken objects by severity. Each row
+  shows the condition reason and the message the controller reported. "Why?" opens a plain-English
+  explanation of the reason and the usual fix, with a link to the matching case in the
+  [guide](#gateway-api-guide). Explanations cover the common reasons; for others the controller's
+  message is shown on its own.
 - **Gateways**: listeners (host, port, protocol, TLS), addresses, attached-route counts and
-  per-listener status.
+  per-listener status. The detail panel lists each listener's conditions, with failing ones marked.
 - **Routes** (HTTPRoute, GRPCRoute, TLSRoute, TCPRoute): hostnames, matches, filters, weighted
-  backends and resolved-reference status. The list is paginated and searchable on the server,
-  so it stays usable with a thousand routes.
+  backends and resolved-reference status.
+- **Lists**: status filter chips with counts (All, Errors, Warnings, Unknown, Healthy), a text
+  filter, sortable columns, an Age column and rows that open as a whole. Filter and sort state is
+  kept in the URL, so a list view can be shared (for example `#/routes?status=error&sort=name:desc`).
+  Empty states say why a list is empty.
+- **Detail panel** per object: status conditions, related objects (parents, routes, backends,
+  policies, each with its own health), the raw YAML with copy buttons, and a `kubectl get` command.
+  On screens 1280 px wide or more it docks beside the list without blocking it; arrow keys in the
+  table move the selection and the panel follows. On narrower screens it opens as a sheet with a
+  focus trap. While it is docked, some optional table columns are hidden.
 - **Topology**: GatewayClass, Gateway, Route and Backend as a graph, with live endpoint counts
-  taken from EndpointSlices (it catches "the route is fine but has zero endpoints").
-- **Detail drawer** per object: status conditions, related objects (parents, routes, backends,
-  policies, each with its own health) and the raw YAML, with copy buttons for the YAML and a
-  `kubectl get` command.
+  taken from EndpointSlices (it catches "the route is fine but has zero endpoints"). Controls:
+  **Only problems**, a gateway filter, zoom and fit-to-view, and a legend. Hovering or focusing a
+  node highlights its path (ancestors and descendants) and dims the rest; Enter opens the node.
 - **Policies**: Envoy Gateway `SecurityPolicy`, `ClientTrafficPolicy` and
   `BackendTrafficPolicy`, and Envoy AI Gateway `BackendSecurityPolicy`, with resolved targets and
   status. `AIGatewayRoute` objects have their own view.
 - Optional CRDs (policies, AI Gateway, TLSRoute/TCPRoute) are detected; a missing CRD hides the
   section instead of producing an error.
-- **Command palette** (Ctrl/Cmd+K) to jump to any gateway, route or policy in any namespace.
-- **Traffic metrics** (optional): requests per second, p95 latency and error rate per route from
-  Prometheus.
+- **Providers**: the controller behind each GatewayClass is detected and shown with the project's
+  official logo where one is shipped (Envoy, Cilium, Istio, Contour). Other controllers show a
+  neutral icon. See [Third-party assets](#third-party-assets).
+- **Command palette** and keyboard shortcuts, see [Keyboard shortcuts](#keyboard-shortcuts).
+- **Traffic metrics** (optional): requests per second, p95 latency and error rate (5xx) per route
+  from Prometheus. Latency is shown in µs, ms or s as appropriate. The Metrics tab states the
+  source and window and offers a keyboard read-out of each chart. A route with no series shows
+  "No traffic data" with an explanation instead of empty charts.
 - **Write mode** (optional, off by default): create, edit and delete Gateway API objects from a
-  form or a YAML editor, restricted to a configurable group of users.
+  form or a YAML editor, restricted to a configurable group of users. **Validate** asks the
+  apiserver for a server-side dry run and shows its verdict without changing anything. Deleting
+  asks for confirmation and lists the objects that refer to the target; for a Gateway or
+  GatewayClass you must type its name.
+- **Gateway API guide**: an interactive guide to the API, built into the UI. See
+  [Gateway API guide](#gateway-api-guide).
+- **Themes**: light and dark. The theme follows the system setting until you choose one.
+- **Accessibility**: status is shown as an icon and a word, not by colour alone; a "Skip to content"
+  link; a visible focus ring; dialogs trap focus and close with Esc; animations in the
+  guide do not autoplay and stop when the system asks for reduced motion. The guide was tested with
+  the keyboard only. It has not been tested with a screen reader (see the [roadmap](ROADMAP.md)).
 - **Prometheus `/metrics`** with the dashboard's own HTTP metrics and the live health of your
   Gateway API objects, so you can alert on "a route went unhealthy".
+
+### Keyboard shortcuts
+
+Press `?` in the app to see this list.
+
+| Keys | Action |
+|---|---|
+| `⌘K` / `Ctrl K` | Open the command palette: search gateways, routes and policies in every namespace |
+| `/` | Focus the list filter |
+| `g` then `o`, `t`, `g`, `r`, `p`, `l` | Go to Overview, Topology, Gateways, Routes, Policies, the guide |
+| `g` then `c` | Go to Gateway Classes |
+| `↑` `↓` | Move the selection in a focused table |
+| `Enter` | Open the selected row |
+| `Esc` | Close the detail panel, palette or dialog |
+| `⌘↵` / `Ctrl ↵` | Apply, in the write-mode editor |
+
+## Gateway API guide
+
+Open it from "Gateway API guide" in the sidebar, or press `g` then `l`. It exists because the API
+has many objects and the failure modes are not obvious: a request passes a Gateway, a listener, a
+route and a backend, and each hop can fail for a different reason. The guide shows that path and lets
+you change it.
+
+Six topics:
+
+- **Request flow**: an animated request from client to Pod. Choose the protocol (HTTP, HTTPS, gRPC,
+  TLS passthrough, TCP) and turn on settings such as TLS termination, Backend TLS, authentication,
+  header rewrite, timeout, retry, rate limit and mirroring. Each shows which object it is
+  configured on and the YAML behind it. "Make it fail" stops the request at a hop and shows what
+  the client sees and which condition is reported.
+- **Objects and roles**: an interactive map of the resource model (including ListenerSet,
+  ReferenceGrant and BackendTLSPolicy), who owns which object, and how routes and backends cross
+  namespaces with `allowedRoutes` and `ReferenceGrant`.
+- **Choosing**: which route kind fits which traffic, one shared Gateway or one per team, and a
+  mapping from Ingress concepts and common ingress-nginx annotations to Gateway API, with the gaps
+  stated.
+- **Traffic splitting**: weight sliders, canary, blue-green, header-based and mirroring scenarios,
+  a request simulation and YAML that updates as you move the sliders.
+- **Capabilities**: support levels and release channels, a filterable feature matrix, and what this
+  cluster has installed (bundle version and channel, resources, features reported by each
+  GatewayClass), read from `/api/capabilities`.
+- **Troubleshooting**: 21 cases. Start from the symptom (404, 503, a TLS error, a route that is not
+  attached) or from the condition reason. Each case animates the failing hop, shows what status
+  says, the usual cause, the fix and the `kubectl` commands to confirm it. The Problems list and
+  the detail panel link to the matching case.
+
+The guide uses sample data and never reads or changes your cluster, except that Capabilities reads
+`/api/capabilities`. Every capability is labelled either as standard Gateway API, with its release
+channel and support level, or as implementation-specific (Envoy Gateway is the example). The guide
+was written against Gateway API v1.7.0 and Envoy Gateway v1.10; its footer says so, and text that
+depends on a version says "since v1.x". The YAML examples were validated with
+`kubectl apply --dry-run=server`.
+
+Links: `#/learn/<topic>` opens a topic (`request-flow`, `objects`, `choosing`, `traffic-splitting`,
+`capabilities`, `troubleshooting`). `#/learn/troubleshooting/<reason>` opens one case, for example
+`#/learn/troubleshooting/backend-not-found`; the reason is the condition reason in kebab case.
+
+Limits:
+
+- The HTTP status codes shown for some failure cases come from Envoy Gateway's documentation and
+  source, not from live requests for every case. The exact form of a TLS failure depends on the
+  controller.
+- The ingress-nginx annotation table was built from the Gateway API reference and covers common
+  annotations, not all of them.
+- Request flow is long on phones.
+- It has been tested in Chromium only.
+
+## Third-party assets
+
+The interface uses unmodified Lucide icon files, Geist fonts and Alpine.js, and shows official
+project logos from the CNCF artwork repository (Envoy, Cilium, Istio, Contour). Logos are
+trademarks of their owners and appear only to identify a controller. Licences, sources and versions
+are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Quick start
 
@@ -101,7 +218,7 @@ With the container image:
 
 ```bash
 docker run --rm -p 8000:8000 -v "$HOME/.kube:/home/appuser/.kube:ro" \
-  -e KUBECONFIG=/home/appuser/.kube/config ghcr.io/liftway/gateway-api-ui:2.0.0
+  -e KUBECONFIG=/home/appuser/.kube/config ghcr.io/liftway/gateway-api-ui:2.1.0
 ```
 
 Mounting a kubeconfig gives the container your credentials; prefer a read-only kubeconfig for a
@@ -350,7 +467,7 @@ The dashboard reads standard Gateway API objects (`gateway.networking.k8s.io`: `
 |---|---|---|
 | Tested | **Envoy Gateway**, including its `SecurityPolicy`, `ClientTrafficPolicy` and `BackendTrafficPolicy` CRDs | Checked against a live cluster for this release (read-only paths). The default Prometheus queries target Envoy's per-cluster stats as exposed by Envoy Gateway |
 | Used by the maintainers | Cilium Gateway API, Envoy AI Gateway (`AIGatewayRoute`, `BackendSecurityPolicy`) | Developed against clusters running them; not covered by automated tests |
-| Should work | NGINX Gateway Fabric, Istio, Traefik, Kong, HAProxy, Contour, GKE Gateway, AWS Gateway controllers | The standard objects are read the same way and the UI recognises these controllers by name for the provider badge. Policy views and the default Prometheus queries are Envoy-specific; for other controllers set your own `PROMETHEUS_QUERY_*` |
+| Should work | NGINX Gateway Fabric, Istio, Traefik, Kong, HAProxy, Contour, GKE Gateway, AWS Gateway controllers | The standard objects are read the same way and the UI recognises these controllers by name. Logos are shipped only for Envoy, Cilium, Istio and Contour; the others show a neutral icon. Policy views and the default Prometheus queries are Envoy-specific; for other controllers set your own `PROMETHEUS_QUERY_*` |
 
 The automated tests (`pytest`) use a fake Kubernetes client, so no controller is exercised by CI.
 
@@ -425,7 +542,7 @@ helm lint charts/gateway-api-ui
 ```
 
 The backend is Python 3.13 with FastAPI and the official Kubernetes client. The frontend is a static
-single-page app (Alpine.js and Lucide, vendored) with handwritten CSS and no build step.
+single-page app (Alpine.js, vendored, and Lucide icon files) with handwritten CSS and no build step.
 
 ## License
 
