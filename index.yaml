@@ -2,6 +2,29 @@ apiVersion: v1
 entries:
   gateway-api-ui:
   - apiVersion: v2
+    appVersion: 2.2.0
+    created: "2026-12-08T13:57:42.492791681Z"
+    description: Dashboard for the Kubernetes Gateway API (Envoy Gateway, Cilium,
+      NGINX Gateway Fabric, Istio), read-only by default with optional, authorized
+      write mode
+    digest: 624ccd28bad2e44c7e3a0c4db3916e45ddbc0f3aa841e6ebfadc18d328f1e086
+    home: https://github.com/liftway/gateway-api-ui
+    keywords:
+    - gateway-api
+    - envoy
+    - dashboard
+    - kubernetes
+    maintainers:
+    - name: Liftway
+      url: https://liftway.dev
+    name: gateway-api-ui
+    sources:
+    - https://github.com/liftway/gateway-api-ui
+    type: application
+    urls:
+    - https://github.com/liftway/gateway-api-ui/releases/download/gateway-api-ui-2.2.0/gateway-api-ui-2.2.0.tgz
+    version: 2.2.0
+  - apiVersion: v2
     appVersion: 2.1.0
     created: "2026-12-08T11:52:38.061228238Z"
     description: Dashboard for the Kubernetes Gateway API (Envoy Gateway, Cilium,
@@ -113,4 +136,4 @@ entries:
     urls:
     - https://github.com/wacken89/gateway-api-ui/releases/download/gateway-api-ui-0.4.0/gateway-api-ui-0.4.0.tgz
     version: 0.4.0
-generated: "2026-12-08T11:52:38.061249599Z"
+generated: "2026-12-08T13:57:42.492834752Z"
