@@ -1,0 +1,13 @@
+Gateway API UI
+Copyright 2026 The Liftway Authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The License grants no permission to use trade names, trademarks, service
+marks or product names (section 6). Logos of gateway controllers and other
+products shown in the user interface are trademarks of their respective
+owners and are used only to identify those products.
+
+This repository redistributes third-party files under their own licences
+(Alpine.js, Lucide icons, Geist fonts and provider logos under code/static).
+They are listed, with their licences and sources, in THIRD_PARTY_NOTICES.md.
