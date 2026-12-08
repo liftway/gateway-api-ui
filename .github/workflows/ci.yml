@@ -99,6 +99,26 @@ jobs:
           fi
           grep -q "requires auth.enabled=true" err.txt
 
+  release-guard:
+    name: Release guard (version bumps)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Only when the pull request changes `version` in Chart.yaml: version == appVersion, a dated
+      # CHANGELOG.md section, deploy/ and README using the same image version, and a free tag.
+      - name: Check a version bump
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git show "origin/${BASE_REF}:charts/gateway-api-ui/Chart.yaml" > "${RUNNER_TEMP}/base-Chart.yaml"
+          python3 scripts/release_tools.py guard --base "${RUNNER_TEMP}/base-Chart.yaml"
+
   pip-audit:
     name: Dependency audit
     runs-on: ubuntu-latest
