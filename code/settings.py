@@ -42,6 +42,7 @@ class Settings:
     trusted_origins: frozenset[str] = frozenset()
     csp: str = DEFAULT_CSP
     api_docs_enabled: bool = False
+    allowed_hosts: tuple[str, ...] = ()
     refresh_min_interval: float = 1.0
     max_manifest_bytes: int = MAX_MANIFEST_BYTES
     max_manifest_docs: int = MAX_MANIFEST_DOCS
@@ -57,6 +58,7 @@ class Settings:
             trusted_origins=frozenset(o.lower().rstrip("/") for o in env_csv(env.get("TRUSTED_ORIGINS"))),
             csp=(env.get("CONTENT_SECURITY_POLICY") or "").strip() or DEFAULT_CSP,
             api_docs_enabled=env_bool(env.get("API_DOCS_ENABLED")),
+            allowed_hosts=tuple(env_csv(env.get("ALLOWED_HOSTS"))),
         )
 
     @property

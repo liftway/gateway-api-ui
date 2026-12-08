@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from urllib.parse import urlsplit
 
 import settings as cfg
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -126,3 +127,22 @@ class SecurityHeadersMiddleware:
             resp = JSONResponse({"detail": "internal server error", "code": "internal_error"},
                                 status_code=500)
             await resp(scope, receive, send_wrapper)
+
+
+class AllowedHostsMiddleware:
+    """Reject requests whose Host header is not in ALLOWED_HOSTS (400).
+
+    A thin wrapper over Starlette's TrustedHostMiddleware that exempts the liveness
+    probe path: kubelet probes address the pod IP, which is never in the list.
+    """
+
+    def __init__(self, app: ASGIApp, allowed_hosts, exempt_paths=("/healthz",)) -> None:
+        self.app = app
+        self.exempt = frozenset(exempt_paths)
+        self.checked = TrustedHostMiddleware(app, allowed_hosts=list(allowed_hosts))
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("path") in self.exempt:
+            await self.app(scope, receive, send)
+        else:
+            await self.checked(scope, receive, send)

@@ -32,10 +32,12 @@ GATEWAY_RESOURCES: dict[str, list[str]] = {
     "gateways": ["v1", "v1beta1"],
     "httproutes": ["v1", "v1beta1"],
     "grpcroutes": ["v1", "v1alpha2"],
-    "tlsroutes": ["v1alpha2"],
-    "tcproutes": ["v1alpha2"],
-    "udproutes": ["v1alpha2"],
-    "referencegrants": ["v1beta1", "v1alpha2"],
+    # TLS/TCP/UDPRoute graduated to v1 (standard channel) in Gateway API v1.7;
+    # older clusters only serve the v1alpha* versions, so probe v1 first.
+    "tlsroutes": ["v1", "v1alpha3", "v1alpha2"],
+    "tcproutes": ["v1", "v1alpha2"],
+    "udproutes": ["v1", "v1alpha2"],
+    "referencegrants": ["v1", "v1beta1", "v1alpha2"],
 }
 
 AI_RESOURCES: dict[str, list[str]] = {
@@ -59,14 +61,28 @@ KIND_REGISTRY: dict[str, tuple[str, list[str], str, bool]] = {
     "Gateway": (GROUP, ["v1", "v1beta1"], "gateways", True),
     "HTTPRoute": (GROUP, ["v1", "v1beta1"], "httproutes", True),
     "GRPCRoute": (GROUP, ["v1", "v1alpha2"], "grpcroutes", True),
-    "TLSRoute": (GROUP, ["v1alpha2"], "tlsroutes", True),
-    "TCPRoute": (GROUP, ["v1alpha2"], "tcproutes", True),
+    "TLSRoute": (GROUP, ["v1", "v1alpha3", "v1alpha2"], "tlsroutes", True),
+    "TCPRoute": (GROUP, ["v1", "v1alpha2"], "tcproutes", True),
     "AIGatewayRoute": (AI_GROUP, ["v1alpha1"], "aigatewayroutes", True),
     "SecurityPolicy": (ENVOY_GW_GROUP, ["v1alpha1"], "securitypolicies", True),
     "ClientTrafficPolicy": (ENVOY_GW_GROUP, ["v1alpha1"], "clienttrafficpolicies", True),
     "BackendTrafficPolicy": (ENVOY_GW_GROUP, ["v1alpha1"], "backendtrafficpolicies", True),
     "BackendSecurityPolicy": (AI_GROUP, ["v1alpha1"], "backendsecuritypolicies", True),
 }
+
+# Read-only extras shown by /api/capabilities. Deliberately NOT in KIND_REGISTRY, so
+# they cannot be applied or deleted through the write endpoints.
+CAPABILITY_EXTRA: list[tuple[str, str, list[str], str]] = [
+    ("UDPRoute", GROUP, ["v1", "v1alpha2"], "udproutes"),
+    ("ReferenceGrant", GROUP, ["v1", "v1beta1", "v1alpha2"], "referencegrants"),
+    ("BackendTLSPolicy", GROUP, ["v1", "v1alpha3"], "backendtlspolicies"),
+]
+
+# Channel of each Gateway API kind in the current official release (v1.7.0): all of
+# them ship in the Standard channel at v1 (config/crd/standard in the release).
+# Other API groups are controller-specific.
+GATEWAY_API_STANDARD = {"GatewayClass", "Gateway", "HTTPRoute", "GRPCRoute", "TLSRoute",
+                        "TCPRoute", "UDPRoute", "ReferenceGrant", "BackendTLSPolicy"}
 
 CLUSTER_SCOPED = {"gatewayclasses"}
 
@@ -212,8 +228,40 @@ class KubeClient:
             version = v
         return group, version, plural, namespaced
 
-    def apply_object(self, obj: dict) -> dict:
-        """Create or replace a Gateway API / policy object from a manifest dict."""
+    def probe_version(self, group: str, versions: list[str], plural: str) -> str | None:
+        """First served version of a CRD (newest first), or None if the CRD is absent
+        or not readable. Lists a single item, so it is cheap."""
+        for version in versions:
+            try:
+                self.custom.list_cluster_custom_object(group, version, plural, limit=1)
+                return version
+            except ApiException as exc:
+                if exc.status in (404, 405):
+                    continue
+                return None  # 403 and anything else: treat as not usable
+            except Exception:
+                return None
+        return None
+
+    def capability_resources(self) -> list[dict]:
+        """Served version and channel of every kind the dashboard knows (cached)."""
+        def _do() -> list[dict]:
+            specs = [(kind, group, versions, plural)
+                     for kind, (group, versions, plural, _ns) in KIND_REGISTRY.items()]
+            specs += CAPABILITY_EXTRA
+            return [{
+                "kind": kind, "group": group,
+                "version": self.probe_version(group, versions, plural),
+                "channel": ("standard" if kind in GATEWAY_API_STANDARD else "implementation"),
+            } for kind, group, versions, plural in specs]
+        return self._cached("capabilities", _do)
+
+    def apply_object(self, obj: dict, dry_run: bool = False) -> dict:
+        """Create or replace a Gateway API / policy object from a manifest dict.
+
+        With dry_run the apiserver validates the request (dry_run="All") and nothing
+        is persisted; the cache is left alone."""
+        dr = {"dry_run": "All"} if dry_run else {}
         kind = obj.get("kind")
         meta = obj.get("metadata") or {}
         name = meta.get("name")
@@ -229,10 +277,11 @@ class KubeClient:
         try:
             if namespaced:
                 created = self.custom.create_namespaced_custom_object(
-                    group, version, namespace, plural, obj)
+                    group, version, namespace, plural, obj, **dr)
             else:
-                created = self.custom.create_cluster_custom_object(group, version, plural, obj)
-            self.invalidate()
+                created = self.custom.create_cluster_custom_object(group, version, plural, obj, **dr)
+            if not dry_run:
+                self.invalidate()
             return {"action": "created", "object": created}
         except ApiException as exc:
             if exc.status != 409:  # not an "already exists" conflict
@@ -246,10 +295,11 @@ class KubeClient:
             current.get("metadata", {}).get("resourceVersion")
         if namespaced:
             updated = self.custom.replace_namespaced_custom_object(
-                group, version, namespace, plural, name, obj)
+                group, version, namespace, plural, name, obj, **dr)
         else:
-            updated = self.custom.replace_cluster_custom_object(group, version, plural, name, obj)
-        self.invalidate()
+            updated = self.custom.replace_cluster_custom_object(group, version, plural, name, obj, **dr)
+        if not dry_run:
+            self.invalidate()
         return {"action": "updated", "object": updated}
 
     def delete_object(self, kind: str, name: str, namespace: str | None) -> None:

@@ -21,6 +21,11 @@ rules:
       - udproutes
       - referencegrants
     verbs: {{ $verbs | toJson }}
+  # BackendTLSPolicy is only read (capabilities view); never granted write verbs.
+  # (ReferenceGrant above shares the Gateway API write set, as it always did.)
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["backendtlspolicies"]
+    verbs: ["get", "list", "watch"]
   # Optional Envoy Gateway policy CRDs — harmless if the group is absent.
   - apiGroups: ["gateway.envoyproxy.io"]
     resources: ["securitypolicies", "clienttrafficpolicies", "backendtrafficpolicies"]

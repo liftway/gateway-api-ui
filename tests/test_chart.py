@@ -142,6 +142,18 @@ def test_optional_settings_render():
     assert e["PROMETHEUS_CA_FILE"] == "/ca/ca.crt"
 
 
+def test_allowed_hosts_and_backend_tls_policy_rbac():
+    docs = render("config.allowedHosts={dash.example.com,*.corp.test}", "auth.enabled=true",
+                  "write.enabled=true", "auth.writeGroups={ops}")
+    assert env(docs)["ALLOWED_HOSTS"] == "dash.example.com,*.corp.test"
+    assert "ALLOWED_HOSTS" not in env(render())
+    rules = next(d for d in docs if d["kind"] == "ClusterRole")["rules"]
+    btp = [r for r in rules if "backendtlspolicies" in r["resources"]]
+    assert len(btp) == 1 and btp[0]["verbs"] == ["get", "list", "watch"]    # never write verbs
+    assert not any("backendtlspolicies" in r["resources"] and "delete" in r["verbs"] for r in rules
+                   if r is not btp[0])
+
+
 def test_everything_enabled_renders():
     docs = render("ingress.enabled=true", "httpRoute.enabled=true", "httpRoute.parentRefs[0].name=gw",
                   "autoscaling.enabled=true", "metrics.serviceMonitor.enabled=true", *JWT)

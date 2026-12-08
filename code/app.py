@@ -149,9 +149,13 @@ def create_app(settings: Settings | None = None,
                             content={"detail": exc.detail, "code": exc.code, **exc.extra})
 
     # Middleware order: the LAST one added is the OUTERMOST.
-    # request -> security headers -> metrics -> guard -> router
+    # request -> security headers -> allowed hosts -> metrics -> guard -> router
+    # Every decision below uses the ASGI scope path (never a URL rebuilt from the Host
+    # or X-Forwarded-Host headers), so a forged Host cannot change what is authorized.
     app.add_middleware(GuardMiddleware, settings=settings, authenticator=authn)
     app.add_middleware(metrics.MetricsMiddleware)
+    if settings.allowed_hosts:
+        app.add_middleware(security.AllowedHostsMiddleware, allowed_hosts=settings.allowed_hosts)
     app.add_middleware(security.SecurityHeadersMiddleware, csp=settings.csp)
 
     # ----- kube client (created lazily so the app starts without a cluster) -----
@@ -423,7 +427,8 @@ def create_app(settings: Settings | None = None,
                 else:
                     meta.pop("annotations", None)
                 view = {**o, "metadata": meta}
-                return {"raw": view, "yaml": yaml.safe_dump(view, sort_keys=False, allow_unicode=True)}
+                return {"raw": view, "yaml": yaml.safe_dump(view, sort_keys=False, allow_unicode=True),
+                    **model.object_health(kind, o)}
         raise ApiError(404, "object not found", "not_found")
 
 
@@ -537,9 +542,12 @@ def create_app(settings: Settings | None = None,
 
 
     @app.post("/api/apply")
-    async def apply_manifest(request: Request):
-        """Create or replace one or more objects from a YAML manifest (write mode)."""
-        require_write(request, "apply")
+    async def apply_manifest(request: Request, dryRun: bool = Query(default=False)):
+        """Create or replace one or more objects from a YAML manifest (write mode).
+
+        `?dryRun=true` has the apiserver validate every document (server-side dry run,
+        create and replace paths) without persisting anything."""
+        require_write(request, "apply (dry-run)" if dryRun else "apply")
         # JSON envelope overhead (escaping) allows some slack over the manifest limit.
         body = await _read_json_body(request, settings.max_manifest_bytes * 2 + 4096)
         raw = body.get("yaml")
@@ -558,10 +566,11 @@ def create_app(settings: Settings | None = None,
         if any(not isinstance(d, dict) for d in docs):
             raise ApiError(400, "every YAML document must be a mapping", "invalid_manifest")
         k = kube()
-        return await run_in_threadpool(_apply_docs, request, k, docs)
+        return await run_in_threadpool(_apply_docs, request, k, docs, dryRun)
 
 
-    def _apply_docs(request: Request, k: KubeClient, docs: list[dict]) -> dict:
+    def _apply_docs(request: Request, k: KubeClient, docs: list[dict], dry_run: bool = False) -> dict:
+        suffix = " (dry-run)" if dry_run else ""
         results = []
         for doc in docs:
             meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
@@ -572,20 +581,20 @@ def create_app(settings: Settings | None = None,
                 valid_name(name, "metadata.name")
                 if ns is not None:
                     valid_name(ns, "metadata.namespace", 63)
-                res = k.apply_object(doc)
+                res = k.apply_object(doc, dry_run=True) if dry_run else k.apply_object(doc)
             except ApiError as exc:
-                audit(request, "apply", kind, ns, name, "error:invalid")
+                audit(request, "apply" + suffix, kind, ns, name, "error:invalid")
                 raise ApiError(400, exc.detail, "invalid_manifest", applied=results) from exc
             except ValueError as exc:
-                audit(request, "apply", kind, ns, name, "error:invalid")
+                audit(request, "apply" + suffix, kind, ns, name, "error:invalid")
                 raise ApiError(400, str(exc), "invalid_manifest", applied=results) from exc
             except Exception as exc:
-                raise _apply_error(request, "apply", kind, ns, name, exc, "apply",
+                raise _apply_error(request, "apply" + suffix, kind, ns, name, exc, "apply",
                                    applied=results) from exc
-            audit(request, "create" if res["action"] == "created" else "update",
+            audit(request, ("create" if res["action"] == "created" else "update") + suffix,
                   kind, ns, name, "ok")
             results.append({"kind": kind, "name": name, "namespace": ns, "action": res["action"]})
-        return {"results": results}
+        return {"results": results, "dryRun": dry_run}
 
 
     @app.delete("/api/object")
@@ -804,6 +813,20 @@ def create_app(settings: Settings | None = None,
                 out.append({"kind": pk, "name": v["name"], "namespace": v["namespace"], "health": v["health"]})
         return {"items": out}
 
+
+    # ---------------------------------------------------------------------
+    # capabilities: which Gateway API kinds the cluster serves, and what each
+    # GatewayClass supports
+    # ---------------------------------------------------------------------
+
+    @app.get("/api/capabilities")
+    def capabilities():
+        k = kube()
+        classes = [{"name": o.get("metadata", {}).get("name"),
+                    "controller": (o.get("spec") or {}).get("controllerName"),
+                    "supportedFeatures": model.supported_features(o)}
+                   for o in k.list_gateway("gatewayclasses")]
+        return {"resources": k.capability_resources(), "classes": classes}
 
     # ---------------------------------------------------------------------
     # cache refresh (rate limited: one effective invalidation per interval)

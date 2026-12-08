@@ -41,6 +41,9 @@ config:
   # Replace the default Content-Security-Policy (see README, "Security model").
   # Leave empty to keep the strict default.
   contentSecurityPolicy: ""
+  # Accepted Host header values (exact names or "*.example.com"). Requests with any
+  # other Host get 400, except /healthz (kubelet probes). Empty = no restriction.
+  allowedHosts: []
   # Extra origins allowed to send write requests (CSRF check). Entries are either a
   # full origin ("https://ui.example.com") or a bare host[:port]. Only needed when a
   # proxy rewrites the Host header. Leave empty for same-origin only.

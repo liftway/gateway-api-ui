@@ -54,6 +54,15 @@ contains breaking changes; read "Breaking changes and migration" before upgradin
 
 ### Added
 
+- `GET /api/capabilities`: served version and channel of each known kind, and each GatewayClass's
+  supported features. The chart and `deploy/rbac.yaml` gain read-only access to `backendtlspolicies`
+  (ReferenceGrant already shared the Gateway API rule, including its write verbs when write mode is on).
+- `POST /api/apply?dryRun=true` (server-side dry run, same authorization and limits, audit verb suffix
+  `(dry-run)`); apply responses carry `dryRun`.
+- `/api/object` returns the rolled-up `health` (and `listenerConditions` for Gateways).
+- `ALLOWED_HOSTS` / `config.allowedHosts` and regression tests for malformed `Host` headers.
+- Health roll-up: `Unknown` or missing conditions are `unknown`, never `ok`; the overview lists unknown
+  items and GatewayClasses and names failing listeners.
 - Helm values `auth.mode`, `auth.jwt.*`, `auth.writeGroups`, `write.allowUnauthenticated`,
   `networkPolicy.acknowledgeHeaderModeRisk`, `config.apiDocsEnabled`, `config.contentSecurityPolicy`,
   `config.trustedOrigins`, `prometheus.caFile`, `prometheus.bearerTokenFile`, `extraVolumes`,
@@ -64,6 +73,11 @@ contains breaking changes; read "Breaking changes and migration" before upgradin
   templates, Dependabot configuration, third-party notices.
 - CI: lint, tests, chart matrix, pip-audit, gitleaks, Trivy (filesystem and image), CodeQL; image
   releases to GHCR with SBOM, provenance and a keyless cosign signature.
+
+### Fixed
+
+- TLSRoute, TCPRoute and UDPRoute are probed at `v1` first (they graduated to the standard channel in
+  Gateway API v1.7); clusters on v1.7 serve no `v1alpha2` for them, so they were previously invisible.
 
 ### Changed
 

@@ -131,6 +131,20 @@ def problem_entry(item: dict) -> tuple[list[str], list[dict]]:
 # GatewayClass
 # ---------------------------------------------------------------------------
 
+def supported_features(obj: dict) -> list[str]:
+    """Names from GatewayClass.status.supportedFeatures, sorted.
+
+    Recent Gateway API versions report a list of `{name: ...}` objects, older ones a
+    list of plain strings.
+    """
+    out = set()
+    for f in (obj.get("status") or {}).get("supportedFeatures") or []:
+        name = f.get("name") if isinstance(f, dict) else f
+        if isinstance(name, str) and name:
+            out.add(name)
+    return sorted(out)
+
+
 def gatewayclass_view(obj: dict) -> dict:
     spec = obj.get("spec", {})
     conds = _conditions(obj)
@@ -139,6 +153,7 @@ def gatewayclass_view(obj: dict) -> dict:
         **_meta(obj),
         "controller": spec.get("controllerName"),
         "description": spec.get("description"),
+        "supportedFeatures": supported_features(obj),
         "conditions": conds,
         "health": _health_from_conditions(conds, ("Accepted",)),
     }
@@ -510,3 +525,31 @@ def ai_route_view(obj: dict) -> dict:
         "llmRequestCosts": costs,
         "rules": rules,
     }
+
+
+_ROUTE_TYPE_OF_KIND = {v: k for k, v in _ROUTE_KIND.items()}
+
+
+def object_health(kind: str, obj: dict) -> dict:
+    """Rolled-up health of one raw object, computed like the list views do.
+
+    Returns {"health": ...}, plus `listenerConditions` for Gateways.
+    """
+    if kind == "GatewayClass":
+        return {"health": gatewayclass_view(obj)["health"]}
+    if kind == "Gateway":
+        v = gateway_view(obj)
+        return {"health": v["health"], "listenerConditions": v["listenerConditions"]}
+    if kind in _ROUTE_TYPE_OF_KIND:
+        return {"health": route_view(obj, _ROUTE_TYPE_OF_KIND[kind])["health"]}
+    if kind in POLICY_KIND_NAMES:
+        return {"health": policy_view(obj, kind)["health"]}
+    # AIGatewayRoute and anything else: top-level plus per-parent conditions
+    parents = [c for p in (obj.get("status") or {}).get("parents") or []
+               for c in p.get("conditions") or []]
+    return {"health": _health_from_conditions(_conditions(obj) + [
+        {"type": c.get("type"), "status": c.get("status")} for c in parents])}
+
+
+POLICY_KIND_NAMES = ("SecurityPolicy", "ClientTrafficPolicy", "BackendTrafficPolicy",
+                     "BackendSecurityPolicy")

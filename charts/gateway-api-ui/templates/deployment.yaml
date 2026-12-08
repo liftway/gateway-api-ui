@@ -63,6 +63,10 @@ spec:
             - name: CONTENT_SECURITY_POLICY
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.config.allowedHosts }}
+            - name: ALLOWED_HOSTS
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- with .Values.config.trustedOrigins }}
             - name: TRUSTED_ORIGINS
               value: {{ join "," . | quote }}

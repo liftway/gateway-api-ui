@@ -33,6 +33,14 @@ ROUTE = {
 }
 
 
+CLASS = {
+    "metadata": {"name": "eg"},
+    "spec": {"controllerName": "gateway.envoyproxy.io/gatewayclass-controller"},
+    "status": {"conditions": [{"type": "Accepted", "status": "True"}],
+               "supportedFeatures": [{"name": "HTTPRoute"}, {"name": "Gateway"}, {"name": "HTTPRoute"}]},
+}
+
+
 class FakeKube:
     """Implements the part of KubeClient that app.py uses; records write calls."""
 
@@ -41,6 +49,7 @@ class FakeKube:
 
     def __init__(self) -> None:
         self.applied: list[dict] = []
+        self.dry_runs: list[dict] = []
         self.deleted: list[tuple] = []
         self.invalidations = 0
         self.apply_error: Exception | None = None
@@ -52,8 +61,14 @@ class FakeKube:
     def invalidate(self):
         self.invalidations += 1
 
+    def capability_resources(self):
+        return [{"kind": "Gateway", "group": "gateway.networking.k8s.io", "version": "v1",
+                 "channel": "standard"},
+                {"kind": "TCPRoute", "group": "gateway.networking.k8s.io", "version": None,
+                 "channel": "standard"}]
+
     def list_gateway(self, plural, namespace=None):
-        data = {"gateways": [GW], "httproutes": [ROUTE]}.get(plural, [])
+        data = {"gateways": [GW], "httproutes": [ROUTE], "gatewayclasses": [CLASS]}.get(plural, [])
         return [o for o in data if namespace in (None, o["metadata"].get("namespace"))]
 
     def list_ai(self, plural, namespace=None):
@@ -76,11 +91,14 @@ class FakeKube:
     def endpoint_counts(self, namespace=None):
         return {"team-a/svc": 1}
 
-    def apply_object(self, obj):
+    def apply_object(self, obj, dry_run=False):
         if self.apply_error:
             raise self.apply_error
         if not obj.get("kind") or not (obj.get("metadata") or {}).get("name"):
             raise ValueError("manifest must have kind and metadata.name")
+        if dry_run:
+            self.dry_runs.append(obj)
+            return {"action": "created", "object": obj}
         self.applied.append(obj)
         return {"action": "created", "object": obj}
 

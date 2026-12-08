@@ -27,6 +27,10 @@ rules:
       - udproutes
       - referencegrants
     verbs: ["get", "list", "watch"]
+  # Read-only: shown in the capabilities view (never needs write verbs).
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["backendtlspolicies"]
+    verbs: ["get", "list", "watch"]
   # Optional Envoy Gateway policy CRDs — harmless if the group is absent.
   - apiGroups: ["gateway.envoyproxy.io"]
     resources: ["securitypolicies", "clienttrafficpolicies", "backendtrafficpolicies"]

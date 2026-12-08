@@ -123,6 +123,7 @@ as values (right-hand column of each table).
 | `LOG_LEVEL` | `INFO` | `config.logLevel` | log verbosity |
 | `API_DOCS_ENABLED` | `false` | `config.apiDocsEnabled` | serve OpenAPI and Swagger UI at `/api/docs` (Swagger UI loads scripts from a CDN, which the default CSP blocks) |
 | `CONTENT_SECURITY_POLICY` | strict default, see below | `config.contentSecurityPolicy` | replace the `Content-Security-Policy` header |
+| `ALLOWED_HOSTS` | empty (any) | `config.allowedHosts` | comma-separated Host header values the app accepts (`dash.example.com`, `*.example.com`); other requests get `400`. `/healthz` is exempt so kubelet probes keep working. See [Host header](#host-header-handling) |
 | `TRUSTED_ORIGINS` | empty | `config.trustedOrigins` | extra origins allowed to send write requests, see [CSRF](#csrf-and-cross-site-requests) |
 
 ### Authentication and authorization
@@ -293,6 +294,17 @@ A request that carries none of `Sec-Fetch-Site`, `Origin` and `Referer` is treat
 client (curl, scripts) and passes this check; it still needs authentication and write authorization.
 `POST /api/apply` also requires `Content-Type: application/json`.
 
+### Host header handling
+
+All authentication, authorization, CSRF and metrics decisions use the request path from the ASGI
+scope, never a URL rebuilt from the `Host` or `X-Forwarded-Host` headers. (Older Starlette releases
+derived `request.url.path` from `Host`, so a header such as `Host: victim/api/me?x=` could make the
+guard look at a different path than the router; the upgrade fixes the library and the app no longer
+depends on it. Regression tests cover malformed `Host` and `X-Forwarded-Host` values in header and JWT
+mode.) As an additional layer set `ALLOWED_HOSTS` to the host names the dashboard is served under;
+requests with any other `Host` are rejected with `400`, except `GET /healthz`. The app does not use
+`X-Forwarded-Host`.
+
 ### Response headers and the CSP limitation
 
 Every response carries a `Content-Security-Policy`, `X-Content-Type-Options: nosniff`,
@@ -366,10 +378,11 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 | `GET /api/me` | identity, `allowed`, `canWrite`, logout path |
 | `GET /api/context` | connection mode, context, Kubernetes version, effective write state |
 | `GET /api/overview`, `/api/gateways`, `/api/routes`, `/api/policies`, `/api/graph` | listings (optional `namespace`) |
-| `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML |
+| `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health` (and `listenerConditions` for Gateways) |
+| `GET /api/capabilities` | which Gateway API and controller kinds the cluster serves (`version` is `null` when the CRD is missing or unreadable; `channel` is `standard` for Gateway API kinds in the current release, v1.7, and `implementation` for Envoy Gateway / AI Gateway kinds) and each GatewayClass's `supportedFeatures` |
 | `GET /api/related?kind=&name=&namespace=` | neighbours with health |
 | `GET /api/metrics/routes`, `/api/metrics/route`, `/api/metrics/check` | Prometheus-backed route metrics and diagnostics |
-| `POST /api/apply`, `DELETE /api/object` | write mode only |
+| `POST /api/apply`, `DELETE /api/object` | write mode only. `POST /api/apply?dryRun=true` has the apiserver validate the manifest (server-side dry run) and changes nothing; it needs the same authorization and is audit-logged with a `(dry-run)` verb suffix |
 | `POST /api/refresh` | drop the server-side cache (rate limited) |
 
 ## Development
