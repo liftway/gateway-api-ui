@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Changed
+
+- Releasing is now a single workflow (`release.yml`). Merging a version bump to `main` builds and
+  signs the image on GHCR, verifies it, creates the annotated tag `v<version>` and the GitHub Release
+  (notes from this file), and only then publishes the Helm chart, so the published chart can no longer
+  point at an image that does not exist. Pushing a tag by hand no longer releases anything.
+  `release-image.yml` and `release-chart.yaml` are gone. Pull requests that change the chart version are
+  checked by a release guard (`scripts/release_tools.py`).
+
 ## 2.1.0 - 2026-12-08
 
 An interface release: an interactive Gateway API guide inside the UI, real icon and logo assets,

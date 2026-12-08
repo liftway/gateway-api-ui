@@ -91,15 +91,48 @@ and scans it, so a newly published fix for an OS package shows up as a failing r
 
 ## Releases
 
-Maintainers cut releases:
+Merging a version bump **is** the release. There is nothing to tag or run by hand.
 
-1. Update `CHANGELOG.md` and bump `version` and `appVersion` in `charts/gateway-api-ui/Chart.yaml` (and
-   the image tag in `deploy/deployment.yaml`) in a pull request.
-2. After it is merged, the **Release charts** workflow publishes the chart to the Helm repository on
-   the `gh-pages` branch (`https://liftway.github.io/gateway-api-ui`) when `version` has no release yet.
-3. Push a signed tag `vX.Y.Z` that equals `appVersion`. The **Release image** workflow refuses a tag that
-   does not match, builds a multi-arch image, pushes it to `ghcr.io/liftway/gateway-api-ui` with SBOM and
-   provenance attestations and signs it with cosign (keyless).
+1. In a pull request, bump `version` and `appVersion` in `charts/gateway-api-ui/Chart.yaml` (they must
+   be equal and `MAJOR.MINOR.PATCH`), the image tag in `deploy/deployment.yaml` and the README example,
+   and add a `## <version> - YYYY-MM-DD` section to `CHANGELOG.md` (it becomes the GitHub Release
+   notes). The **release guard** check in CI fails the pull request if any of that is inconsistent or the tag
+   `v<version>` already exists. Run it locally with
+   `git show origin/main:charts/gateway-api-ui/Chart.yaml > /tmp/base.yaml && python3 scripts/release_tools.py guard --base /tmp/base.yaml`.
+2. After the pull request is merged, the **Release** workflow runs on `main`, one job after the other:
+   **plan** (reads the version, validates the changelog, checks which tags exist) → **image** (multi-arch
+   build, push to `ghcr.io/liftway/gateway-api-ui` as `<version>`, `<major>.<minor>` and `latest`, SBOM and
+   provenance, keyless cosign signature, pull-by-digest check) → **release** (annotated tag `v<version>` on
+   the merged commit and a GitHub Release with the changelog notes) → **chart** (chart-releaser publishes the
+   chart to the `gh-pages` Helm repository). A job runs only if the previous one succeeded, so the chart is
+   never published before its image. The workflow never pushes to `main`.
+3. The workflow does nothing when both the tag `v<version>` and the chart tag `gateway-api-ui-<version>`
+   exist, so ordinary merges to `main` are no-ops.
+
+**Dry run.** Run it on any branch to see what would happen without publishing anything (the image is
+built for both platforms but not pushed, the release notes and the packaged chart are shown in the run
+summary):
+
+```sh
+gh workflow run release.yml --ref <branch>            # dry_run defaults to true
+gh run watch
+```
+
+**A real manual run** (only from `main`): `gh workflow run release.yml --ref main -f dry_run=false`.
+Add `-f force=true` to release although the tags exist.
+
+**Recovering from a failed release.** Re-run the failed workflow run (or dispatch it as above). Every
+step tolerates work that is already done: an existing image tag is reused, never rebuilt (its digest must
+still be what the tag resolves to), an existing git tag or GitHub Release is kept, and chart-releaser skips
+existing chart releases. If the image job failed, fix the cause and re-run; nothing after it ran. A tag
+created by hand is ignored by the workflow (pushing a tag triggers nothing); if you pushed one by mistake,
+delete it (`git push origin :refs/tags/v<version>`) before the merge, or the release guard fails the pull
+request.
+
+**What is signed.** The image is signed with cosign (keyless) and carries SBOM and provenance
+attestations. The tag `v<version>` is created by the workflow with the repository token, so it is an
+annotated tag but **not** GPG or SSH signed; the commit it points to is the signed merge commit on `main`.
+Verify releases through the image signature (see [SECURITY.md](SECURITY.md)).
 
 ## Security
 
