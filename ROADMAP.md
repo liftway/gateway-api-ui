@@ -69,8 +69,9 @@ a statement of intent, not a promise of dates.
 - **ListenerSet support.** ListenerSets (standard channel since Gateway API v1.7) let other teams attach
   listeners to a Gateway. They are detected today (capabilities, read-only RBAC) but have no list, detail
   or topology view, and their listeners are not counted in Gateway health.
-- **Provider logos for NGINX, Traefik, Kong, HAProxy, GKE and AWS.** They show a neutral icon until
-  the brand owners' terms clearly allow shipping the marks.
+- **Provider logos for GKE Gateway and AWS Gateway.** They show a neutral icon until an official asset
+  with usable terms is found. Logos for NGINX, Traefik, Kong and HAProxy are shipped (see
+  `code/static/vendor/logos/README.md`).
 - **Listener-level traffic metrics** for routes without a resolvable backend; today such routes show
   "No traffic data".
 - **Browser and assistive-technology verification.** The interface has been tested in Chromium only

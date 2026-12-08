@@ -46,15 +46,22 @@ SOFTWARE.
 
 ## Provider logos
 
-- Files: `code/static/vendor/logos/*.svg` (Cilium, Envoy / Envoy Gateway, Istio, Contour)
-- Official, unmodified artwork from the CNCF artwork repository (https://github.com/cncf/artwork,
-  pinned commit `99e5ecd550bc065e5af27e55e9e64652ad6f6111`). Exact file URLs are listed in
+- Files: `code/static/vendor/logos/*.svg` (Cilium, Envoy / Envoy Gateway, Istio, Contour, Traefik,
+  NGINX, Kong, HAProxy)
+- Official, unmodified artwork. Cilium, Envoy, Istio and Contour come from the CNCF artwork repository
+  (https://github.com/cncf/artwork, pinned commit `99e5ecd550bc065e5af27e55e9e64652ad6f6111`); Traefik from the `traefik/traefik`
+  repository (commit `43b27758c5ffc5fd92f50652fa1bcb7a4d97cf2b`); NGINX from the `nginx/nginx.org` repository (commit `87b9765228f78ef8813bc84bb79abb476371ee6f`);
+  Kong from the vendor's brand kit (https://konghq.com/brand); HAProxy from the icon HAProxy publishes at
+  `cdn.haproxy.com`. Exact URLs, hashes, repository licences and trademark pages are listed per file in
   [code/static/vendor/logos/README.md](code/static/vendor/logos/README.md).
-- These marks are **trademarks of their respective owners** (Cilium, Envoy, Istio and Contour are
-  Cloud Native Computing Foundation projects). They are shown only to identify which gateway controller
-  a cluster runs and do not imply any endorsement or affiliation. The license of this repository does not
-  grant any right to these marks. If you are a rights holder and want a logo removed or changed, please
-  open an issue.
+- These marks are **trademarks of their respective owners**: Cilium, Envoy, Istio and Contour (Cloud Native
+  Computing Foundation projects), Traefik (Traefik Labs), NGINX (F5, Inc.), Kong (Kong Inc.) and HAProxy
+  (HAProxy Technologies). They are shown only to identify which gateway controller a cluster runs and do
+  not imply any endorsement or affiliation. The license of this repository does not grant any right to
+  these marks, and a repository's open source licence does not license its trademarks.
+- HAProxy trademark attribution: HAProxy is a trademark of HAProxy Technologies. Kong is a trademark of
+  Kong Inc. NGINX is a trademark of F5, Inc. Traefik is a trademark of Traefik Labs.
+- A rights holder who wants a logo removed or changed can ask by opening an issue.
 
 ## Geist fonts
 

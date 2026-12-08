@@ -277,9 +277,23 @@ function gatewayUI() {
     typeLabel(t) { return { http: 'HTTP', grpc: 'gRPC', tls: 'TLS', tcp: 'TCP', udp: 'UDP' }[t] || String(t || '').toUpperCase(); },
     methodLabel(m) { return (m && typeof m === 'object') ? [m.service, m.method].filter(Boolean).join('/') || 'method' : String(m); },
     // official logo files shipped in vendor/logos (see its README); everything else shows a neutral box icon
-    hasLogo(key) { return ['cilium', 'envoy', 'envoyproxy', 'istio', 'contour'].includes(key); },
-    logoSrc(key) { return this.hasLogo(key) ? '/vendor/logos/' + (key === 'envoyproxy' ? 'envoy' : key) + '.svg' : null; },
-    logoLight(key) { return key === 'cilium'; },  // its official mark has dark-grey parts: keep a light tile in both themes
+    // official logo files shipped in vendor/logos (see its README); everything else shows a neutral box icon
+    LOGOS: {
+      cilium: { file: 'cilium', light: true },        // official mark has dark-grey parts: light tile in both themes
+      envoy: { file: 'envoy' }, envoyproxy: { file: 'envoy' }, istio: { file: 'istio' }, contour: { file: 'contour' },
+      traefik: { file: 'traefik' },
+      nginx: { file: 'nginx', crop: { zh: 1.0722, zl: 0.06 } },   // official file is mark + wordmark; only the mark is shown
+      kong: { file: 'kong', dark: 'kong-dark' },       // the vendor's separate logomark for dark backgrounds
+      haproxy: { file: 'haproxy', light: true },
+    },
+    hasLogo(key) { return !!this.LOGOS[key]; },
+    logoSrc(key) {
+      const l = this.LOGOS[key]; if (!l) return null;
+      return '/vendor/logos/' + (this.dark && l.dark ? l.dark : l.file) + '.svg';
+    },
+    logoLight(key) { const l = this.LOGOS[key]; return !!(l && l.light); },
+    logoClass(key) { const l = this.LOGOS[key]; return [l && l.light && 'on-light', l && l.crop && 'crop'].filter(Boolean).join(' '); },
+    logoVars(key) { const l = this.LOGOS[key]; return l && l.crop ? `--zh:${l.crop.zh};--zl:${l.crop.zl}` : ''; },
     provKey(controller) {
       const p = this.providers.find(x => (x.controllers || []).includes(controller));
       return p ? p.key : 'generic';

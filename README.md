@@ -77,8 +77,8 @@ use built-in sample data.
 - Optional CRDs (policies, AI Gateway, TLSRoute/TCPRoute) are detected; a missing CRD hides the
   section instead of producing an error.
 - **Providers**: the controller behind each GatewayClass is detected and shown with the project's
-  official logo where one is shipped (Envoy, Cilium, Istio, Contour). Other controllers show a
-  neutral icon. See [Third-party assets](#third-party-assets).
+  official logo where one is shipped (Envoy, Cilium, Istio, Contour, Traefik, NGINX, Kong, HAProxy).
+  Other controllers (GKE Gateway, AWS Gateway, unknown ones) show a neutral icon. See [Third-party assets](#third-party-assets).
 - **Command palette** and keyboard shortcuts, see [Keyboard shortcuts](#keyboard-shortcuts).
 - **Traffic metrics** (optional): requests per second, p95 latency and error rate (5xx) per route
   from Prometheus. Latency is shown in µs, ms or s as appropriate. The Metrics tab states the
@@ -168,8 +168,9 @@ Limits:
 ## Third-party assets
 
 The interface uses unmodified Lucide icon files, Geist fonts and Alpine.js, and shows official
-project logos from the CNCF artwork repository (Envoy, Cilium, Istio, Contour). Logos are
-trademarks of their owners and appear only to identify a controller. Licences, sources and versions
+official project logos (Envoy, Cilium, Istio, Contour, Traefik, NGINX, Kong, HAProxy). Logos are
+trademarks of their owners and appear only to identify a controller; a rights holder can ask for
+a logo to be removed by opening an issue. Licences, sources and versions
 are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Quick start
@@ -467,7 +468,7 @@ The dashboard reads standard Gateway API objects (`gateway.networking.k8s.io`: `
 |---|---|---|
 | Tested | **Envoy Gateway**, including its `SecurityPolicy`, `ClientTrafficPolicy` and `BackendTrafficPolicy` CRDs | Checked against a live cluster for this release (read-only paths). The default Prometheus queries target Envoy's per-cluster stats as exposed by Envoy Gateway |
 | Used by the maintainers | Cilium Gateway API, Envoy AI Gateway (`AIGatewayRoute`, `BackendSecurityPolicy`) | Developed against clusters running them; not covered by automated tests |
-| Should work | NGINX Gateway Fabric, Istio, Traefik, Kong, HAProxy, Contour, GKE Gateway, AWS Gateway controllers | The standard objects are read the same way and the UI recognises these controllers by name. Logos are shipped only for Envoy, Cilium, Istio and Contour; the others show a neutral icon. Policy views and the default Prometheus queries are Envoy-specific; for other controllers set your own `PROMETHEUS_QUERY_*` |
+| Should work | NGINX Gateway Fabric, Istio, Traefik, Kong, HAProxy, Contour, GKE Gateway, AWS Gateway controllers | The standard objects are read the same way and the UI recognises these controllers by name. Logos are shipped for Envoy, Cilium, Istio, Contour, Traefik, NGINX, Kong and HAProxy; GKE Gateway and AWS Gateway show a neutral icon. Policy views and the default Prometheus queries are Envoy-specific; for other controllers set your own `PROMETHEUS_QUERY_*` |
 
 The automated tests (`pytest`) use a fake Kubernetes client, so no controller is exercised by CI.
 
