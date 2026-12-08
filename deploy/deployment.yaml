@@ -29,7 +29,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: gateway-api-ui
-          image: ghcr.io/liftway/gateway-api-ui:2.1.0  # keep in sync with the chart appVersion
+          image: ghcr.io/liftway/gateway-api-ui:2.2.0  # keep in sync with the chart appVersion
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

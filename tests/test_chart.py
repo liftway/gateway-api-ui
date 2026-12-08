@@ -48,9 +48,9 @@ def test_defaults_render_read_only_and_open():
 def test_image_defaults_to_ghcr_and_app_version():
     docs = render()
     dep = next(d for d in docs if d["kind"] == "Deployment")
-    assert dep["spec"]["template"]["spec"]["containers"][0]["image"] == "ghcr.io/liftway/gateway-api-ui:2.1.0"
+    assert dep["spec"]["template"]["spec"]["containers"][0]["image"] == "ghcr.io/liftway/gateway-api-ui:2.2.0"
     chart = yaml.safe_load((CHART / "Chart.yaml").read_text())
-    assert chart["version"] == chart["appVersion"] == "2.1.0"
+    assert chart["version"] == chart["appVersion"] == "2.2.0"
     assert "email" not in yaml.dump(chart)
 
 

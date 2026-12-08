@@ -2,8 +2,8 @@ apiVersion: v2
 name: gateway-api-ui
 description: Dashboard for the Kubernetes Gateway API (Envoy Gateway, Cilium, NGINX Gateway Fabric, Istio), read-only by default with optional, authorized write mode
 type: application
-version: 2.1.0
-appVersion: "2.1.0"
+version: 2.2.0
+appVersion: "2.2.0"
 home: https://github.com/liftway/gateway-api-ui
 sources:
   - https://github.com/liftway/gateway-api-ui
