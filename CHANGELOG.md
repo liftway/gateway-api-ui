@@ -4,7 +4,40 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## 2.0.0 (unreleased)
+## Unreleased
+
+Interface work only; the API and configuration are unchanged.
+
+### Added
+
+- Gateway API guide at `#/learn`: six interactive topics (Request flow, Objects and roles, Choosing,
+  Traffic splitting, Capabilities, Troubleshooting) on sample data. Written against Gateway API
+  v1.7.0 and Envoy Gateway v1.10. Cases link from the Problems list and the detail panel
+  (`#/learn/troubleshooting/<reason>`).
+- Plain-English explanations of condition reasons, shown on demand in Problems and in the detail
+  panel.
+- Status filter chips with counts, sortable columns, an Age column and filter and sort state in
+  the URL for every list.
+- Keyboard shortcuts dialog (`?`) and `g` chords for navigation.
+- Per-listener conditions in the Gateway detail panel.
+- Topology: "Only problems", gateway filter, zoom and fit, legend and path highlight.
+- Write mode: Validate (apiserver dry run) in the editor; the delete confirmation lists what refers
+  to the object.
+- Provider status in the Overview Providers panel when the backend reports it.
+- Official provider logos (Envoy, Cilium, Istio, Contour) and Lucide icon files, with sources
+  recorded in `THIRD_PARTY_NOTICES.md`. Geist fonts.
+
+### Changed
+
+- Detail view is a docked, non-modal side panel on wide screens; a sheet with a focus trap on
+  narrow ones.
+- The header has one control style, a labelled Auto-refresh control and an "Updated" label.
+- Providers moved from the sidebar to the Overview; the sidebar health bar was removed.
+- Route metrics use µs, ms and s and show "No traffic data" for routes without series.
+- Icons are drawn from SVG files with a CSS mask. The runtime icon script (`lucide.min.js`) and
+  CSS-drawn glyphs were removed, as were the hand-made provider logos.
+
+## 2.0.0 - 2026-12-08
 
 The first release under the `liftway` GitHub organisation, and a security hardening release. It
 contains breaking changes; read "Breaking changes and migration" before upgrading.

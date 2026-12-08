@@ -51,17 +51,30 @@ a statement of intent, not a promise of dates.
   provenance, CodeQL, Trivy and gitleaks in CI.
 - A redesigned user interface, released together with this version.
 
+### 2.1 (interface, in progress)
+
+- Interactive in-app Gateway API guide.
+- Plain-English explanations of condition reasons.
+- Official provider logos (Envoy, Cilium, Istio, Contour) and Lucide icon files.
+- List filtering by status, sorting and shareable URLs; docked detail panel; topology controls.
+
 ## Next
 
 - **Debugging depth**: conflicting or duplicate hostnames and listener conflicts; cross-namespace
   `ReferenceGrant` validation ("does this route actually have permission?"); per-object event
-  timeline; plain-language "why is this broken?" explanations derived from condition reasons.
+  timeline; more "why is this broken?" explanations (the common reasons are covered today).
 - **Live updates**: `watch`-based updates instead of polling.
 - **Request-path tester**: given host, path and method, show which listener, route and backend match.
 - **Deep links** to Hubble, Grafana or Kiali for the selected route.
 - **ListenerSet support.** ListenerSets (standard channel since Gateway API v1.7) let other teams attach
   listeners to a Gateway. They are detected today (capabilities, read-only RBAC) but have no list, detail
   or topology view, and their listeners are not counted in Gateway health.
+- **Provider logos for NGINX, Traefik, Kong, HAProxy, GKE and AWS.** They show a neutral icon until
+  the brand owners' terms clearly allow shipping the marks.
+- **Listener-level traffic metrics** for routes without a resolvable backend; today such routes show
+  "No traffic data".
+- **Browser and assistive-technology verification.** The interface has been tested in Chromium only
+  (Firefox and Safari are untested) and has not been tested with a screen reader.
 - **Chart as an OCI artifact** on GHCR in addition to the GitHub Pages repository.
 
 ## Left out on purpose (for now)
@@ -95,5 +108,5 @@ These were considered and consciously deferred; each one is a candidate for a fu
 ```
 
 - **Backend**: Python, FastAPI, the official Kubernetes client, short TTL cache. Tolerates missing CRDs.
-- **Frontend**: static single-page app (Alpine.js, Lucide, handwritten CSS), no build step.
+- **Frontend**: static single-page app (Alpine.js, Lucide icon files, handwritten CSS), no build step.
 - **Packaging**: one non-root image (`ghcr.io/liftway/gateway-api-ui`), Helm chart and plain manifests.
