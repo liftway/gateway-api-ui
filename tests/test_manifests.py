@@ -26,3 +26,13 @@ def test_security_settings_match_chart_defaults():
     assert pod["securityContext"] == values["podSecurityContext"]
     assert pod["containers"][0]["securityContext"] == values["securityContext"]
     assert pod["containers"][0]["resources"]["limits"] == values["resources"]["limits"]
+
+
+def test_no_legacy_account_references():
+    for path in ROOT.rglob("*"):
+        if path.is_file() and ".git" not in path.parts and path.suffix in {".yaml", ".yml", ".md", ".toml"}:
+            text = path.read_text(errors="ignore").lower()
+            if path.name == "CHANGELOG.md":  # keeps one migration note about the old locations
+                continue
+            assert ("wac" + "ken") not in text, path
+            assert ("drake" + "0103") not in text, path

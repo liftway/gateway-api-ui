@@ -1,5 +1,114 @@
 # Changelog
 
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## 2.0.0 (unreleased)
+
+The first release under the `liftway` GitHub organisation, and a security hardening release. It
+contains breaking changes; read "Breaking changes and migration" before upgrading.
+
+### Security
+
+- **New: JWT authentication (`AUTH_MODE=jwt`).** The app verifies a bearer token itself: signature
+  against a JWKS fetched over HTTPS (cached, with a timeout), `exp`, issuer, optional audience.
+  Only asymmetric algorithms are accepted (RS256/384/512, ES256/384/512, optionally PS*); `none` and
+  `HS*` never are. A JWKS outage fails closed (`503`). Works with Envoy Gateway `forwardAccessToken`
+  and oauth2-proxy. Groups, user name and e-mail come from configurable claims.
+- **Header mode now requires a real identity.** A request counts as authenticated only if a user name,
+  username or e-mail header is non-empty; a groups header alone no longer authenticates. A startup
+  warning explains that header mode is only safe when nothing but the trusted proxy can reach the pod.
+- **Read and write authorization are separate.** `AUTH_WRITE_GROUPS` gates `POST /api/apply` and
+  `DELETE /api/object`; an empty list denies all writes. `WRITE_ENABLED=true` without authentication
+  is ignored (with a warning) unless `WRITE_ALLOW_UNAUTHENTICATED=true`. `/api/context` reports the
+  effective write state; `/api/me` gained `canWrite` (and `authMode`).
+- **Audit log.** Every write attempt is logged as one structured INFO line on
+  `gateway-api-ui.audit` (actor, verb, kind, namespace, name, result); manifests are never logged.
+- **Apply limits.** Manifests are limited to 256 KiB and 20 documents; YAML aliases are rejected;
+  every document must be a mapping with a valid `kind` and name.
+- **CSRF.** Every mutating request, including `POST /api/refresh`, is rejected when `Sec-Fetch-Site` is
+  neither `same-origin` nor `none`, and the Origin/Referer host check also rejects opaque origins.
+  `TRUSTED_ORIGINS` accepts full origins or bare hosts.
+- **Security response headers** on every response: Content-Security-Policy (overridable with
+  `CONTENT_SECURITY_POLICY`), `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`,
+  `Cross-Origin-Opener-Policy`, `Permissions-Policy`, and `Cache-Control: no-store` on `/api/*`.
+  The CSP needs `'unsafe-eval'` for the vendored Alpine.js (known limitation, see the roadmap).
+- **No information leaks in errors.** Responses carry a short message and a stable `code`; exception
+  text, kubeconfig errors, Prometheus errors and the caller's group list are no longer returned.
+  `/api/metrics/check` strips credentials from the Prometheus URL. Apply and delete failures return
+  only the apiserver's `reason` and `message`.
+- **Bounded metric labels.** The request-path label is the matched route template, or `other`;
+  unknown HTTP methods are bucketed too.
+- **Input validation.** `kind`, `name` and `namespace` on every endpoint that takes them are checked
+  against Kubernetes naming rules (`400` otherwise).
+- **Prometheus client.** Only `http://` and `https://` URLs; TLS verification can no longer silently
+  fall back to "off". New `PROMETHEUS_CA_FILE` and `PROMETHEUS_BEARER_TOKEN_FILE`.
+- **Smaller items.** `/api/docs` and `/api/openapi.json` are off unless `API_DOCS_ENABLED=true`;
+  `POST /api/refresh` invalidates the cache at most once per second; the raw object view drops the
+  `kubectl.kubernetes.io/last-applied-configuration` annotation as well as `managedFields`.
+- **Dependencies.** FastAPI and Starlette moved to current releases (the previous Starlette had 14
+  known vulnerabilities, including file-serving ones). Requirements are pinned with hashes
+  (`code/requirements.in` compiled with `uv pip compile --generate-hashes`), the image installs with
+  `--require-hashes`, and the base image is pinned by digest.
+
+### Added
+
+- Helm values `auth.mode`, `auth.jwt.*`, `auth.writeGroups`, `write.allowUnauthenticated`,
+  `networkPolicy.acknowledgeHeaderModeRisk`, `config.apiDocsEnabled`, `config.contentSecurityPolicy`,
+  `config.trustedOrigins`, `prometheus.caFile`, `prometheus.bearerTokenFile`, `extraVolumes`,
+  `extraVolumeMounts`.
+- A pytest suite (authentication, authorization, CSRF, headers, validation, error redaction, metrics
+  labels, chart rendering) and ruff configuration.
+- Community files: contributing guide, security policy, code of conduct, issue and pull request
+  templates, Dependabot configuration, third-party notices.
+- CI: lint, tests, chart matrix, pip-audit, gitleaks, Trivy (filesystem and image), CodeQL; image
+  releases to GHCR with SBOM, provenance and a keyless cosign signature.
+
+### Changed
+
+- The container image moved to `ghcr.io/liftway/gateway-api-ui`; the chart's `appVersion` is now a real
+  version (`2.0.0`) instead of `latest`, and the image tag defaults to it. Plain manifests in `deploy/`
+  use the same image and no longer use `:latest`.
+- The dev server (`make dev`, `make run`) binds to `127.0.0.1` instead of `0.0.0.0`.
+- Python 3.13 base image (`python:3.13-slim-trixie`).
+- `uvicorn[standard]` is replaced by plain `uvicorn` (fewer dependencies in the image).
+
+### Breaking changes and migration
+
+1. **Image location.** Docker Hub is no longer used. Replace `wacken/gateway-api-ui` with
+   `ghcr.io/liftway/gateway-api-ui` (tag `2.0.0`). With the chart this is the new default; if you set
+   `image.repository` yourself, change it. Releases up to 1.1.0 stay on Docker Hub.
+2. **Helm repository.** The chart is published at `https://liftway.github.io/gateway-api-ui`:
+   `helm repo add gateway-api-ui https://liftway.github.io/gateway-api-ui` (the old URL under the
+   previous account stops receiving releases).
+3. **Write mode needs authorization.** `write.enabled=true` now fails at render time unless
+   `auth.enabled=true` (or `write.allowUnauthenticated=true`), and writes are denied until
+   `auth.writeGroups` lists at least one group. Set `auth.enabled=true` and `auth.writeGroups`, or for a
+   local kubeconfig run `WRITE_ALLOW_UNAUTHENTICATED=true`. The UI keeps working: `/api/context` still
+   reports `writeEnabled`, which now means "write mode is in force".
+4. **Header mode and the NetworkPolicy.** With `auth.enabled=true` and `auth.mode=headers` the chart now
+   renders a NetworkPolicy by default, restricting ingress to the release namespace plus
+   `networkPolicy.from`. Add the namespace of your gateway's proxy pods (and Prometheus if it scrapes
+   the pod directly) to `networkPolicy.from`, or the dashboard becomes unreachable. To opt out, set
+   `networkPolicy.enabled=false` **and** `networkPolicy.acknowledgeHeaderModeRisk=true`. Better: switch
+   to `auth.mode=jwt`, which does not need network isolation.
+5. **Authentication semantics in header mode.** A request with only a groups header is now
+   unauthenticated (`401`). Make sure your proxy also forwards a user, username or e-mail header.
+6. **API documentation endpoints are off.** Set `config.apiDocsEnabled=true` (and a CSP that allows the
+   CDN) if you relied on `/api/docs`.
+7. **Error bodies changed.** Errors keep a `detail` string and now include a `code`. Clients that parsed
+   exception text from `detail` or the old `groups` field of a `403` must be updated.
+8. **Security headers.** A strict Content-Security-Policy is sent on every response. Until the redesigned
+   UI (which removes the inline script and the Google Fonts link) is deployed, the old UI's inline script
+   and web font are blocked; set `config.contentSecurityPolicy` to relax the policy for the old UI.
+
+### Migration note
+
+Earlier releases were published under the maintainer's personal account (image `wacken/gateway-api-ui`
+on Docker Hub, Helm repository `wacken89.github.io/gateway-api-ui`). Those locations are not updated
+after 1.1.0.
+
 ## v1.1.0
 
 The dashboard grows an optional **write mode** and **Prometheus route metrics**, scales to
@@ -82,19 +191,8 @@ Prometheus `/metrics` exposes UI HTTP metrics **and** live Gateway API state
 
 ### Install
 
-Docker image (multi-arch `linux/amd64` + `linux/arm64`):
-
-```bash
-docker pull wacken/gateway-api-ui:1.0.0
-```
-
-Helm:
-
-```bash
-helm repo add gateway-api-ui https://wacken89.github.io/gateway-api-ui
-helm install gateway-api-ui gateway-api-ui/gateway-api-ui \
-  --namespace gateway-api-ui --create-namespace
-```
+Published as a multi-arch image (`linux/amd64` and `linux/arm64`) and a Helm chart. These locations
+changed in 2.0.0; see the migration notes there.
 
 ### Notes
 
