@@ -158,12 +158,14 @@
       opts.badge || null,
       h('span', { class: 'lg-code-actions' }, opts.actions || null, btn));
     var box = h('figure', { class: 'lg-code' + (opts.compact ? ' compact' : '') }, head, pre);
-    box.hot = function (tag) {
+    /* hot(tag, keep): flash the lines tagged `tag`; with keep they also stay marked until the next call. */
+    box.hot = function (tag, keep) {
       lineEls.forEach(function (r) {
-        r.classList.remove('hot');
-        if (tag && r.dataset.f === tag) { void r.offsetWidth; r.classList.add('hot'); }
+        r.classList.remove('hot', 'kept');
+        if (tag && r.dataset.f === tag) { void r.offsetWidth; if (!reduced()) r.classList.add('hot'); if (keep) r.classList.add('kept'); }
       });
     };
+    box.has = function (tag) { return lineEls.some(function (r) { return r.dataset.f === tag; }); };
     box.plain = plain;
     return box;
   }
