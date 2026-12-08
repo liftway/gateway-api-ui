@@ -5,31 +5,109 @@ on:
     branches: [main]
   pull_request:
 
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  lint:
+  python:
+    name: Lint and test (Python)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.11"
+          persist-credentials: false
 
-      - name: Python syntax check
-        run: python -m py_compile code/*.py
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
 
-      - name: JS syntax check
-        run: node --check code/static/app.js
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
-      - uses: azure/setup-helm@v4
-
-      - name: Helm lint & template
+      - name: Install locked dependencies (hash-checked)
         run: |
-          helm lint charts/gateway-api-ui
-          helm template t charts/gateway-api-ui > /dev/null
-          helm template t charts/gateway-api-ui \
-            --set ingress.enabled=true \
-            --set httpRoute.enabled=true \
-            --set 'httpRoute.parentRefs[0].name=gw' \
-            --set autoscaling.enabled=true \
-            --set metrics.serviceMonitor.enabled=true > /dev/null
+          uv venv
+          uv pip install --require-hashes -r code/requirements.txt -r code/requirements-dev.txt
+
+      - name: Ruff
+        run: .venv/bin/ruff check .
+
+      - name: Tests (includes the Helm chart tests)
+        run: .venv/bin/pytest
+
+  javascript:
+    name: JavaScript syntax
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: node --check code/static/app.js
+
+  helm:
+    name: Helm lint and template (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: defaults
+            args: ""
+          - name: header mode
+            args: "--set auth.enabled=true"
+          - name: jwt mode
+            args: "--set auth.enabled=true --set auth.mode=jwt --set auth.jwt.jwksUrl=https://idp.example.com/jwks --set auth.jwt.issuer=https://idp.example.com"
+          - name: write with auth
+            args: "--set auth.enabled=true --set write.enabled=true --set auth.writeGroups={ops}"
+          - name: everything
+            args: "--set ingress.enabled=true --set httpRoute.enabled=true --set httpRoute.parentRefs[0].name=gw --set autoscaling.enabled=true --set metrics.serviceMonitor.enabled=true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Lint
+        run: helm lint charts/gateway-api-ui ${{ matrix.args }}
+      - name: Template
+        run: helm template t charts/gateway-api-ui ${{ matrix.args }} > /dev/null
+
+  helm-write-without-auth-fails:
+    name: Helm refuses write mode without authentication
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Template must fail
+        run: |
+          if helm template t charts/gateway-api-ui --set write.enabled=true >/dev/null 2>err.txt; then
+            echo "expected helm template to fail" >&2; exit 1
+          fi
+          grep -q "requires auth.enabled=true" err.txt
+
+  pip-audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: pip-audit (runtime requirements)
+        run: uvx pip-audit -r code/requirements.txt

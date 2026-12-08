@@ -1,7 +1,7 @@
 gateway-api-ui has been deployed.
 
-A read-only Gateway API dashboard, running as ServiceAccount
-{{ include "gateway-api-ui.serviceAccountName" . }} with a cluster-wide read-only role.
+A Gateway API dashboard, running as ServiceAccount
+{{ include "gateway-api-ui.serviceAccountName" . }} with a cluster-wide {{ if .Values.write.enabled }}read/write{{ else }}read-only{{ end }} role.
 
 Open it:
 
@@ -26,5 +26,47 @@ WARNING: rbac.create=false — the dashboard will get 403s unless a read-only
 ClusterRole is bound to ServiceAccount {{ include "gateway-api-ui.serviceAccountName" . }} by other means.
 {{- end }}
 
-Note: this dashboard is read-only but lists all Gateway API objects cluster-wide.
-Put SSO (oauth2-proxy / Keycloak) in front before exposing it outside the cluster.
+
+SECURITY
+{{- if not .Values.auth.enabled }}
+
+* Authentication is OFF (auth.enabled=false). Anyone who can reach this Service can
+  see every Gateway API object in the cluster. Enable authentication, or keep the
+  Service private (port-forward only).
+{{- else if eq .Values.auth.mode "jwt" }}
+
+* Authentication: the app verifies bearer JWTs itself (issuer {{ .Values.auth.jwt.issuer }}).
+{{- else }}
+
+* Authentication: header mode. The app trusts identity headers set by your gateway or
+  proxy and cannot verify them. This is only safe when nothing but that proxy can
+  reach the pod.
+{{- if include "gateway-api-ui.networkPolicyEnabled" . }}
+  A NetworkPolicy restricts ingress to the release namespace{{ if .Values.networkPolicy.from }} plus networkPolicy.from{{ end }}.
+{{- if not .Values.networkPolicy.from }}
+  WARNING: networkPolicy.from is empty. Add the namespace of your gateway's proxy
+  pods, otherwise the dashboard is unreachable through the gateway.
+{{- end }}
+{{- else }}
+  You disabled the NetworkPolicy and acknowledged the risk
+  (networkPolicy.acknowledgeHeaderModeRisk=true). Make sure the pod is protected
+  by other means. Consider auth.mode=jwt, which does not depend on network isolation.
+{{- end }}
+{{- end }}
+{{- if .Values.write.enabled }}
+
+* Write mode is ON.
+{{- if not .Values.auth.enabled }}
+  WARNING: write.allowUnauthenticated=true and authentication is off, so anyone who can
+  reach this Service can create, replace and delete Gateway API and policy objects.
+{{- else if .Values.auth.writeGroups }}
+  Members of {{ join ", " .Values.auth.writeGroups }} can create, replace and delete
+  Gateway API and policy objects.
+{{- else }}
+  auth.writeGroups is empty, so every write is denied until you set it.
+{{- end }}
+  Writes are audit-logged (logger gateway-api-ui.audit).
+{{- else }}
+
+* Read-only: the ClusterRole grants get/list/watch only.
+{{- end }}

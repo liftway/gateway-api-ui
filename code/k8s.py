@@ -32,10 +32,12 @@ GATEWAY_RESOURCES: dict[str, list[str]] = {
     "gateways": ["v1", "v1beta1"],
     "httproutes": ["v1", "v1beta1"],
     "grpcroutes": ["v1", "v1alpha2"],
-    "tlsroutes": ["v1alpha2"],
-    "tcproutes": ["v1alpha2"],
-    "udproutes": ["v1alpha2"],
-    "referencegrants": ["v1beta1", "v1alpha2"],
+    # TLS/TCP/UDPRoute graduated to v1 (standard channel) in Gateway API v1.7;
+    # older clusters only serve the v1alpha* versions, so probe v1 first.
+    "tlsroutes": ["v1", "v1alpha3", "v1alpha2"],
+    "tcproutes": ["v1", "v1alpha2"],
+    "udproutes": ["v1", "v1alpha2"],
+    "referencegrants": ["v1", "v1beta1", "v1alpha2"],
 }
 
 AI_RESOURCES: dict[str, list[str]] = {
@@ -59,14 +61,35 @@ KIND_REGISTRY: dict[str, tuple[str, list[str], str, bool]] = {
     "Gateway": (GROUP, ["v1", "v1beta1"], "gateways", True),
     "HTTPRoute": (GROUP, ["v1", "v1beta1"], "httproutes", True),
     "GRPCRoute": (GROUP, ["v1", "v1alpha2"], "grpcroutes", True),
-    "TLSRoute": (GROUP, ["v1alpha2"], "tlsroutes", True),
-    "TCPRoute": (GROUP, ["v1alpha2"], "tcproutes", True),
+    "TLSRoute": (GROUP, ["v1", "v1alpha3", "v1alpha2"], "tlsroutes", True),
+    "TCPRoute": (GROUP, ["v1", "v1alpha2"], "tcproutes", True),
     "AIGatewayRoute": (AI_GROUP, ["v1alpha1"], "aigatewayroutes", True),
     "SecurityPolicy": (ENVOY_GW_GROUP, ["v1alpha1"], "securitypolicies", True),
     "ClientTrafficPolicy": (ENVOY_GW_GROUP, ["v1alpha1"], "clienttrafficpolicies", True),
     "BackendTrafficPolicy": (ENVOY_GW_GROUP, ["v1alpha1"], "backendtrafficpolicies", True),
     "BackendSecurityPolicy": (AI_GROUP, ["v1alpha1"], "backendsecuritypolicies", True),
 }
+
+# Read-only extras shown by /api/capabilities. Deliberately NOT in KIND_REGISTRY, so
+# they cannot be applied or deleted through the write endpoints.
+CAPABILITY_EXTRA: list[tuple[str, str, list[str], str]] = [
+    ("UDPRoute", GROUP, ["v1", "v1alpha2"], "udproutes"),
+    ("ReferenceGrant", GROUP, ["v1", "v1beta1", "v1alpha2"], "referencegrants"),
+    ("BackendTLSPolicy", GROUP, ["v1", "v1alpha3"], "backendtlspolicies"),
+    # Detected only: there is no list or detail view for ListenerSets yet.
+    ("ListenerSet", GROUP, ["v1"], "listenersets"),
+]
+
+# The upstream Gateway API release the `channel` statements below refer to.
+UPSTREAM_RELEASE = "v1.7.0"
+BUNDLE_VERSION_ANNOTATION = "gateway.networking.k8s.io/bundle-version"
+BUNDLE_CHANNEL_ANNOTATION = "gateway.networking.k8s.io/channel"
+
+# Channel of each Gateway API kind in the current official release (v1.7.0): all of
+# them ship in the Standard channel at v1 (config/crd/standard in the release).
+# Other API groups are controller-specific.
+GATEWAY_API_STANDARD = {"GatewayClass", "Gateway", "HTTPRoute", "GRPCRoute", "TLSRoute",
+                        "TCPRoute", "UDPRoute", "ReferenceGrant", "BackendTLSPolicy", "ListenerSet"}
 
 CLUSTER_SCOPED = {"gatewayclasses"}
 
@@ -95,6 +118,7 @@ class KubeClient:
         self.core = client.CoreV1Api()
         self.custom = client.CustomObjectsApi()
         self.version_api = client.VersionApi()
+        self.apiext = client.ApiextensionsV1Api()
 
     # ----- config loading -------------------------------------------------
 
@@ -212,8 +236,71 @@ class KubeClient:
             version = v
         return group, version, plural, namespaced
 
-    def apply_object(self, obj: dict) -> dict:
-        """Create or replace a Gateway API / policy object from a manifest dict."""
+    def probe_version(self, group: str, versions: list[str], plural: str) -> str | None:
+        """First served version of a CRD (newest first), or None if the CRD is absent
+        or not readable. Lists a single item, so it is cheap."""
+        for version in versions:
+            try:
+                self.custom.list_cluster_custom_object(group, version, plural, limit=1)
+                return version
+            except ApiException as exc:
+                if exc.status in (404, 405):
+                    continue
+                return None  # 403 and anything else: treat as not usable
+            except Exception:
+                return None
+        return None
+
+    def _read_crd(self, name: str):
+        """(status, served_versions, annotations) of one CRD.
+
+        status: "ok", "absent" (404) or "unreadable" (403 or any other failure)."""
+        try:
+            crd = self.apiext.read_custom_resource_definition(name)
+        except ApiException as exc:
+            return ("absent", [], {}) if exc.status == 404 else ("unreadable", None, {})
+        except Exception:
+            return "unreadable", None, {}
+        served = [v.name for v in (crd.spec.versions or []) if v.served]
+        return "ok", served, dict(crd.metadata.annotations or {})
+
+    def capabilities(self) -> dict:
+        """What the cluster serves: per-kind versions/channels and the installed bundle.
+
+        Installed information comes from the CRD objects (`get` on exactly the CRDs we
+        know, no listing). If a CRD cannot be read the entry falls back to probing and
+        reports `servedVersions`/`installedChannel` as null."""
+        def _do() -> dict:
+            specs = [(kind, group, versions, plural)
+                     for kind, (group, versions, plural, _ns) in KIND_REGISTRY.items()]
+            specs += CAPABILITY_EXTRA
+            resources, bundles = [], []
+            for kind, group, versions, plural in specs:
+                status, served, ann = self._read_crd(f"{plural}.{group}")
+                gateway_api = group == GROUP
+                ver, chan = ann.get(BUNDLE_VERSION_ANNOTATION), ann.get(BUNDLE_CHANNEL_ANNOTATION)
+                if gateway_api and ver and chan:
+                    bundles.append((ver, chan))
+                resources.append({
+                    "kind": kind, "group": group,
+                    "version": None if status == "absent" else self.probe_version(group, versions, plural),
+                    "channel": "standard" if kind in GATEWAY_API_STANDARD else "implementation",
+                    "installedChannel": chan if (status == "ok" and gateway_api) else None,
+                    "servedVersions": served if status != "unreadable" else None,
+                })
+            bundle = None
+            if bundles:
+                v, c = max(set(bundles), key=bundles.count)
+                bundle = {"version": v, "channel": c}
+            return {"upstreamRelease": UPSTREAM_RELEASE, "bundle": bundle, "resources": resources}
+        return self._cached("capabilities", _do)
+
+    def apply_object(self, obj: dict, dry_run: bool = False) -> dict:
+        """Create or replace a Gateway API / policy object from a manifest dict.
+
+        With dry_run the apiserver validates the request (dry_run="All") and nothing
+        is persisted; the cache is left alone."""
+        dr = {"dry_run": "All"} if dry_run else {}
         kind = obj.get("kind")
         meta = obj.get("metadata") or {}
         name = meta.get("name")
@@ -229,10 +316,11 @@ class KubeClient:
         try:
             if namespaced:
                 created = self.custom.create_namespaced_custom_object(
-                    group, version, namespace, plural, obj)
+                    group, version, namespace, plural, obj, **dr)
             else:
-                created = self.custom.create_cluster_custom_object(group, version, plural, obj)
-            self.invalidate()
+                created = self.custom.create_cluster_custom_object(group, version, plural, obj, **dr)
+            if not dry_run:
+                self.invalidate()
             return {"action": "created", "object": created}
         except ApiException as exc:
             if exc.status != 409:  # not an "already exists" conflict
@@ -246,10 +334,11 @@ class KubeClient:
             current.get("metadata", {}).get("resourceVersion")
         if namespaced:
             updated = self.custom.replace_namespaced_custom_object(
-                group, version, namespace, plural, name, obj)
+                group, version, namespace, plural, name, obj, **dr)
         else:
-            updated = self.custom.replace_cluster_custom_object(group, version, plural, name, obj)
-        self.invalidate()
+            updated = self.custom.replace_cluster_custom_object(group, version, plural, name, obj, **dr)
+        if not dry_run:
+            self.invalidate()
         return {"action": "updated", "object": updated}
 
     def delete_object(self, kind: str, name: str, namespace: str | None) -> None:

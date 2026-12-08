@@ -12,5 +12,5 @@ paths = [
   '''.*\.min\.js''',
 ]
 regexes = [
-  '''keycloak\.example\.com''',  # example OIDC issuer in README
+  '''idp\.example\.com''',  # example OIDC issuer in README
 ]

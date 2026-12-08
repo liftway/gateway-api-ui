@@ -9,25 +9,43 @@ Cluster (backend) metrics carry an `envoy_cluster_name` like
 `httproute/<namespace>/<name>/rule/<n>`. We run a handful of grouped queries
 (not one-per-route), then map the series back to routes by parsing that label.
 
-Stdlib-only HTTP (urllib) — no extra dependency. Degrades gracefully: any error
-just yields empty metrics, never breaks a page.
+Degrades gracefully: any error just yields empty metrics, never breaks a page.
+Error detail is logged server-side (with credentials stripped from URLs) and never
+returned to the browser.
+
+Security notes: only http:// and https:// URLs are accepted; TLS verification is
+always on (certifi bundle, or PROMETHEUS_CA_FILE); an optional bearer token is read
+from PROMETHEUS_BEARER_TOKEN_FILE and only ever sent over https.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
 import urllib.parse
 
+import certifi
 import urllib3
 
-try:
-    import certifi
-    _CA = certifi.where()
-except Exception:  # pragma: no cover
-    _CA = None
+log = logging.getLogger("gateway-api-ui.prom")
+
+
+def safe_url(url: str) -> str:
+    """Return `url` without userinfo (user:password@) so it can be shown or logged."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        if parts.username is None and parts.password is None:
+            return url
+        host = parts.hostname or ""
+        if ":" in host:  # IPv6 literal
+            host = f"[{host}]"
+        netloc = host + (f":{parts.port}" if parts.port else "")
+        return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
+    except ValueError:
+        return "<invalid url>"
 
 
 def _finite(value) -> float:
@@ -86,32 +104,105 @@ _LABEL = os.environ.get("PROMETHEUS_GROUP_LABEL", "envoy_cluster_name")
 _RANGE = os.environ.get("PROMETHEUS_RATE_WINDOW", "5m")
 _TIMEOUT = float(os.environ.get("PROMETHEUS_TIMEOUT_SECONDS", "6"))
 
+_CA_FILE = os.environ.get("PROMETHEUS_CA_FILE", "").strip() or None
+_TOKEN_FILE = os.environ.get("PROMETHEUS_BEARER_TOKEN_FILE", "").strip() or None
+
 # Pooled HTTP client with keep-alive so repeated metric queries reuse connections
 # (no per-request TCP/TLS setup, no ephemeral-port exhaustion under load). TLS is
-# verified against the certifi CA bundle.
+# always verified: against PROMETHEUS_CA_FILE if given, else the certifi bundle.
+# There is deliberately no "verification off" fallback.
 _POOL = urllib3.PoolManager(
     maxsize=10, retries=False, timeout=urllib3.Timeout(connect=3.0, read=_TIMEOUT),
-    cert_reqs="CERT_REQUIRED" if _CA else "CERT_NONE", ca_certs=_CA,
+    cert_reqs="CERT_REQUIRED", ca_certs=_CA_FILE or certifi.where(),
 )
+
+_warned: set[str] = set()
+
+
+def _warn_once(key: str, msg: str, *args) -> None:
+    if key not in _warned:
+        _warned.add(key)
+        log.warning(msg, *args)
+
+
+def _base() -> str | None:
+    """The configured Prometheus base URL, or None if unset or not http(s)."""
+    raw = os.environ.get("PROMETHEUS_URL", "").strip()
+    if not raw:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(raw)
+        ok = parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        ok = False
+    if not ok:
+        _warn_once("url", "PROMETHEUS_URL is not a valid http:// or https:// URL; "
+                          "Prometheus integration disabled")
+        return None
+    return raw.rstrip("/")
 
 
 def enabled() -> bool:
-    return bool(os.environ.get("PROMETHEUS_URL"))
+    return _base() is not None
 
 
-def _base() -> str:
-    return os.environ.get("PROMETHEUS_URL", "").rstrip("/")
+def _headers(base: str) -> dict:
+    if not _TOKEN_FILE:
+        return {}
+    if not base.startswith("https://"):
+        _warn_once("token-http", "PROMETHEUS_BEARER_TOKEN_FILE is set but PROMETHEUS_URL is "
+                                 "not https; the token is not sent")
+        return {}
+    try:
+        with open(_TOKEN_FILE, encoding="utf-8") as fh:
+            token = fh.read().strip()
+    except OSError as exc:
+        _warn_once("token-read", "cannot read PROMETHEUS_BEARER_TOKEN_FILE: %s", type(exc).__name__)
+        return {}
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def _get_json(path: str, params: dict):
+    """GET a Prometheus API path -> (status, body dict). Raises on transport errors."""
+    base = _base()
+    if base is None:
+        raise RuntimeError("prometheus not configured")
+    url = f"{base}{path}?{urllib.parse.urlencode(params)}"
+    resp = _POOL.request("GET", url, headers=_headers(base))
+    return resp.status, json.loads(resp.data)
 
 
 def _request(path: str, params: dict) -> dict | None:
     """GET a Prometheus API path; return the response body dict or None on error."""
-    url = f"{_base()}{path}?{urllib.parse.urlencode(params)}"
     try:
-        resp = _POOL.request("GET", url)
-        data = json.loads(resp.data)
-    except Exception:
+        _, data = _get_json(path, params)
+    except Exception as exc:
+        log.warning("prometheus request failed: %s", _describe(exc))
         return None
     return data
+
+
+_USERINFO_RE = re.compile(r"://[^/@\s]*@")
+
+
+def _describe(exc: Exception) -> str:
+    """Short, credential-free description of a transport error for the server log."""
+    return f"{type(exc).__name__}: {re.sub(r'://[^/@\s]*@', '://', str(exc))[:200]}"
+
+
+def _category(exc: Exception) -> str:
+    """Stable, non-sensitive error category returned to the browser."""
+    if isinstance(exc, urllib3.exceptions.SSLError):
+        return "tls_error"
+    if isinstance(exc, urllib3.exceptions.NewConnectionError):
+        return "connection_failed"
+    if isinstance(exc, urllib3.exceptions.TimeoutError):
+        return "timeout"
+    if isinstance(exc, urllib3.exceptions.HTTPError):
+        return "connection_failed"
+    if isinstance(exc, ValueError):
+        return "invalid_response"
+    return "request_failed"
 
 
 def _get(path: str, params: dict) -> dict | None:
@@ -206,7 +297,7 @@ def route_metrics(keys: list[str] | None = None,
             pts = [_finite(v) for _, v in series.get("values", [])]
             # sum across rules into a single per-route sparkline
             if key in spark and len(spark[key]) == len(pts):
-                spark[key] = [a + b for a, b in zip(spark[key], pts)]
+                spark[key] = [a + b for a, b in zip(spark[key], pts, strict=True)]
             else:
                 spark[key] = pts
 
@@ -256,30 +347,35 @@ def diagnose() -> dict:
     """Self-check to explain why metrics may be empty: reachability (auth/TLS),
     whether the request metric exists, and a few real cluster label values so you
     can tune PROMETHEUS_QUERY_* / PROMETHEUS_CLUSTER_REGEX to your pipeline.
+
+    Returns stable error codes only (`errorCode`); the underlying detail is logged
+    server-side. The reported URL never contains credentials.
     """
-    if not enabled():
-        return {"enabled": False}
     base = _base()
-    out: dict = {"enabled": True, "url": base, "clusterLabel": _LABEL,
+    if base is None:
+        return {"enabled": False}
+    out: dict = {"enabled": True, "url": safe_url(base), "clusterLabel": _LABEL,
                  "rateWindow": _RANGE}
 
     def run(q: str):
-        url = f"{base}/api/v1/query?{urllib.parse.urlencode({'query': q})}"
         try:
-            resp = _POOL.request("GET", url)
-            body = json.loads(resp.data)
-        except Exception as exc:  # noqa: BLE001
-            return None, f"{type(exc).__name__}: {exc}"
-        if resp.status >= 400:
-            return None, f"HTTP {resp.status}: {body.get('error', '')}".strip()
+            status, body = _get_json("/api/v1/query", {"query": q})
+        except Exception as exc:
+            log.warning("prometheus diagnose failed: %s", _describe(exc))
+            return None, _category(exc)
+        if status in (401, 403):
+            return None, "unauthorized"
+        if status >= 400:
+            return None, f"http_{status}"
         if body.get("status") != "success":
-            return None, body.get("error", "non-success response")
+            return None, "query_failed"
         return body.get("data", {}), None
 
     d, err = run("vector(1)")
     out["reachable"] = d is not None
     if err:
-        out["error"] = err
+        out["errorCode"] = err
+        out["error"] = _ERROR_TEXT.get(err, "Prometheus check failed")
         return out
 
     # Does the base request metric exist, and what do its cluster labels look like?
@@ -297,3 +393,14 @@ def diagnose() -> dict:
     out["sampleClusters"] = samples
     out["clusterRegex"] = _CLUSTER_RE.pattern
     return out
+
+
+_ERROR_TEXT = {
+    "tls_error": "TLS verification failed",
+    "timeout": "Prometheus did not answer in time",
+    "connection_failed": "cannot connect to Prometheus",
+    "invalid_response": "Prometheus returned an unexpected response",
+    "unauthorized": "Prometheus rejected the credentials",
+    "query_failed": "Prometheus rejected the query",
+    "request_failed": "Prometheus request failed",
+}

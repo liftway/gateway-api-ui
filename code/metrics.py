@@ -15,13 +15,13 @@ The collector degrades gracefully: if the apiserver is unreachable it just emits
 from __future__ import annotations
 
 import time
-from typing import Callable
-
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
-from prometheus_client.core import GaugeMetricFamily, REGISTRY
+from collections.abc import Callable
 
 import model
+from fastapi.routing import APIRoute
 from k8s import POLICY_KINDS
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from prometheus_client.core import REGISTRY, GaugeMetricFamily
 
 HTTP_REQUESTS = Counter(
     "gatewayapi_ui_http_requests_total",
@@ -37,27 +37,60 @@ HTTP_LATENCY = Histogram(
 _HEALTHS = ("ok", "warn", "error", "unknown")
 
 
-def normalize_path(path: str) -> str:
-    """Collapse static-asset paths to keep label cardinality bounded."""
-    if path == "/healthz" or path == "/metrics":
-        return path
-    if path.startswith("/api/"):
-        return path
-    return "/static"
+_KNOWN_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+OTHER = "other"
 
 
-async def metrics_middleware(request, call_next):
-    method = request.method
-    path = normalize_path(request.url.path)
-    start = time.perf_counter()
-    status = 500
-    try:
-        response = await call_next(request)
-        status = response.status_code
-        return response
-    finally:
-        HTTP_LATENCY.labels(method, path).observe(time.perf_counter() - start)
-        HTTP_REQUESTS.labels(method, path, str(status)).inc()
+def path_label(scope, status: int) -> str:
+    """Bounded `path` label: the matched route template, never the raw request path.
+
+    * a matched API route -> its template (e.g. `/api/object`);
+    * a static file that was actually served -> `/static`;
+    * anything else, including unknown `/api/<x>` paths -> `other`.
+    Clients control the raw path, so using it would let anyone create unlimited
+    label values (memory growth in this process and in Prometheus).
+    """
+    route = scope.get("route")
+    if isinstance(route, APIRoute):
+        return route.path
+    raw = scope.get("path", "")
+    if not raw.startswith("/api/") and status in (200, 206, 304):
+        return "/static"  # only existing files in the static directory answer with these
+    return OTHER
+
+
+def method_label(method: str) -> str:
+    return method if method in _KNOWN_METHODS else OTHER
+
+
+class MetricsMiddleware:
+    """Pure ASGI middleware recording request count and latency."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        method = method_label(scope.get("method", ""))
+        start = time.perf_counter()
+        status = 500
+        label = OTHER
+
+        async def send_wrapper(message):
+            nonlocal status, label
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                # The router has set scope["route"] by the time a response starts.
+                label = path_label(scope, status)
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        finally:
+            HTTP_LATENCY.labels(method, label).observe(time.perf_counter() - start)
+            HTTP_REQUESTS.labels(method, label, str(status)).inc()
 
 
 class GatewayApiCollector:
@@ -66,6 +99,11 @@ class GatewayApiCollector:
     def __init__(self, kube_provider: Callable):
         # kube_provider() returns the (cached) KubeClient, or raises if unconfigured.
         self._kube = kube_provider
+
+    def describe(self):
+        # Empty describe(): prometheus_client otherwise calls collect() once at
+        # registration, which would hit the apiserver while the app is starting.
+        return []
 
     def collect(self):
         ok = GaugeMetricFamily(
@@ -124,14 +162,18 @@ class GatewayApiCollector:
         yield from (g_classes, g_gw, g_routes, g_pol, g_listeners, g_attached)
 
 
-_registered = False
+_collector: GatewayApiCollector | None = None
 
 
 def register(kube_provider: Callable) -> None:
-    global _registered
-    if not _registered:
-        REGISTRY.register(GatewayApiCollector(kube_provider))
-        _registered = True
+    """Register the domain collector once; later calls only swap the provider
+    (a process normally has a single app, tests build several)."""
+    global _collector
+    if _collector is None:
+        _collector = GatewayApiCollector(kube_provider)
+        REGISTRY.register(_collector)
+    else:
+        _collector._kube = kube_provider
 
 
 def render() -> tuple[bytes, str]:

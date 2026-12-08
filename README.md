@@ -1,199 +1,230 @@
 # Gateway API UI
 
-A dashboard for the Kubernetes **Gateway API** (`gateway.networking.k8s.io`) — a spiritual
-successor to the old Traefik dashboard for Envoy-based gateways (Cilium, Envoy Gateway, NGINX,
-Istio, …), including the Envoy AI Gateway. Read-only by default, with optional write mode.
+A web dashboard for the Kubernetes [Gateway API](https://gateway-api.sigs.k8s.io/). It shows
+the whole object graph in one place and answers the question you usually have when something
+breaks: **why is my route returning 404 or 503?**
 
-It visualizes the whole object graph at a glance:
+Gateway API UI is built and maintained by the team behind [Liftway](https://liftway.dev) and
+released under the Apache License 2.0.
 
 ```
-GatewayClass ──▶ Gateway (+ Listeners) ──▶ HTTP/GRPC/TLS/TCP Route ──▶ Backend (Service)
+GatewayClass ──▶ Gateway (+ Listeners) ──▶ HTTP / gRPC / TLS / TCP Route ──▶ Backend Service
 ```
 
-See [ROADMAP.md](ROADMAP.md) for the design rationale and milestones.
+It is read-only by default. Write mode (create, replace, delete) is opt-in and requires
+authentication; see [Security model](#security-model) before enabling it.
 
 ## Screenshots
 
-Overview surfaces broken routes with the exact condition reason behind them — the fastest answer
-to "why is my route 404/503?":
+The overview lists broken routes together with the exact condition reason behind each one:
 
 ![Overview with problem detection](images/gateway-api-ui-1.png)
 
-…and stays quiet when everything is healthy, with a per-type route breakdown, in-cluster context,
-detected providers, and a ⌘K command palette:
+The route list in the dark theme, with hostnames, parents, rules and backends:
 
-![Healthy overview](images/gateway-api-ui-2.png)
+![Routes in the dark theme](images/gateway-api-ui-2.png)
+
+The topology view follows a request from GatewayClass to Gateway, Route and backend Service:
+
+![Topology](images/gateway-api-ui-3.png)
 
 ## Features
 
-- 📊 **Overview** — object counts, health summary, and a "problems" list that surfaces the
-  exact `Accepted` / `Programmed` / `ResolvedRefs` condition reason behind a broken route.
-- 🚪 **Gateways** — listeners (host / port / protocol / TLS), addresses, attached-route counts,
+- **Overview**: object counts, a health summary and a list of problems that surfaces the
+  `Accepted`, `Programmed` and `ResolvedRefs` condition reasons behind a broken object.
+- **Gateways**: listeners (host, port, protocol, TLS), addresses, attached-route counts and
   per-listener status.
-- 🧭 **Routes** (HTTP / GRPC / TLS / TCP) — hostnames, path/method/header matches, filters,
-  weighted backendRefs, resolved-refs status.
-- 🌐 **Topology** — GatewayClass → Gateway → Route → Backend flow graph with hover highlighting,
-  live endpoint counts (catches "route OK but 0 endpoints"), click-through to details.
-- 📄 **Detail drawer** — three tabs per object: **Summary** (status conditions), **Related**
-  (clickable neighbours — parents, routes, backends, policies — each with its own health, so you
-  can hop across the graph), and raw **YAML**.
-- 🛡️ **Policies** — Envoy Gateway `SecurityPolicy` / `ClientTrafficPolicy` / `BackendTrafficPolicy`
-  and AI Gateway `BackendSecurityPolicy`, grouped by kind with resolved `targetRef`s and status.
-- ✨ **AI Gateway** — Envoy `AIGatewayRoute` view.
-- 🔌 Optional CRDs (policies, AI gateway, TLS/TCP routes) auto-hide when not installed.
-- ⌘K **Command palette** — fuzzy-jump to any gateway / route / policy across all namespaces,
-  fully keyboard-driven (↑/↓ to move, ↵ to open, esc to close).
-- ⌨️ **Keyboard & a11y first** — visible focus rings, focus-trapped dialog (esc to close, focus
-  restored on close), `aria-current` / `aria-live` / `role` semantics, skip-to-content link,
-  status conveyed by icon+text (not colour alone), and `prefers-reduced-motion` respected.
-- 📋 **Copy YAML / copy `kubectl` command** straight from the detail drawer.
-- 🌗 Light/dark theme, namespace selector, per-view filter, configurable auto-refresh, with
-  stale-while-revalidate updates (content never blanks on refresh) and a top progress bar.
-- 📈 **Route traffic metrics** (optional) — RPS / p95 latency / error-rate + sparkline per route,
-  pulled from **Prometheus**.
-- ✏️ **Write mode** (optional, off by default) — create / edit / delete Gateway API objects from a
-  YAML editor for quick debugging, gated by RBAC + auth.
-- 🔐 **Read-only by default** (`get`/`list`/`watch`), non-root container, minimal RBAC, optional
-  `NetworkPolicy` to keep direct pod access restricted to the gateway.
+- **Routes** (HTTPRoute, GRPCRoute, TLSRoute, TCPRoute): hostnames, matches, filters, weighted
+  backends and resolved-reference status. The list is paginated and searchable on the server,
+  so it stays usable with a thousand routes.
+- **Topology**: GatewayClass, Gateway, Route and Backend as a graph, with live endpoint counts
+  taken from EndpointSlices (it catches "the route is fine but has zero endpoints").
+- **Detail drawer** per object: status conditions, related objects (parents, routes, backends,
+  policies, each with its own health) and the raw YAML, with copy buttons for the YAML and a
+  `kubectl get` command.
+- **Policies**: Envoy Gateway `SecurityPolicy`, `ClientTrafficPolicy` and
+  `BackendTrafficPolicy`, and Envoy AI Gateway `BackendSecurityPolicy`, with resolved targets and
+  status. `AIGatewayRoute` objects have their own view.
+- Optional CRDs (policies, AI Gateway, TLSRoute/TCPRoute) are detected; a missing CRD hides the
+  section instead of producing an error.
+- **Command palette** (Ctrl/Cmd+K) to jump to any gateway, route or policy in any namespace.
+- **Traffic metrics** (optional): requests per second, p95 latency and error rate per route from
+  Prometheus.
+- **Write mode** (optional, off by default): create, edit and delete Gateway API objects from a
+  form or a YAML editor, restricted to a configurable group of users.
+- **Prometheus `/metrics`** with the dashboard's own HTTP metrics and the live health of your
+  Gateway API objects, so you can alert on "a route went unhealthy".
 
-### Keyboard shortcuts
+## Quick start
 
-| Key            | Action                              |
-|----------------|-------------------------------------|
-| `⌘K` / `Ctrl+K`| Open the command palette            |
-| `↑` / `↓`      | Move selection in the palette       |
-| `↵`            | Open the selected / focused resource|
-| `Esc`          | Close palette or detail drawer      |
-| `Tab`          | Cycle focus (trapped inside dialogs)|
-
-## How it runs (two modes, one binary)
-
-The backend auto-detects how to talk to the apiserver:
-
-| Mode        | When                                          | Credentials                              |
-|-------------|-----------------------------------------------|------------------------------------------|
-| **Local**   | run on your laptop                            | `~/.kube/config` current context         |
-| **In-cluster** | `KUBERNETES_SERVICE_HOST` is set (a pod)  | the pod's **ServiceAccount** + RBAC       |
-
-```
-            kubeconfig (local)  ──┐
-                                  ├──▶  gateway-api-ui (FastAPI)  ──▶  browser SPA
-   ServiceAccount (in-cluster) ──┘        read-only /api/*
-```
-
-## Run locally (kubeconfig)
+### Helm (in-cluster)
 
 ```bash
-make install          # pip install -r code/requirements.txt
-make dev              # uvicorn with autoreload on :8000
-# open http://localhost:8000
-```
-
-Pick a specific context / namespace scope via env vars:
-
-```bash
-KUBE_CONTEXT=my-cluster make dev
-```
-
-Or with Docker against your local kubeconfig:
-
-```bash
-make docker
-docker run --rm -p 8000:8000 -v "$HOME/.kube:/home/appuser/.kube:ro" \
-  -e KUBECONFIG=/home/appuser/.kube/config gateway-api-ui:dev
-```
-
-## Run in-cluster
-
-### Helm (recommended)
-
-From the published Helm repo (GitHub Pages):
-
-```bash
-helm repo add gateway-api-ui https://wacken89.github.io/gateway-api-ui
+helm repo add gateway-api-ui https://liftway.github.io/gateway-api-ui
 helm repo update
 helm install gateway-api-ui gateway-api-ui/gateway-api-ui \
   --namespace gateway-api-ui --create-namespace
+
 kubectl -n gateway-api-ui port-forward svc/gateway-api-ui 8000:80
 # open http://localhost:8000
 ```
 
-…or straight from this checkout: `helm install gateway-api-ui ./charts/gateway-api-ui -n gateway-api-ui --create-namespace`.
+The image is `ghcr.io/liftway/gateway-api-ui`; the tag defaults to the chart's `appVersion`.
+Out of the box the chart installs a read-only ClusterRole, a non-root Deployment with a read-only
+root filesystem and a ClusterIP Service, with authentication off. That is fine behind
+`kubectl port-forward`. Before exposing the dashboard through an Ingress or HTTPRoute, enable
+authentication ([Security model](#security-model)).
 
-The chart ships a ClusterRole (read-only by default, write verbs via `write.enabled`) + binding, a
-non-root Deployment, a Service, and optional `ingress` / `httpRoute` (Gateway API) /
-`ServiceMonitor` / `HPA` / `NetworkPolicy` (restrict direct pod access to the gateway + Prometheus).
-See [charts/gateway-api-ui/values.yaml](charts/gateway-api-ui/values.yaml).
+You can also install from a checkout: `helm install gateway-api-ui ./charts/gateway-api-ui -n gateway-api-ui --create-namespace`.
 
 ### Plain manifests
 
 ```bash
-make deploy           # kubectl apply -f deploy/
+kubectl apply -f deploy/
 kubectl -n gateway-api-ui port-forward svc/gateway-api-ui 8000:80
 ```
 
-`deploy/` contains `rbac.yaml` (ServiceAccount + read-only ClusterRole), `deployment.yaml`
-(Namespace + non-root Deployment + Service) and an optional `httproute.yaml`. Put SSO in front
-before exposing it beyond the cluster.
+`deploy/` holds the same read-only setup as the chart defaults (ServiceAccount and ClusterRole,
+Deployment and Service) plus `httproute.yaml`, an example HTTPRoute with placeholder gateway and
+host names: edit or delete it before applying the directory.
 
-> **Releases** (GitHub Actions): pushing a `vX.Y.Z` tag builds and pushes the multi-arch image
-> `wacken/gateway-api-ui` to **Docker Hub**; pushing to `main` runs **chart-releaser**, which
-> packages the chart and publishes it to the **Helm repo** on the `gh-pages` branch.
+### Run locally from a kubeconfig
 
-## Configuration (env vars)
+```bash
+python -m venv .venv && . .venv/bin/activate
+make install            # pip install --require-hashes -r code/requirements.txt
+make dev                # uvicorn with autoreload on http://127.0.0.1:8000
+```
 
-| Variable             | Default       | Purpose                                            |
-|----------------------|---------------|----------------------------------------------------|
-| `KUBE_CONTEXT`       | current       | kubeconfig context to use (local mode only)        |
-| `KUBECONFIG`         | `~/.kube/config` | path to kubeconfig (local mode only)            |
-| `CACHE_TTL_SECONDS`  | `5`           | server-side cache TTL to spare the apiserver        |
-| `CLUSTER_NAME`       | `in-cluster`  | label shown in the UI when running in-cluster       |
-| `LOG_LEVEL`          | `INFO`        | log verbosity                                       |
-| `AUTH_ENABLED`       | `false`       | turn the group authorization on/off                 |
-| `AUTH_ALLOWED_GROUPS`| —             | comma-separated Keycloak groups allowed in (empty = any authenticated) |
-| `AUTH_LOGOUT_PATH`   | `/logout`     | path Envoy intercepts to end the OIDC session       |
-| `AUTH_*_HEADER`      | `X-Auth-Request-*` | headers the gateway forwards identity in (`NAME`/`USERNAME`/`EMAIL`/`GROUPS`) |
-| `WRITE_ENABLED`      | `false`       | enable create/edit/delete from the UI (needs write RBAC) |
-| `PROMETHEUS_URL`     | —             | Prometheus base URL; enables per-route traffic metrics |
-| `PROMETHEUS_QUERY_*` | Envoy GW defaults | override the `RPS` / `P95` / `ERROR_RATE` PromQL (`{range}` = window) |
-| `PROMETHEUS_CLUSTER_REGEX` | `^httproute/(?P<ns>…)/(?P<name>…)` | maps the metric label back to a route |
+The app uses your current kubeconfig context; pick another one with `KUBE_CONTEXT=my-cluster make dev`.
+With the container image:
 
-## Write mode (optional)
+```bash
+docker run --rm -p 8000:8000 -v "$HOME/.kube:/home/appuser/.kube:ro" \
+  -e KUBECONFIG=/home/appuser/.kube/config ghcr.io/liftway/gateway-api-ui:2.0.0
+```
 
-The dashboard is **read-only by default**. Set `WRITE_ENABLED=true` (and grant the write verbs in
-RBAC — `helm … --set write.enabled=true` does both) to turn on create / edit / delete:
+Mounting a kubeconfig gives the container your credentials; prefer a read-only kubeconfig for a
+dedicated ServiceAccount.
 
-- a **New** button (top bar) opens a YAML/form editor prefilled with an HTTPRoute template;
-- **Edit** / **Delete** appear in the detail drawer;
-- **Apply** sends the manifest to `POST /api/apply` (multi-doc YAML supported), which create-or-replaces
-  each object. Great for **quick debugging** — tweak a route and apply without leaving the UI.
+## Configuration
 
-Writes go through the same auth gate as reads, are CSRF-protected (same-origin check), and put it
-behind SSO + a restricted group.
+Everything is configured with environment variables. The Helm chart exposes the same settings
+as values (right-hand column of each table).
 
-## Route traffic metrics (optional, Prometheus)
+### General
 
-Set `PROMETHEUS_URL` to enrich route cards with live **RPS / p95 latency / error-rate + a sparkline**,
-and open a route's drawer for a **Metrics** tab with full time-series charts. Queries are templated
-and default to Envoy Gateway's per-cluster Envoy stats; override
-`PROMETHEUS_QUERY_RPS|P95|ERROR_RATE` and `PROMETHEUS_CLUSTER_REGEX` to fit your metrics pipeline.
-A few grouped queries cover every route (not one-per-route), scoped to just the routes currently on
-screen; if Prometheus is unreachable the block just hides.
+| Variable | Default | Chart value | Purpose |
+|---|---|---|---|
+| `KUBE_CONTEXT` | current context | | kubeconfig context (local mode only) |
+| `KUBECONFIG` | `~/.kube/config` | | kubeconfig path (local mode only) |
+| `CACHE_TTL_SECONDS` | `5` | `config.cacheTtlSeconds` | server-side cache TTL for apiserver reads |
+| `CLUSTER_NAME` | `in-cluster` | `config.clusterName` | label shown in the UI when running in a pod |
+| `LOG_LEVEL` | `INFO` | `config.logLevel` | log verbosity |
+| `API_DOCS_ENABLED` | `false` | `config.apiDocsEnabled` | serve OpenAPI and Swagger UI at `/api/docs` (Swagger UI loads scripts from a CDN, which the default CSP blocks) |
+| `CONTENT_SECURITY_POLICY` | strict default, see below | `config.contentSecurityPolicy` | replace the `Content-Security-Policy` header |
+| `ALLOWED_HOSTS` | empty (any) | `config.allowedHosts` | comma-separated Host header values the app accepts (`dash.example.com`, `*.example.com`); other requests get `400`. `/healthz` is exempt so kubelet probes keep working. See [Host header](#host-header-handling) |
+| `TRUSTED_ORIGINS` | empty | `config.trustedOrigins` | extra origins allowed to send write requests, see [CSRF](#csrf-and-cross-site-requests) |
 
-## Authentication & authorization
+### Authentication and authorization
 
-Authentication is **not** done by this app — it's done at the edge by **Envoy Gateway + Keycloak**
-(an OIDC `SecurityPolicy`, managed via your `gateway-api-resources`, *not* this chart). By the time
-a request reaches the app the user is already authenticated, and Envoy forwards the identity as
-request headers (map JWT claims → headers in the SecurityPolicy).
+| Variable | Default | Chart value | Purpose |
+|---|---|---|---|
+| `AUTH_ENABLED` | `false` | `auth.enabled` | turn authentication and group authorization on |
+| `AUTH_MODE` | `headers` | `auth.mode` | `headers` or `jwt` (only used when auth is enabled). `jwt` requires `AUTH_ENABLED=true`, otherwise the app refuses to start |
+| `AUTH_ALLOWED_GROUPS` | empty | `auth.allowedGroups` | groups allowed to use the dashboard; empty means any authenticated user |
+| `AUTH_WRITE_GROUPS` | empty | `auth.writeGroups` | groups allowed to modify objects; **empty means nobody** |
+| `AUTH_LOGOUT_PATH` | `/logout` | `auth.logoutPath` | path the gateway intercepts to end the session (used for the logout link) |
+| `AUTH_NAME_HEADER` | `X-Auth-Request-User` | `auth.headers.name` | header mode: display name |
+| `AUTH_USERNAME_HEADER` | `X-Auth-Request-Preferred-Username` | `auth.headers.username` | header mode: user name |
+| `AUTH_EMAIL_HEADER` | `X-Auth-Request-Email` | `auth.headers.email` | header mode: e-mail |
+| `AUTH_GROUPS_HEADER` | `X-Auth-Request-Groups` | `auth.headers.groups` | header mode: groups (JSON array, base64 JSON array, or a comma-separated list) |
+| `AUTH_JWT_JWKS_URL` | none | `auth.jwt.jwksUrl` | jwt mode, required: HTTPS URL of the JWKS document |
+| `AUTH_JWT_ISSUER` | none | `auth.jwt.issuer` | jwt mode, required: expected `iss` |
+| `AUTH_JWT_AUDIENCE` | empty | `auth.jwt.audience` | jwt mode: accepted `aud` values (comma-separated); empty means not checked |
+| `AUTH_JWT_HEADER` | `Authorization` | `auth.jwt.header` | jwt mode: header carrying the token (`Bearer <jwt>` or the bare token) |
+| `AUTH_JWT_GROUPS_CLAIM` | `groups` | `auth.jwt.groupsClaim` | jwt mode: claim with the groups (list or comma-separated string; dotted paths such as `realm_access.roles` work) |
+| `AUTH_JWT_NAME_CLAIM` | `name` | `auth.jwt.nameClaim` | jwt mode: display-name claim |
+| `AUTH_JWT_USERNAME_CLAIM` | `preferred_username` | `auth.jwt.usernameClaim` | jwt mode: user-name claim |
+| `AUTH_JWT_EMAIL_CLAIM` | `email` | `auth.jwt.emailClaim` | jwt mode: e-mail claim |
+| `AUTH_JWT_ALGORITHMS` | `RS256,RS384,RS512,ES256,ES384,ES512` | `auth.jwt.algorithms` | accepted signature algorithms; only RS*, ES* and PS* can be listed |
+| `AUTH_JWT_LEEWAY_SECONDS` | `10` | | clock-skew tolerance for `exp` and `nbf` |
+| `AUTH_JWT_JWKS_TTL_SECONDS` | `300` | | how long fetched keys are cached |
+| `AUTH_JWT_JWKS_TIMEOUT_SECONDS` | `5` | | timeout of the JWKS request |
 
-This app then does **authorization only**: with `auth.enabled=true` it checks the user's groups
-against `auth.allowedGroups`. Users outside those groups get a full-screen *Access denied* screen
-(with their identity + a logout button) and every `/api/*` data call returns `403`. The signed-in
-user's name and a **Log out** button appear in the sidebar. `/metrics` and `/healthz` stay open
-(for Prometheus and probes). With `auth.enabled=false` the app is fully open (local use).
+### Write mode
 
-Example Envoy `SecurityPolicy` to put in your `gateway-api-resources` (OIDC + claim→header mapping):
+| Variable | Default | Chart value | Purpose |
+|---|---|---|---|
+| `WRITE_ENABLED` | `false` | `write.enabled` | allow create, replace and delete (the chart also adds the write verbs to the ClusterRole) |
+| `WRITE_ALLOW_UNAUTHENTICATED` | `false` | `write.allowUnauthenticated` | allow write mode when `AUTH_ENABLED=false`. Without it, `WRITE_ENABLED=true` has no effect and a warning is logged |
+
+### Prometheus (optional)
+
+| Variable | Default | Chart value | Purpose |
+|---|---|---|---|
+| `PROMETHEUS_URL` | empty | `prometheus.url` | `http://` or `https://` base URL; enables route metrics. Anything else disables the integration. Do not put credentials in it |
+| `PROMETHEUS_CA_FILE` | empty | `prometheus.caFile` | CA bundle for an HTTPS Prometheus (default: the certifi bundle). TLS verification cannot be turned off |
+| `PROMETHEUS_BEARER_TOKEN_FILE` | empty | `prometheus.bearerTokenFile` | file with a bearer token, re-read on every request and only sent over HTTPS |
+| `PROMETHEUS_QUERY_RPS`, `PROMETHEUS_QUERY_P95`, `PROMETHEUS_QUERY_ERROR_RATE` | Envoy Gateway defaults | `prometheus.queries.*` | PromQL templates (`{range}` and `{clusters}` are substituted) |
+| `PROMETHEUS_CLUSTER_REGEX` | `^httproute/(?P<ns>[^/]+)/(?P<name>[^/]+)` | `prometheus.clusterRegex` | maps a series label to a route |
+| `PROMETHEUS_TIMEOUT_SECONDS`, `PROMETHEUS_RATE_WINDOW`, `PROMETHEUS_GROUP_LABEL` | `6`, `5m`, `envoy_cluster_name` | | timeouts and query tuning |
+
+The chart additionally has `networkPolicy.*`, `ingress.*`, `httpRoute.*`, `metrics.serviceMonitor.*`,
+`autoscaling.*`, `extraEnv`, `extraVolumes` and `extraVolumeMounts`; see
+[values.yaml](charts/gateway-api-ui/values.yaml).
+
+## Security model
+
+### Read-only by default
+
+With default settings the app only issues `get`, `list` and `watch` requests, the chart's ClusterRole
+contains only those verbs, and the write endpoints answer `403`. The container runs as a non-root
+user with a read-only root filesystem, no capabilities and the `RuntimeDefault` seccomp profile.
+
+### What the dashboard can see
+
+The dashboard lists Gateway API objects, the supported policy CRDs, Services and EndpointSlices
+**cluster-wide**, and namespaces, using its ServiceAccount. It may also `get` (by name, never list) the
+CustomResourceDefinitions of those kinds to report the installed Gateway API version and channel; if that
+is denied the capabilities view simply shows less. Everyone who may use the dashboard sees
+all of them, including hostnames, backend names and the raw object YAML. It does not read Secrets
+(TLS certificate references are shown by name only). The raw object view drops `managedFields` and
+the `kubectl.kubernetes.io/last-applied-configuration` annotation. If that visibility is too broad
+for your cluster, restrict who can reach the dashboard with `AUTH_ALLOWED_GROUPS`.
+
+### Authentication modes
+
+Authentication is off by default. Turn it on with `AUTH_ENABLED=true` and choose a mode.
+
+**`jwt`: the app verifies the token.** Every `/api/*` request must carry a bearer JWT. The app checks
+the signature against the keys in `AUTH_JWT_JWKS_URL`, requires `exp`, checks the issuer and
+(optionally) the audience, and accepts only asymmetric algorithms: `none` and the `HS*` family are
+never accepted, which also rules out the "sign with the public key as an HMAC secret" attack. The
+JWKS is fetched over HTTPS with a timeout and cached; a token with an unknown `kid` triggers at most
+one refresh per 30 seconds. If the keys cannot be fetched, requests fail with `503`, never open. Because
+the app does its own verification, forged identity headers are ignored and no network isolation is
+required. This works with Envoy Gateway's OIDC `forwardAccessToken` option and with oauth2-proxy
+configured to pass the token on in a header (point `AUTH_JWT_HEADER` at that header). Use this mode
+when you can.
+
+**`headers` (default when auth is enabled).** A trusted proxy authenticates the user and forwards
+identity in `X-Auth-Request-*` headers. The app cannot verify those headers. **This mode is only safe
+when nothing except the trusted proxy can reach the pod**: any other pod that can open a connection to
+the Service can send forged headers and become any user in any group. The app logs a warning at
+startup, requires a non-empty user identity (name, username or e-mail) before treating a request as
+authenticated, and the Helm chart renders a `NetworkPolicy` for this mode. You must add the namespace
+of your gateway's proxy pods to `networkPolicy.from`, or the dashboard becomes unreachable through the
+gateway. You can opt out of the policy with `networkPolicy.enabled=false` together with
+`networkPolicy.acknowledgeHeaderModeRisk=true` if you isolate the pod another way. Without the
+acknowledgement the chart renders the policy anyway.
+
+`/healthz`, `/metrics` and the static files stay open (for probes, Prometheus and the single-page app);
+`/api/me` always answers so the UI can show its "access denied" screen. `/metrics` exposes counts of
+objects by health, not their names. A failed authorization answers `403` without echoing the caller's
+groups.
+
+Example for Envoy Gateway (header mode; adapt it for `forwardAccessToken` and `AUTH_MODE=jwt`):
 
 ```yaml
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -204,104 +235,178 @@ spec:
   targetRefs:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
-      name: gateway-api-ui            # the route from gateway-api-resources
+      name: gateway-api-ui
   oidc:
     provider:
-      issuer: https://keycloak.example.com/realms/my-realm
+      issuer: https://idp.example.com/realms/main
     clientID: gateway-api-ui
-    clientSecret: { name: gateway-api-ui-oidc }   # Secret with client-secret
+    clientSecret: { name: gateway-api-ui-oidc }
     scopes: ["openid", "profile", "email", "groups"]
     logoutPath: /logout
-  # map ID-token claims to the headers the app reads
+    forwardAccessToken: true        # lets AUTH_MODE=jwt verify the token itself
   jwt:
     providers:
-      - name: keycloak
-        issuer: https://keycloak.example.com/realms/my-realm
-        remoteJWKS: { uri: https://keycloak.example.com/realms/my-realm/protocol/openid-connect/certs }
-        claimToHeaders:
+      - name: idp
+        issuer: https://idp.example.com/realms/main
+        remoteJWKS: { uri: https://idp.example.com/realms/main/protocol/openid-connect/certs }
+        claimToHeaders:             # only needed for header mode
           - { claim: name,               header: X-Auth-Request-User }
           - { claim: preferred_username, header: X-Auth-Request-Preferred-Username }
           - { claim: email,              header: X-Auth-Request-Email }
           - { claim: groups,             header: X-Auth-Request-Groups }
 ```
 
-Then in the chart: `auth.enabled=true`, `auth.allowedGroups={gateway-admins}`.
+### Write mode and its risks
+
+`WRITE_ENABLED=true` lets users create, replace and delete Gateway API and policy objects
+(`POST /api/apply`, `DELETE /api/object`). A mistaken or malicious change to a Gateway, route or
+SecurityPolicy can take traffic down or open access to a backend, so the app puts several gates in front
+of it:
+
+- authentication must be enabled; with `AUTH_ENABLED=false` write mode stays off (a warning explains
+  why) unless you set `WRITE_ALLOW_UNAUTHENTICATED=true`, which is only meant for a local kubeconfig;
+- the user must be in `AUTH_WRITE_GROUPS`. If that list is empty, every write is denied;
+- cross-site requests are rejected ([below](#csrf-and-cross-site-requests));
+- a manifest is limited to 256 KiB and 20 documents, YAML anchors and aliases are rejected, and
+  `kind`, names and namespaces are validated;
+- every attempt is logged at INFO on the `gateway-api-ui.audit` logger as one JSON line with actor,
+  verb, kind, namespace, name and result. Manifest contents are never logged;
+- the ClusterRole receives write verbs only when `write.enabled` is set, and the chart refuses to render
+  write mode without authentication.
+
+Writes use the dashboard's ServiceAccount, not the user's own permissions: anyone in `AUTH_WRITE_GROUPS`
+can change every object the ClusterRole covers, in every namespace. Per-namespace scoping is on the
+[roadmap](ROADMAP.md). `/api/context` reports the effective write state and `/api/me` reports `canWrite`
+for the current user.
+
+### CSRF and cross-site requests
+
+Every mutating request to `/api/*` (including `POST /api/refresh`) is checked:
+
+1. If the browser sent `Sec-Fetch-Site`, it must be `same-origin` or `none`; `same-site` and
+   `cross-site` are rejected.
+2. If `Origin` (or, when absent, `Referer`) is present, its host and port must equal the request's
+   `Host`. The scheme is ignored because TLS is normally terminated in front of the app; default ports
+   are treated as absent. `Origin: null` is rejected.
+3. `TRUSTED_ORIGINS` lists exceptions for step 2 when a proxy rewrites `Host`. An entry with a scheme
+   (`https://ui.example.com`) must match the full origin; an entry without one (`ui.example.com:8443`)
+   matches the host and port with any scheme. Trusted origins do not override step 1.
+
+A request that carries none of `Sec-Fetch-Site`, `Origin` and `Referer` is treated as a non-browser
+client (curl, scripts) and passes this check; it still needs authentication and write authorization.
+`POST /api/apply` also requires `Content-Type: application/json`.
+
+### Host header handling
+
+All authentication, authorization, CSRF and metrics decisions use the request path from the ASGI
+scope, never a URL rebuilt from the `Host` or `X-Forwarded-Host` headers. (Older Starlette releases
+derived `request.url.path` from `Host`, so a header such as `Host: victim/api/me?x=` could make the
+guard look at a different path than the router; the upgrade fixes the library and the app no longer
+depends on it. Regression tests cover malformed `Host` and `X-Forwarded-Host` values in header and JWT
+mode.) As an additional layer set `ALLOWED_HOSTS` to the host names the dashboard is served under;
+requests with any other `Host` are rejected with `400`, except `GET /healthz`. The app does not use
+`X-Forwarded-Host`.
+
+### Response headers and the CSP limitation
+
+Every response carries a `Content-Security-Policy`, `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin` and a
+restrictive `Permissions-Policy`; `/api/*` responses also carry `Cache-Control: no-store`. The default policy is:
+
+```
+default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;
+font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+```
+
+**Known limitation:** `script-src` contains `'unsafe-eval'` because the vendored Alpine.js build evaluates
+template expressions with `new Function`. That weakens the protection a CSP gives against cross-site
+scripting. Inline scripts are not allowed. A policy without `unsafe-eval` needs a CSP-compatible Alpine
+build and is on the [roadmap](ROADMAP.md). Replace the whole policy with `CONTENT_SECURITY_POLICY` if your
+deployment needs something different.
+
+### Other hardening
+
+- Error responses carry a short message and a stable `code`, never exception text, kubeconfig details,
+  Prometheus URLs or group lists. Details are logged on the server. For apply and delete failures the
+  response includes the apiserver's `reason` and `message`.
+- `kind`, `name`, `namespace` and metrics `keys` parameters are validated against Kubernetes naming rules.
+- `/api/refresh` invalidates the cache at most once per second.
+- The Prometheus label for the request path is the matched route template, so random URLs cannot create
+  unlimited metric series.
+- Dependencies are pinned with hashes (`code/requirements.txt`) and the base image is pinned by digest.
+
+To report a vulnerability see [SECURITY.md](SECURITY.md).
+
+## Supported gateway controllers
+
+ListenerSets (`gateway.networking.k8s.io`, standard since Gateway API v1.7) are detected and reported
+by `/api/capabilities`, but not yet displayed; see the [roadmap](ROADMAP.md).
+
+The dashboard reads standard Gateway API objects (`gateway.networking.k8s.io`: `GatewayClass`, `Gateway`,
+`HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute`; it tries `v1` first and falls back to `v1beta1` or
+`v1alpha2`) plus core `Service` and `EndpointSlice`. It does not depend on a specific controller for that.
+
+| | Controllers | What that means |
+|---|---|---|
+| Tested | **Envoy Gateway**, including its `SecurityPolicy`, `ClientTrafficPolicy` and `BackendTrafficPolicy` CRDs | Checked against a live cluster for this release (read-only paths). The default Prometheus queries target Envoy's per-cluster stats as exposed by Envoy Gateway |
+| Used by the maintainers | Cilium Gateway API, Envoy AI Gateway (`AIGatewayRoute`, `BackendSecurityPolicy`) | Developed against clusters running them; not covered by automated tests |
+| Should work | NGINX Gateway Fabric, Istio, Traefik, Kong, HAProxy, Contour, GKE Gateway, AWS Gateway controllers | The standard objects are read the same way and the UI recognises these controllers by name for the provider badge. Policy views and the default Prometheus queries are Envoy-specific; for other controllers set your own `PROMETHEUS_QUERY_*` |
+
+The automated tests (`pytest`) use a fake Kubernetes client, so no controller is exercised by CI.
+
+## Metrics
+
+`/metrics` exposes the dashboard's own HTTP metrics and the current state of the Gateway API objects,
+read from the cached client at scrape time:
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `gatewayapi_scrape_ok` | | 1 if the apiserver was reachable |
+| `gatewayapi_gateways` | `health` | Gateways by health (`ok`, `warn`, `error`, `unknown`) |
+| `gatewayapi_gatewayclasses` | `health` | GatewayClasses by health |
+| `gatewayapi_routes` | `type`, `health` | Routes by type and health |
+| `gatewayapi_policies` | `kind`, `health` | policies by kind and health |
+| `gatewayapi_listeners_total` | | Gateway listeners |
+| `gatewayapi_attached_routes_total` | | routes attached across all listeners |
+| `gatewayapi_ui_http_requests_total` | `method`, `path`, `status` | requests; `path` is the route template or `other` |
+| `gatewayapi_ui_http_request_duration_seconds` | `method`, `path` | request latency |
+
+Example alert: `sum(gatewayapi_routes{health="error"}) > 0`. With the Prometheus Operator, enable the
+ServiceMonitor with `--set metrics.serviceMonitor.enabled=true`.
 
 ## API
 
-Read endpoints are always available; the write endpoints only when `WRITE_ENABLED=true`.
+JSON endpoints under `/api/*`, used by the single-page app. They are not a stable public API.
 
-| Endpoint                                   | Returns                                  |
-|--------------------------------------------|------------------------------------------|
-| `GET /api/me`                              | current user identity + allowed/logout   |
-| `GET /api/context`                         | connection mode, context, k8s version    |
-| `GET /api/namespaces`                      | namespaces (falls back to object-derived)|
-| `GET /api/overview?namespace=`             | counts, health tally, problems           |
-| `GET /api/gatewayclasses`                  | GatewayClasses                           |
-| `GET /api/gateways?namespace=`             | Gateways + listeners + status            |
-| `GET /api/routes?namespace=&type=`         | HTTP/GRPC/TLS/TCP routes                  |
-| `GET /api/graph?namespace=`                | topology `{nodes, edges}`                |
-| `GET /api/policies?namespace=`             | Envoy/AI policies + per-kind availability |
-| `GET /api/object?kind=&name=&namespace=`   | raw object + YAML                        |
-| `GET /api/related?kind=&name=&namespace=`  | clickable related resources + their health |
-| `GET /api/ai/routes?namespace=`            | Envoy AIGatewayRoutes (if CRD present)   |
-| `GET /api/metrics/routes?namespace=`       | per-route RPS / p95 / error-rate + sparkline (Prometheus) |
-| `POST /api/apply`                          | create/replace from YAML manifest — **write mode** |
-| `DELETE /api/object?kind=&name=&namespace=`| delete an object — **write mode**        |
-| `GET /metrics`                             | Prometheus metrics (see below)           |
-| `GET /healthz`                             | liveness/readiness                       |
+| Endpoint | Returns |
+|---|---|
+| `GET /api/me` | identity, `allowed`, `canWrite`, logout path |
+| `GET /api/context` | connection mode, context, Kubernetes version, effective write state |
+| `GET /api/overview`, `/api/gateways`, `/api/routes`, `/api/policies`, `/api/graph` | listings (optional `namespace`) |
+| `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health` (and `listenerConditions` for Gateways) |
+| `GET /api/capabilities` | what the cluster serves: `bundle` (installed Gateway API version and channel, read from the CRD annotations; `null` when the CRDs cannot be read), `upstreamRelease` (the release the `channel` field refers to, currently v1.7.0), and per kind `version` (first served version found by probing, `null` when the CRD is missing or unreadable), `servedVersions` and `installedChannel` (from the CRD; `null` when unreadable), `channel` (`standard` for Gateway API kinds in the upstream release, `implementation` for Envoy Gateway / AI Gateway kinds); plus each GatewayClass's `supportedFeatures` |
+| `GET /api/related?kind=&name=&namespace=` | neighbours with health |
+| `GET /api/metrics/routes`, `/api/metrics/route`, `/api/metrics/check` | Prometheus-backed route metrics and diagnostics |
+| `POST /api/apply`, `DELETE /api/object` | write mode only. `POST /api/apply?dryRun=true` has the apiserver validate the manifest (server-side dry run) and changes nothing; it needs the same authorization and is audit-logged with a `(dry-run)` verb suffix |
+| `POST /api/refresh` | drop the server-side cache (rate limited) |
 
-## Metrics (Prometheus)
+## Development
 
-`/metrics` exposes both the UI's own HTTP metrics and **live Gateway API state**, so you can
-alert on "a route went unhealthy" in Prometheus instead of only seeing it in the UI. Domain
-gauges are read from the cached kube client at scrape time (no extra apiserver load).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
-| Metric                                   | Labels          | Meaning                                |
-|------------------------------------------|-----------------|----------------------------------------|
-| `gatewayapi_scrape_ok`                   | —               | 1 if the apiserver was reachable        |
-| `gatewayapi_gateways`                    | `health`        | Gateways by health (ok/warn/error/unknown) |
-| `gatewayapi_routes`                      | `type`,`health` | Routes by type & health                 |
-| `gatewayapi_gatewayclasses`              | `health`        | GatewayClasses by health                |
-| `gatewayapi_policies`                    | `kind`,`health` | Envoy/AI policies by kind & health      |
-| `gatewayapi_listeners_total`             | —               | Total Gateway listeners                 |
-| `gatewayapi_attached_routes_total`       | —               | Routes attached across all listeners    |
-| `gatewayapi_ui_http_requests_total`      | `method`,`path`,`status` | UI backend request count       |
-| `gatewayapi_ui_http_request_duration_seconds` | `method`,`path` | UI backend request latency         |
+```bash
+uv venv --python 3.13 && . .venv/bin/activate
+uv pip install --require-hashes -r code/requirements.txt -r code/requirements-dev.txt
+ruff check .
+pytest                      # the chart tests need helm on the PATH
+node --check code/static/app.js
+helm lint charts/gateway-api-ui
+```
 
-Example alert: `sum(gatewayapi_routes{health="error"}) > 0`.
-
-With the Prometheus Operator, enable the bundled ServiceMonitor:
-`--set metrics.serviceMonitor.enabled=true --set metrics.serviceMonitor.labels.release=<your-prometheus-release>`.
-
-## Stack
-
-Python **FastAPI** + official `kubernetes` client; static SPA (**Alpine.js + Lucide**, vendored)
-with handcrafted, build-free CSS. No Node/Tailwind build step.
-
-## Tech notes
-
-- Tolerates missing CRDs: a cluster without `TLSRoute`/`TCPRoute` or the Envoy AI Gateway just
-  shows empty sections instead of erroring.
-- Tries Gateway API versions newest-first (`v1` → `v1beta1` / `v1alpha2`) and remembers what the
-  apiserver serves.
-- If the ServiceAccount can't list namespaces cluster-wide, the namespace list is derived from the
-  objects it *can* see.
-- **Scales to 1000+ routes**: the Routes view is server-paginated (slim payloads, infinite scroll)
-  with server-side search; full per-rule detail loads lazily in the drawer. Prometheus metrics are
-  fetched only for the routes currently on screen (`/api/metrics/routes?keys=…` scopes the PromQL),
-  so neither the browser nor Prometheus is hit with everything at once.
-
-## Contributing
-
-Issues and PRs are welcome. The frontend is build-free (vanilla Alpine.js + handcrafted CSS, no
-Node/Tailwind step), so a typical change is just editing `code/` and running `make dev`.
-
-CI on every PR runs: a Python/JS syntax check and `helm lint`/`template`, plus a **security
-pipeline** — [gitleaks](https://github.com/gitleaks/gitleaks) secret-leak scanning (full git
-history, weekly schedule too) and a [Trivy](https://github.com/aquasecurity/trivy) dependency/IaC
-scan. See [.github/workflows/security.yml](.github/workflows/security.yml).
+The backend is Python 3.13 with FastAPI and the official Kubernetes client. The frontend is a static
+single-page app (Alpine.js and Lucide, vendored) with handwritten CSS and no build step.
 
 ## License
 
-[Apache License 2.0](LICENSE).
+[Apache License 2.0](LICENSE). Bundled third-party material is listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
