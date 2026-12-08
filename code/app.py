@@ -15,6 +15,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import auth
@@ -126,6 +127,92 @@ def _scan_manifest(raw: str, max_docs: int) -> None:
                     raise ApiError(400, f"too many documents (max {max_docs})", "too_many_documents")
     except yaml.YAMLError as exc:
         raise ApiError(400, "invalid YAML", "invalid_manifest") from exc
+
+
+HEALTHS = ("error", "warn", "unknown", "ok")
+_HEALTH_RANK = {h: i for i, h in enumerate(HEALTHS)}
+SORT_KEYS = ("name", "namespace", "status", "age")
+
+
+@dataclass(frozen=True)
+class ListQuery:
+    status: tuple[str, ...] = ()
+    sort: str | None = None
+    order: str = "asc"
+
+
+def list_query(status: list[str] = Query(default=[], max_length=16),
+               sort: str | None = Query(default=None, max_length=16),
+               order: str = Query(default="asc", max_length=8)) -> ListQuery:
+    """Shared `status`, `sort` and `order` parameters of the list endpoints.
+
+    `status` may be repeated and/or comma-separated: ?status=error&status=warn,unknown.
+    """
+    wanted: list[str] = []
+    for chunk in status:
+        for part in chunk.split(","):
+            part = part.strip().lower()
+            if not part:
+                continue
+            if part not in HEALTHS:
+                raise _invalid("status")
+            if part not in wanted:
+                wanted.append(part)
+    if sort is not None and sort not in SORT_KEYS:
+        raise _invalid("sort")
+    if order not in ("asc", "desc"):
+        raise _invalid("order")
+    return ListQuery(tuple(wanted), sort, order)
+
+
+def _name_matches(item: dict, ql: str) -> bool:
+    return ql in f"{item.get('name') or ''} {item.get('namespace') or ''}".lower()
+
+
+def _sorted(items: list[dict], sort: str, order: str) -> list[dict]:
+    """Stable sort. Ties (and the secondary order) fall back to namespace, then name.
+
+    `age` ascending is youngest first (newest `createdAt` first); descending is oldest
+    first. Items without a creation time always come last.
+    """
+    base = sorted(items, key=lambda i: ((i.get("namespace") or ""), i.get("name") or ""))
+    desc = order == "desc"
+    if sort == "name":
+        return sorted(base, key=lambda i: i.get("name") or "", reverse=desc)
+    if sort == "namespace":
+        return sorted(base, key=lambda i: i.get("namespace") or "", reverse=desc)
+    if sort == "status":
+        return sorted(base, key=lambda i: _HEALTH_RANK.get(i.get("health"), len(HEALTHS)), reverse=desc)
+    dated = [i for i in base if i.get("createdAt")]
+    undated = [i for i in base if not i.get("createdAt")]
+    return sorted(dated, key=lambda i: i["createdAt"], reverse=not desc) + undated
+
+
+def shape_list(items: list[dict], lq: ListQuery, q: str | None = None,
+               limit: int | None = None, offset: int = 0, default_sort=None) -> dict:
+    """Search, count, status-filter, sort and paginate an already cached list.
+
+    `counts` are computed after the search/scope filters but BEFORE the status filter,
+    so filter chips can show how many items of each health exist.
+    """
+    if q and q.strip():
+        ql = q.strip().lower()
+        items = [i for i in items if _name_matches(i, ql)]
+    counts = {"all": len(items), **dict.fromkeys(HEALTHS, 0)}
+    for i in items:
+        counts[i.get("health") if i.get("health") in _HEALTH_RANK else "unknown"] += 1
+    if lq.status:
+        items = [i for i in items if i.get("health") in lq.status]
+    if lq.sort:
+        items = _sorted(items, lq.sort, lq.order)
+    elif default_sort:
+        items = default_sort(items)
+    out = {"counts": counts, "total": len(items)}
+    if limit is not None:
+        out.update(offset=offset, limit=limit, hasMore=offset + limit < len(items))
+        items = items[offset:offset + limit]
+    out["items"] = items
+    return out
 
 
 def create_app(settings: Settings | None = None,
@@ -276,16 +363,23 @@ def create_app(settings: Settings | None = None,
     # ---------------------------------------------------------------------
 
     @app.get("/api/gatewayclasses")
-    def gatewayclasses():
+    def gatewayclasses(lq: ListQuery = Depends(list_query),
+                       q: str | None = Query(default=None, max_length=200),
+                       limit: int | None = Query(default=None, ge=1, le=1000),
+                       offset: int = Query(default=0, ge=0)):
         k = kube()
-        return {"items": [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]}
+        items = [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]
+        return shape_list(items, lq, q, limit, offset)
 
 
     @app.get("/api/gateways")
-    def gateways(namespace: str | None = Depends(ns_param)):
+    def gateways(namespace: str | None = Depends(ns_param), lq: ListQuery = Depends(list_query),
+                 q: str | None = Query(default=None, max_length=200),
+                 limit: int | None = Query(default=None, ge=1, le=1000),
+                 offset: int = Query(default=0, ge=0)):
         k = kube()
         items = [model.gateway_view(o) for o in k.list_gateway("gateways", _ns(namespace))]
-        return {"items": items}
+        return shape_list(items, lq, q, limit, offset)
 
 
     def _all_routes(k: KubeClient, namespace: str | None,
@@ -312,13 +406,14 @@ def create_app(settings: Settings | None = None,
     def routes(namespace: str | None = Depends(ns_param),
                type: str | None = Query(default=None, max_length=32),
                q: str | None = Query(default=None, max_length=200),
+               lq: ListQuery = Depends(list_query),
                limit: int = Query(default=100, ge=1, le=1000),
                offset: int = Query(default=0, ge=0)):
-        """Paginated, slim, server-side-searchable route list.
+        """Paginated, slim, server-side filterable and sortable route list.
 
-        The full LIST is still served from the cached kube client, but only a small
-        page of slim summaries crosses the wire — keeps the browser/DOM bounded at
-        1000+ routes. Full per-rule detail is loaded lazily via /api/object.
+        Filtering (`q`, `status`), `counts` and sorting all run on the cached list; only
+        one page of slim summaries crosses the wire. Full per-rule detail is loaded
+        lazily via /api/object. Without `sort` the order is namespace, name.
         """
         k = kube()
         ns = _ns(namespace)
@@ -328,11 +423,8 @@ def create_app(settings: Settings | None = None,
         if q and q.strip():
             ql = q.strip().lower()
             items = [r for r in items if _route_matches(r, ql)]
-        items.sort(key=lambda r: ((r.get("namespace") or ""), r.get("name") or ""))
-        total = len(items)
-        page = items[offset:offset + limit]
-        return {"items": page, "total": total, "offset": offset,
-                "limit": limit, "hasMore": offset + limit < total}
+        return shape_list(items, lq, None, limit, offset, default_sort=lambda xs: sorted(
+            xs, key=lambda r: ((r.get("namespace") or ""), r.get("name") or "")))
 
 
     # ---------------------------------------------------------------------------
@@ -620,7 +712,10 @@ def create_app(settings: Settings | None = None,
     # ---------------------------------------------------------------------------
 
     @app.get("/api/policies")
-    def policies(namespace: str | None = Depends(ns_param)):
+    def policies(namespace: str | None = Depends(ns_param), lq: ListQuery = Depends(list_query),
+                 q: str | None = Query(default=None, max_length=200),
+                 limit: int | None = Query(default=None, ge=1, le=1000),
+                 offset: int = Query(default=0, ge=0)):
         k = kube()
         ns = _ns(namespace)
         items, available = [], {}
@@ -628,7 +723,7 @@ def create_app(settings: Settings | None = None,
             objs = k.list_kind(kind, ns)
             available[kind] = k.policy_available(kind)
             items.extend(model.policy_view(o, kind) for o in objs)
-        return {"items": items, "available": available,
+        return {**shape_list(items, lq, q, limit, offset), "available": available,
                 "anyAvailable": any(available.values())}
 
 
@@ -761,31 +856,32 @@ def create_app(settings: Settings | None = None,
         class_provider = {c["name"]: model.provider_of(c.get("controller")) for c in classes}
 
         agg: dict[str, dict] = {}
+        members: dict[str, list[str]] = {}   # provider key -> health of its classes and gateways
+
+        def entry(p: dict) -> dict:
+            members.setdefault(p["key"], [])
+            return agg.setdefault(p["key"], {
+                **p, "classes": 0, "gateways": 0, "controllers": set(),
+                "counts": dict.fromkeys(("error", "warn", "unknown", "ok"), 0)})
+
         for c in classes:
-            p = model.provider_of(c.get("controller"))
-            e = agg.setdefault(p["key"], {**p, "classes": 0, "gateways": 0,
-                                          "controllers": set(), "health": "ok"})
+            e = entry(model.provider_of(c.get("controller")))
             e["classes"] += 1
             e["controllers"].add(c.get("controller"))
-            if c["health"] in ("warn", "error"):
-                e["health"] = "warn" if e["health"] == "ok" else e["health"]
+            members[e["key"]].append(c["health"])
         for g in gws:
             p = class_provider.get(g.get("gatewayClassName"))
             if not p:
                 continue
-            e = agg.get(p["key"])
-            if e is None:
-                e = agg.setdefault(p["key"], {**p, "classes": 0, "gateways": 0,
-                                              "controllers": set(), "health": "ok"})
+            e = entry(p)
             e["gateways"] += 1
-            if g["health"] == "error":
-                e["health"] = "error"
-            elif g["health"] == "warn" and e["health"] == "ok":
-                e["health"] = "warn"
+            e["counts"][g["health"] if g["health"] in e["counts"] else "unknown"] += 1
+            members[e["key"]].append(g["health"])
 
         out = []
-        for e in agg.values():
+        for key, e in agg.items():
             e["controllers"] = sorted(x for x in e["controllers"] if x)
+            e["health"] = model.worst_health(members[key])
             out.append(e)
         out.sort(key=lambda x: (-x["gateways"], x["name"]))
         return {"items": out}

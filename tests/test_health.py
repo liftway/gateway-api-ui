@@ -198,3 +198,65 @@ def test_problem_cap_is_kept(make):
     many = [{"metadata": {"name": f"r{i}", "namespace": "n"}, "spec": {}} for i in range(70)]
     make.kube.list_gateway = lambda plural, namespace=None: many if plural == "httproutes" else []
     assert len(make.client().get("/api/overview").json()["problems"]) == 50
+
+
+# ---------------------------------------------------------------------------
+# provider health
+# ---------------------------------------------------------------------------
+
+def _class(name, controller, accepted):
+    return {"metadata": {"name": name}, "spec": {"controllerName": controller},
+            "status": {"conditions": [cond("Accepted", accepted)]}}
+
+
+def _gw(name, klass, programmed):
+    return {"metadata": {"name": name, "namespace": "gs"},
+            "spec": {"gatewayClassName": klass, "listeners": []},
+            "status": {"conditions": [cond("Accepted", "True"), cond("Programmed", programmed)]}}
+
+
+def test_worst_health_order():
+    w = model.worst_health
+    assert w([]) == "unknown"
+    assert w(["ok", "ok"]) == "ok"
+    assert w(["ok", "unknown"]) == "unknown"
+    assert w(["unknown", "unknown"]) == "unknown"
+    assert w(["ok", "warn", "unknown"]) == "warn"
+    assert w(["ok", "warn", "error", "unknown"]) == "error"
+
+
+def providers(make, classes, gateways):
+    make.kube.list_gateway = lambda plural, namespace=None: {
+        "gatewayclasses": classes, "gateways": gateways}.get(plural, [])
+    return {p["key"]: p for p in make.client().get("/api/providers").json()["items"]}
+
+
+def test_provider_health_is_the_worst_member(make):
+    p = providers(make, [
+        _class("envoy", "gateway.envoyproxy.io/gatewayclass-controller", "True"),
+        _class("cilium", "io.cilium/gateway-controller", "Unknown"),             # no controller installed
+        _class("orphan", "example.net/missing-controller", "Unknown"),
+        _class("traefik", "traefik.io/gateway-controller", "True"),
+        _class("nginx", "gateway.nginx.org/nginx-gateway-controller", "True"),
+    ], [
+        _gw("edge", "envoy", "False"),        # error
+        _gw("internal", "envoy", "True"),
+        _gw("legacy", "orphan", "Unknown"),
+        _gw("traefik-web", "traefik", "True"),
+        _gw("nginx-partners", "nginx", "Unknown"),
+    ])
+    assert p["envoyproxy"]["health"] == "error"
+    assert p["envoyproxy"]["counts"] == {"error": 1, "warn": 0, "unknown": 0, "ok": 1}
+    assert p["cilium"]["health"] == "unknown" and p["cilium"]["gateways"] == 0
+    assert p["cilium"]["counts"] == {"error": 0, "warn": 0, "unknown": 0, "ok": 0}
+    assert p["generic"]["health"] == "unknown" and p["generic"]["counts"]["unknown"] == 1
+    assert p["traefik"]["health"] == "ok" and p["traefik"]["counts"]["ok"] == 1
+    assert p["nginx"]["health"] == "unknown"        # class ok, its gateway unknown
+    assert p["nginx"]["classes"] == 1 and p["nginx"]["gateways"] == 1
+
+
+def test_provider_with_warn_class_and_ok_gateway(make):
+    p = providers(make, [{"metadata": {"name": "c"}, "spec": {"controllerName": "istio.io/x"},
+                          "status": {"conditions": [cond("Accepted", "True"), cond("Other", "False")]}}],
+                  [_gw("g", "c", "True")])
+    assert p["istio"]["health"] == "warn"

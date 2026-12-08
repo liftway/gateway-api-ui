@@ -24,6 +24,7 @@ def _meta(obj: dict) -> dict:
         "namespace": m.get("namespace"),
         "uid": m.get("uid"),
         "created": m.get("creationTimestamp"),
+        "createdAt": m.get("creationTimestamp"),  # RFC 3339, same value as `created`
         "labels": m.get("labels", {}),
     }
 
@@ -362,6 +363,18 @@ _PROVIDER_TABLE = [
     ("gke", "GKE Gateway", "#4285f4"),
     ("aws", "AWS Gateway", "#ff9900"),
 ]
+
+
+def worst_health(healths) -> str:
+    """Worst of several health values: error > warn > unknown > ok.
+
+    `ok` needs at least one `ok` and nothing worse; no members at all is `unknown`.
+    """
+    seen = set(healths)
+    for h in ("error", "warn", "unknown"):
+        if h in seen:
+            return h
+    return "ok" if "ok" in seen else "unknown"
 
 
 def provider_of(controller: str | None) -> dict:
