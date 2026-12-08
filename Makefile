@@ -1,4 +1,4 @@
-# gateway-api-ui — dev & build helpers.
+# gateway-api-ui - dev & build helpers.
 # The frontend is build-free (handcrafted CSS + vendored Alpine/Lucide), so there
 # is no Node/Tailwind step: just run the FastAPI app.
 
@@ -6,26 +6,42 @@ IMAGE ?= gateway-api-ui:dev
 PORT  ?= 8000
 
 # Optional runtime config, passed through to the app. Examples:
-#   make dev WRITE_ENABLED=true
 #   make dev PROMETHEUS_URL=http://localhost:9090
-#   make dev-write
-WRITE_ENABLED  ?=
+#   make dev-write          # write mode WITHOUT authentication (local use only)
 PROMETHEUS_URL ?=
-RUN_ENV = WRITE_ENABLED=$(WRITE_ENABLED) PROMETHEUS_URL=$(PROMETHEUS_URL)
+RUN_ENV = PROMETHEUS_URL=$(PROMETHEUS_URL)
 
-.PHONY: install dev dev-write run docker deploy undeploy
+.PHONY: install install-dev lock dev dev-write run test lint docker deploy undeploy
 
-install:           ## install python deps into the current environment
-	pip install -r code/requirements.txt
+install:           ## install runtime deps (hash-checked) into the current environment
+	pip install --require-hashes -r code/requirements.txt
 
-dev:               ## run locally with autoreload (pass WRITE_ENABLED / PROMETHEUS_URL to enable)
-	cd code && $(RUN_ENV) uvicorn app:app --reload --host 0.0.0.0 --port $(PORT)
+install-dev:       ## install runtime + test/lint deps (hash-checked)
+	pip install --require-hashes -r code/requirements.txt -r code/requirements-dev.txt
 
-dev-write:         ## run locally with write mode (create/edit/delete) enabled
-	cd code && WRITE_ENABLED=true PROMETHEUS_URL=$(PROMETHEUS_URL) uvicorn app:app --reload --host 0.0.0.0 --port $(PORT)
+lock:              ## regenerate the hash-locked requirement files (needs uv)
+	uv pip compile code/requirements.in --generate-hashes --python-version 3.13 \
+		--upgrade --output-file code/requirements.txt
+	uv pip compile code/requirements-dev.in --generate-hashes --python-version 3.13 \
+		--upgrade --output-file code/requirements-dev.txt
+
+dev:               ## run locally with autoreload (read-only)
+	cd code && $(RUN_ENV) uvicorn app:app --reload --host 127.0.0.1 --port $(PORT)
+
+dev-write:         ## run locally with write mode and NO authentication - only against a disposable cluster
+	cd code && WRITE_ENABLED=true WRITE_ALLOW_UNAUTHENTICATED=true $(RUN_ENV) \
+		uvicorn app:app --reload --host 127.0.0.1 --port $(PORT)
 
 run:               ## run locally (no reload)
-	cd code && $(RUN_ENV) uvicorn app:app --host 0.0.0.0 --port $(PORT)
+	cd code && $(RUN_ENV) uvicorn app:app --host 127.0.0.1 --port $(PORT)
+
+test:              ## run the test suite
+	pytest
+
+lint:              ## ruff + JS syntax check + helm lint
+	ruff check .
+	node --check code/static/app.js
+	helm lint charts/gateway-api-ui
 
 docker:            ## build the container image
 	docker build -t $(IMAGE) .

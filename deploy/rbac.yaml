@@ -1,6 +1,7 @@
-# Read-only access for the in-cluster deployment. The UI never mutates anything,
-# so the ClusterRole is restricted to get/list/watch on Gateway API objects plus
-# the core resources needed to resolve backends and show namespaces.
+# Read-only access for the in-cluster deployment. With write mode off (the default)
+# the UI never mutates anything, so the ClusterRole is restricted to get/list/watch on
+# Gateway API objects plus the core resources needed to resolve backends and show
+# namespaces.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -12,8 +13,9 @@ kind: ClusterRole
 metadata:
   name: gateway-api-ui-readonly
 rules:
-  # For WRITE_ENABLED=true, add "create","update","patch","delete" to the verbs of
-  # the Gateway API + policy rules below (leave core/discovery read-only).
+  # For WRITE_ENABLED=true (see the authentication requirements in deployment.yaml), add
+  # "create","update","patch","delete" to the verbs of the Gateway API + policy rules
+  # below (leave core/discovery read-only).
   - apiGroups: ["gateway.networking.k8s.io"]
     resources:
       - gatewayclasses

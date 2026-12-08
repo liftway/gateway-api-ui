@@ -1,0 +1,28 @@
+"""The plain manifests in deploy/ must not drift from the chart."""
+
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def deployment():
+    docs = yaml.safe_load_all((ROOT / "deploy" / "deployment.yaml").read_text())
+    return next(d for d in docs if d and d["kind"] == "Deployment")
+
+
+def test_image_matches_chart_and_is_not_latest():
+    chart = yaml.safe_load((ROOT / "charts/gateway-api-ui/Chart.yaml").read_text())
+    values = yaml.safe_load((ROOT / "charts/gateway-api-ui/values.yaml").read_text())
+    image = deployment()["spec"]["template"]["spec"]["containers"][0]["image"].split()[0]
+    assert image == f"{values['image']['repository']}:{chart['appVersion']}"
+    assert not image.endswith(":latest")
+
+
+def test_security_settings_match_chart_defaults():
+    values = yaml.safe_load((ROOT / "charts/gateway-api-ui/values.yaml").read_text())
+    pod = deployment()["spec"]["template"]["spec"]
+    assert pod["securityContext"] == values["podSecurityContext"]
+    assert pod["containers"][0]["securityContext"] == values["securityContext"]
+    assert pod["containers"][0]["resources"]["limits"] == values["resources"]["limits"]

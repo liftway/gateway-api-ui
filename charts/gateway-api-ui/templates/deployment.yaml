@@ -1,3 +1,4 @@
+{{- include "gateway-api-ui.validate" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -50,8 +51,32 @@ spec:
               value: {{ .Values.config.logLevel | quote }}
             - name: WRITE_ENABLED
               value: {{ .Values.write.enabled | quote }}
+            {{- if .Values.write.allowUnauthenticated }}
+            - name: WRITE_ALLOW_UNAUTHENTICATED
+              value: "true"
+            {{- end }}
+            {{- if .Values.config.apiDocsEnabled }}
+            - name: API_DOCS_ENABLED
+              value: "true"
+            {{- end }}
+            {{- with .Values.config.contentSecurityPolicy }}
+            - name: CONTENT_SECURITY_POLICY
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.trustedOrigins }}
+            - name: TRUSTED_ORIGINS
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- with .Values.prometheus.url }}
             - name: PROMETHEUS_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.prometheus.caFile }}
+            - name: PROMETHEUS_CA_FILE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.prometheus.bearerTokenFile }}
+            - name: PROMETHEUS_BEARER_TOKEN_FILE
               value: {{ . | quote }}
             {{- end }}
             {{- range $k, $v := .Values.prometheus.queries }}
@@ -67,10 +92,36 @@ spec:
             - name: AUTH_ENABLED
               value: {{ .Values.auth.enabled | quote }}
             {{- if .Values.auth.enabled }}
+            - name: AUTH_MODE
+              value: {{ .Values.auth.mode | quote }}
             - name: AUTH_ALLOWED_GROUPS
               value: {{ join "," .Values.auth.allowedGroups | quote }}
+            - name: AUTH_WRITE_GROUPS
+              value: {{ join "," .Values.auth.writeGroups | quote }}
             - name: AUTH_LOGOUT_PATH
               value: {{ .Values.auth.logoutPath | quote }}
+            {{- if eq .Values.auth.mode "jwt" }}
+            - name: AUTH_JWT_JWKS_URL
+              value: {{ .Values.auth.jwt.jwksUrl | quote }}
+            - name: AUTH_JWT_ISSUER
+              value: {{ .Values.auth.jwt.issuer | quote }}
+            - name: AUTH_JWT_AUDIENCE
+              value: {{ join "," .Values.auth.jwt.audience | quote }}
+            - name: AUTH_JWT_HEADER
+              value: {{ .Values.auth.jwt.header | quote }}
+            - name: AUTH_JWT_GROUPS_CLAIM
+              value: {{ .Values.auth.jwt.groupsClaim | quote }}
+            - name: AUTH_JWT_NAME_CLAIM
+              value: {{ .Values.auth.jwt.nameClaim | quote }}
+            - name: AUTH_JWT_USERNAME_CLAIM
+              value: {{ .Values.auth.jwt.usernameClaim | quote }}
+            - name: AUTH_JWT_EMAIL_CLAIM
+              value: {{ .Values.auth.jwt.emailClaim | quote }}
+            {{- with .Values.auth.jwt.algorithms }}
+            - name: AUTH_JWT_ALGORITHMS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- else }}
             - name: AUTH_NAME_HEADER
               value: {{ .Values.auth.headers.name | quote }}
             - name: AUTH_USERNAME_HEADER
@@ -79,6 +130,7 @@ spec:
               value: {{ .Values.auth.headers.email | quote }}
             - name: AUTH_GROUPS_HEADER
               value: {{ .Values.auth.headers.groups | quote }}
+            {{- end }}
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
@@ -99,6 +151,14 @@ spec:
           securityContext:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- with .Values.extraVolumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.extraVolumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
