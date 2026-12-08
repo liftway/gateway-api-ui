@@ -76,6 +76,12 @@ function gatewayUI() {
     gatewayClasses: [],
     gateways: [],
     routesAll: [],
+    routesMode: 'unknown',
+    routeCounts: null,
+    smallServer: {},
+    smallCounts: {},
+    routeHasMore: false,
+    whyOpen: '',
     routeTotal: 0,
     aiRoutes: [],
     aiAvailable: false,
@@ -140,6 +146,7 @@ function gatewayUI() {
       this.lastListHash = location.hash || '#/' + this.view;
       if (target.obj) this.returnHash = '#/' + target.view;
       this.loaded = true;
+      this.watchSticky();
       await this.reload(true);
       this.setupAuto();
       this.afterRoute(target, true);
@@ -218,6 +225,7 @@ function gatewayUI() {
       if (old.get('tab')) q.set('tab', old.get('tab'));
       const s = q.toString();
       try { history.replaceState(null, '', '#' + (path || '/' + this.view) + (s ? '?' + s : '')); } catch (e) { /* ignore */ }
+      this._sig = this.listParams().toString();
       if (!this.drawer.open) this.lastListHash = location.hash;
     },
     async route() {
@@ -225,6 +233,8 @@ function gatewayUI() {
       const changed = r.view !== this.view;
       const focusIt = !this._noFocus; this._noFocus = false;
       this.applyRoute(r);
+      if (!changed) { const sig = this.listParams().toString(); if (sig !== this._sig && this.isListView()) this.refetchRoutes(); }
+      this._sig = this.listParams().toString();
       this.sidebarOpen = false; this.openMenu = null;
       this.renderLimit = 100;
       if (!r.obj && this.drawer.open) this.hideDrawer();
@@ -254,10 +264,10 @@ function gatewayUI() {
       const m = {
         overview: ['Dashboard', 'Overview', 'Health of your gateways and routes at a glance.', null],
         topology: ['Dashboard', 'Topology', 'How classes, gateways, routes and backends connect.', null],
-        gatewayclasses: ['Resources', 'Gateway Classes', 'Controllers registered in the cluster.', this.viewLoaded.gatewayclasses ? this.gatewayClasses.length : null],
-        gateways: ['Resources', 'Gateways', 'Listeners, addresses and their attached routes.', this.viewLoaded.gateways ? this.gateways.length : null],
-        routes: ['Resources', 'Routes', 'HTTP, gRPC, TLS and TCP routes and where they point.', this.viewLoaded.routes ? this.routesAll.length : null],
-        policies: ['Resources', 'Policies', 'Security and traffic policies attached to your resources.', this.viewLoaded.policies ? this.policies.length : null],
+        gatewayclasses: ['Resources', 'Gateway Classes', 'Controllers registered in the cluster.', this.viewLoaded.gatewayclasses ? (this.listAll('gatewayclasses') ?? this.counts.gatewayClasses) : null],
+        gateways: ['Resources', 'Gateways', 'Listeners, addresses and their attached routes.', this.viewLoaded.gateways ? (this.listAll('gateways') ?? this.counts.gateways) : null],
+        routes: ['Resources', 'Routes', 'HTTP, gRPC, TLS and TCP routes and where they point.', this.viewLoaded.routes ? (this.listAll('routes') ?? this.counts.routes) : null],
+        policies: ['Resources', 'Policies', 'Security and traffic policies attached to your resources.', this.viewLoaded.policies ? (this.listAll('policies') ?? this.counts.policies) : null],
         ai: ['Resources', 'AI Gateway', 'AI Gateway routes and their model backends.', this.viewLoaded.ai ? this.aiRoutes.length : null],
         learn: ['Learn', 'Gateway API guide', '', null],
       }[this.view] || ['Dashboard', 'Gateway API', '', null];
@@ -348,20 +358,12 @@ function gatewayUI() {
           this.overview = await this.api('/api/overview' + q);
           this.counts = { ...this.counts, ...this.overview.counts };
           this.health = this.overview.health || { gateways: {}, routes: {} };
-        } else if (v === 'gatewayclasses') {
-          this.gatewayClasses = (await this.api('/api/gatewayclasses')).items;
-          this.counts.gatewayClasses = this.gatewayClasses.length;
-        } else if (v === 'gateways') {
-          this.gateways = (await this.api('/api/gateways' + q)).items;
-          this.counts.gateways = this.gateways.length;
+        } else if (v === 'gatewayclasses' || v === 'gateways' || v === 'policies') {
+          await this.loadSmall(v);
         } else if (v === 'routes') {
-          await this.loadRoutesAll();
+          await this.loadRoutes(true);
         } else if (v === 'ai') {
           this.aiRoutes = (await this.api('/api/ai/routes' + q)).items;
-        } else if (v === 'policies') {
-          const p = await this.api('/api/policies' + q);
-          this.policies = p.items; this.counts.policies = p.items.length;
-          this.policiesAvailable = p.anyAvailable;
         } else if (v === 'topology') {
           this.graph = await this.api('/api/graph' + q);
         }
@@ -401,8 +403,58 @@ function gatewayUI() {
       } catch (e) { /* sidebar is best-effort */ }
     },
 
-    async loadRoutesAll() {
-      // all pages, filtered / sorted client-side so status chips, counts and sorting are exact
+    // Gateway classes, gateways and policies: the backend filters, sorts and counts when it returns `counts`
+    // (same parameters as routes); older backends ignore them and the browser does it.
+    async loadSmall(v) {
+      const path = { gatewayclasses: '/api/gatewayclasses', gateways: '/api/gateways', policies: '/api/policies' }[v];
+      const q = new URLSearchParams();
+      if (v !== 'gatewayclasses' && this.namespace !== 'all') q.set('namespace', this.namespace);
+      if (this.status !== 'all') q.set('status', this.status);
+      if (this.search.trim()) q.set('q', this.search.trim());
+      q.set('sort', this.sort.key); q.set('order', this.sort.dir);
+      const d = await this.api(path + '?' + q);
+      const server = !!d.counts;
+      this.smallServer = { ...this.smallServer, [v]: server };
+      this.smallCounts = { ...this.smallCounts, [v]: d.counts || null };
+      // sidebar counts stay unfiltered: only client-side lists (the full set) update them
+      if (v === 'gatewayclasses') { this.gatewayClasses = d.items; if (!server) this.counts.gatewayClasses = d.items.length; }
+      else if (v === 'gateways') { this.gateways = d.items; if (!server) this.counts.gateways = d.items.length; }
+      else { this.policies = d.items; if (!server) this.counts.policies = d.items.length; this.policiesAvailable = d.anyAvailable; }
+    },
+    listAll(v) { const c = v === 'routes' ? this.routeCounts : this.smallCounts[v]; return c ? c.all : null; },
+    createdOf(o) { return (o && (o.createdAt || o.created)) || ''; },
+    // Routes: server-side filtering / sorting / paging when the backend returns `counts`
+    // (GET /api/routes?status=&sort=&order=&q=&type=&limit=&offset=); otherwise load every page
+    // and filter, sort and count in the browser.
+    routeParams(offset, limit) {
+      const q = new URLSearchParams();
+      q.set('limit', limit); q.set('offset', offset);
+      if (this.namespace !== 'all') q.set('namespace', this.namespace);
+      if (this.status !== 'all') q.set('status', this.status);
+      if (this.search.trim()) q.set('q', this.search.trim());
+      if (this.routeType !== 'all') q.set('type', this.routeType);
+      q.set('sort', this.sort.key); q.set('order', this.sort.dir);
+      return q;
+    },
+    async loadRoutes(reset) {
+      const token = this._routesToken = (this._routesToken || 0) + 1;
+      if (this.routesMode !== 'client') {
+        const offset = reset ? 0 : this.routesAll.length;
+        const d = await this.api('/api/routes?' + this.routeParams(offset, 100));
+        if (token !== this._routesToken) return;
+        if (d.counts) {
+          this.routesMode = 'server';
+          this.routesAll = reset ? d.items : this.routesAll.concat(d.items);
+          this.routeCounts = d.counts; this.routeTotal = d.total; this.routeHasMore = !!d.hasMore;
+          this.renderLimit = 1e9;
+          this._dv++; this.viewLoaded = { ...this.viewLoaded, routes: true };
+          if (reset) { this.routeMetricsLoaded = false; }
+          this.loadRouteMetricsFor(d.items);
+          return;
+        }
+        this.routesMode = 'client';
+      }
+      // older backend: everything client-side
       const q = this.namespace !== 'all' ? '&namespace=' + encodeURIComponent(this.namespace) : '';
       let offset = 0, items = [], total = 0;
       for (let i = 0; i < 40; i++) {
@@ -410,9 +462,36 @@ function gatewayUI() {
         items = items.concat(d.items); total = d.total; offset += d.items.length;
         if (!d.hasMore || !d.items.length) break;
       }
-      this.routesAll = items; this.routeTotal = total; this.counts.routes = total;
+      if (token !== this._routesToken) return;
+      this.routesAll = items; this.routeTotal = total; this.routeCounts = null; this.routeHasMore = false; this.counts.routes = total;
       this.routeMetricsLoaded = false;
       this.loadRouteMetricsFor(items);
+    },
+    serverRoutes() { return this.view === 'routes' && this.routesMode === 'server'; },
+    serverList() { return this.serverRoutes() || (!!this.smallServer[this.view]); },
+    listCounts() { return this.view === 'routes' ? this.routeCounts : this.smallCounts[this.view]; },
+    refetchRoutes() {
+      if (this.serverRoutes()) { clearTimeout(this._rt); this._rt = setTimeout(() => this.loadRoutes(true), 150); }
+      else if (this.smallServer[this.view]) { clearTimeout(this._rt); this._rt = setTimeout(() => this.reload(), 150); }
+    },
+    moreAvailable() { return this.serverRoutes() ? this.routeHasMore : this.rows().length > this.renderLimit; },
+    shownLabel() {
+      const shown = this.visibleRows().length;
+      const total = this.serverRoutes() ? this.routeTotal : this.rows().length;
+      return { shown, total };
+    },
+    showMore() { if (this.serverRoutes()) this.loadRoutes(false); else this.renderLimit += 200; },
+
+    // heading / toolbar heights feed the sticky offsets used while the detail panel is docked
+    watchSticky() {
+      if (this._stickyWatch || !window.ResizeObserver) return;
+      this._stickyWatch = true;
+      const set = (el, name) => {
+        if (!el) return;
+        const ro = new ResizeObserver(() => document.documentElement.style.setProperty(name, el.offsetHeight + 'px'));
+        ro.observe(el);
+      };
+      this.$nextTick(() => { set(this.$refs.pageHead, '--head-h'); set(this.$refs.listBar, '--tool-h'); });
     },
 
     // ---- refresh controls ----
@@ -446,7 +525,7 @@ function gatewayUI() {
 
     // ---- list rows: status chips, text filter, sorting (client-side) ----
     rowsRaw() {
-      const mk = (o, kind, ns) => ({ key: this.keyOf({ kind, namespace: ns, name: o.name }), kind, name: o.name, namespace: ns || '', health: o.health || 'unknown', created: o.created ? Date.parse(o.created) : 0, o });
+      const mk = (o, kind, ns) => ({ key: this.keyOf({ kind, namespace: ns, name: o.name }), kind, name: o.name, namespace: ns || '', health: o.health || 'unknown', created: this.createdOf(o) ? Date.parse(this.createdOf(o)) : 0, o });
       switch (this.view) {
         case 'gatewayclasses': return this.gatewayClasses.map(o => mk(o, 'GatewayClass', ''));
         case 'gateways': return this.gateways.map(o => mk(o, 'Gateway', o.namespace));
@@ -459,6 +538,7 @@ function gatewayUI() {
     rows() {
       const key = [this.view, this.status, this.search, this.sort.key, this.sort.dir, this.routeType, this._dv].join('|');
       if (memo.key === key) return memo.rows;
+      if (this.serverList()) { memo.key = key; memo.rows = this.rowsRaw(); memo.counts = this.listCounts(); return memo.rows; }
       const s = this.search.trim().toLowerCase();
       let list = this.rowsRaw();
       if (this.view === 'routes' && this.routeType !== 'all') list = list.filter(r => r.o.routeType === this.routeType);
@@ -478,11 +558,14 @@ function gatewayUI() {
       memo.key = key; memo.rows = list; memo.counts = counts;
       return list;
     },
-    visibleRows() { return this.rows().slice(0, this.renderLimit); },
+    visibleRows(view) {
+      if (view && view !== this.view) return [];
+      return this.serverList() ? this.rows() : this.rows().slice(0, this.renderLimit);
+    },
     statusCounts() { this.rows(); return memo.counts; },
     resultCount() {
       const total = memo.counts.all;
-      const shown = this.rows().length;
+      const shown = this.serverRoutes() ? this.routeTotal : this.rows().length;
       return shown === total ? `${total} ${total === 1 ? 'item' : 'items'}` : `${shown} of ${total}`;
     },
     filterLabel() {
@@ -491,14 +574,14 @@ function gatewayUI() {
     kindsLabel() { return { gatewayclasses: 'gateway classes', gateways: 'gateways', routes: 'routes', policies: 'policies', ai: 'AI routes' }[this.view] || 'items'; },
     statusWord() { return { error: 'Error', warn: 'Warning', unknown: 'Unknown', ok: 'Healthy' }[this.status] || ''; },
     hasActiveFilters() { return this.status !== 'all' || !!this.search.trim() || (this.view === 'routes' && this.routeType !== 'all'); },
-    clearFilters() { this.status = 'all'; this.search = ''; this.routeType = 'all'; this._dv++; this.syncHash(); },
-    setStatus(k) { this.status = k; this.renderLimit = 100; this._dv++; this.syncHash(); },
-    setType(k) { this.routeType = k; this.renderLimit = 100; this._dv++; this.syncHash(); },
-    onFilterInput() { this.renderLimit = 100; this._dv++; this.syncHash(); },
+    clearFilters() { this.status = 'all'; this.search = ''; this.routeType = 'all'; this._dv++; this.syncHash(); this.refetchRoutes(); },
+    setStatus(k) { this.status = k; this.renderLimit = 100; this._dv++; this.syncHash(); this.refetchRoutes(); },
+    setType(k) { this.routeType = k; this.renderLimit = 100; this._dv++; this.syncHash(); this.refetchRoutes(); },
+    onFilterInput() { this.renderLimit = 100; this._dv++; this.syncHash(); this.refetchRoutes(); },
     sortBy(k) {
       if (this.sort.key === k) this.sort = { key: k, dir: this.sort.dir === 'asc' ? 'desc' : 'asc' };
       else this.sort = { key: k, dir: 'asc' };
-      this._dv++; this.syncHash();
+      this._dv++; this.syncHash(); this.refetchRoutes();
     },
     ariaSort(k) { return this.sort.key === k ? (this.sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'; },
     sortIcon(k) { return this.sort.key === k ? (this.sort.dir === 'asc' ? 'arrow-up' : 'arrow-down') : 'arrow-up-down'; },
@@ -520,10 +603,17 @@ function gatewayUI() {
     },
     rowClass(row) { return this.selKey === row.key ? 'sel' : ''; },
     ageText(iso) {
+      if (iso && typeof iso === 'object') iso = this.createdOf(iso);
       if (!iso) return '—';
       const s = Math.max(0, (this.now - new Date(iso).getTime()) / 1000);
       for (const [l, n] of [['y', 31536000], ['mo', 2592000], ['d', 86400], ['h', 3600], ['m', 60]]) if (s >= n) return Math.floor(s / n) + l;
       return Math.floor(s) + 's';
+    },
+
+    toggleWhy(p) { const k = p.kind + '/' + p.namespace + '/' + p.name; this.whyOpen = this.whyOpen === k ? '' : k; },
+    onTableFocus() {
+      // keyboard focus is shown on the selected row, so make sure a row is selected
+      if (!this.selKey) { const r = this.visibleRows()[0]; if (r) this.selKey = r.key; }
     },
 
     // ---- keyboard on tables ----
@@ -1286,8 +1376,22 @@ function gatewayUI() {
         { type: 'gatewayclass', title: 'Gateway Classes' }, { type: 'gateway', title: 'Gateways' },
         { type: 'route', title: 'Routes' }, { type: 'backend', title: 'Backends' },
       ];
+      // order nodes to keep edges short and avoid crossings: classes as given, gateways by class then name,
+      // routes grouped by their parent gateway (gateway order, then name), backends by the first route using them
+      const byType = (t) => nodes.filter(n => n.type === t && keep.has(n.id));
+      const classes = byType('gatewayclass');
+      const cIdx = new Map(classes.map((n, i) => [n.id, i]));
+      const gwClass = (g) => { const p = (up[g.id] || []).find(x => cIdx.has(x)); return p === undefined ? 1e9 : cIdx.get(p); };
+      const gateways = byType('gateway').slice().sort((a, b) => gwClass(a) - gwClass(b) || String(a.label).localeCompare(b.label));
+      const gIdx = new Map(gateways.map((n, i) => [n.id, i]));
+      const routeGw = (r) => { const idx = (up[r.id] || []).filter(x => gIdx.has(x)).map(x => gIdx.get(x)); return idx.length ? Math.min(...idx) : 1e9; };
+      const routesN = byType('route').slice().sort((a, b) => routeGw(a) - routeGw(b) || String(a.label).localeCompare(b.label));
+      const bIdx = new Map(); let bi = 0;
+      for (const r of routesN) for (const t of (down[r.id] || [])) if (!bIdx.has(t)) bIdx.set(t, bi++);
+      const backends = byType('backend').slice().sort((a, b) => (bIdx.has(a.id) ? bIdx.get(a.id) : 1e9) - (bIdx.has(b.id) ? bIdx.get(b.id) : 1e9) || String(a.label).localeCompare(b.label));
+      const ordered = { gatewayclass: classes, gateway: gateways, route: routesN, backend: backends };
       const view = {
-        cols: order.map(c => ({ ...c, nodes: nodes.filter(n => n.type === c.type && keep.has(n.id)) })),
+        cols: order.map(c => ({ ...c, nodes: ordered[c.type] || [] })),
         edges: edges.filter(e => keep.has(e.source) && keep.has(e.target)),
         hidden, many,
       };
@@ -1350,17 +1454,15 @@ function gatewayUI() {
         const s = pos[e.source], t = pos[e.target];
         if (!s || !t) continue;
         const [oi, on] = slotOut[e.source + '>' + e.target], [ii, inn_] = slotIn[e.source + '>' + e.target];
-        const ax = s.x + s.w, ay = s.y + 10 + (s.h - 20) * (oi + 1) / (on + 1);
-        const bx = t.x, by = t.y + 10 + (t.h - 20) * (ii + 1) / (inn_ + 1);
-        const dx = bx - ax, f = on > 1 ? oi / (on - 1) : 0.5;
-        const mid = ax + dx * (0.2 + 0.6 * f);  // each edge turns at its own x, so edges from one node fan out
-        const c1 = mid, c2 = mid;
+        const ax = s.x + s.w, ay = s.y + 8 + (s.h - 16) * (oi + 1) / (on + 1);
+        const bx = t.x, by = t.y + 8 + (t.h - 16) * (ii + 1) / (inn_ + 1);
+        const k = Math.max(40, (bx - ax) * 0.5);  // smooth S-curve with horizontal tangents; no shared channel
         const p = document.createElementNS(NS, 'path');
         p.id = `edge-${this.cssId(e.source)}__${this.cssId(e.target)}`;
-        p.setAttribute('d', `M${ax},${ay} C${c1},${ay} ${c2},${by} ${bx},${by}`);
+        p.setAttribute('d', `M${ax},${ay} C${ax + k},${ay} ${bx - k},${by} ${bx},${by}`);
         p.setAttribute('fill', 'none');
         p.style.stroke = 'var(--control-border)';
-        p.setAttribute('stroke-width', '1.25');
+        p.setAttribute('stroke-width', '1.4');
         svg.appendChild(p);
       }
       this.highlightEdges();
@@ -1373,7 +1475,7 @@ function gatewayUI() {
         const active = on && this.isRelatedEdge(s, t);
         p.style.stroke = active ? 'var(--accent)' : 'var(--control-border)';
         p.setAttribute('stroke-width', active ? '2.5' : '1.25');
-        p.setAttribute('opacity', on ? (active ? '1' : '0.12') : '1');
+        p.setAttribute('opacity', on ? (active ? '1' : '0.08') : '0.85');
       }
     },
     isRelatedEdge(sCss, tCss) {

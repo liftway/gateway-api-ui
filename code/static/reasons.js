@@ -22,12 +22,12 @@ window.GATEWAY_REASONS = {
   },
   NoMatchingListenerHostname: {
     spec: true,
-    summary: 'None of the route’s hostnames match the hostname of the listener it tries to attach to.',
+    summary: 'The Gateway has no compatible listener whose hostname matches the route’s hostnames.',
     fix: 'Add a hostname to the route that the listener accepts (or change the listener hostname), or attach to a different listener.',
   },
   NoMatchingParent: {
     spec: true,
-    summary: 'The route’s parentRef does not match any listener on the Gateway, for example a wrong sectionName or port.',
+    summary: 'There is no matching parent: the route’s parentRef does not match a Gateway listener (for example because of its sectionName or port).',
     fix: 'Check parentRefs: the Gateway name, namespace, and the listener name (sectionName) or port.',
   },
   NotAllowedByListeners: {
@@ -42,27 +42,27 @@ window.GATEWAY_REASONS = {
   },
   InvalidCertificateRef: {
     spec: true,
-    summary: 'A certificate reference on a listener is invalid: the Secret may not exist, may not be a TLS Secret, or may live in another namespace without a ReferenceGrant.',
+    summary: 'The listener’s TLS configuration has at least one certificateRef that is invalid or does not exist, for example a missing Secret or one in another namespace without a ReferenceGrant.',
     fix: 'Create the TLS Secret (or fix its name and namespace in certificateRefs); for another namespace add a ReferenceGrant.',
   },
   InvalidKind: {
     spec: true,
-    summary: 'A reference points to a group or kind that this controller does not support for that field.',
+    summary: 'A rule references an unknown or unsupported group and/or kind.',
     fix: 'Use a supported kind in the reference, for example Service for a backendRef.',
   },
   UnsupportedValue: {
     spec: true,
-    summary: 'A field is set to a value that the controller does not support.',
+    summary: 'A field has an enum value that the controller does not recognise.',
     fix: 'Read the condition message to see which field, then use a supported value or another controller.',
   },
   Pending: {
     spec: true,
-    summary: 'The controller has not processed this resource yet, so the condition is not evaluated.',
+    summary: 'A controller has not reconciled this resource yet, so the condition is still unknown.',
     fix: 'Wait a moment. If it stays Pending, check that the GatewayClass names a controller that is installed and running.',
   },
   Invalid: {
     spec: true,
-    summary: 'The resource, usually a listener, has an invalid configuration and cannot be programmed.',
+    summary: 'The listener (or Gateway) is syntactically or semantically invalid and cannot be programmed.',
     fix: 'Look at the other conditions on the same listener (for example ResolvedRefs) for the cause and fix that first.',
   },
   'No parent status': {
