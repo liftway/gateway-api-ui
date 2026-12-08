@@ -275,7 +275,14 @@ function gatewayUI() {
     },
     typeLabel(t) { return { http: 'HTTP', grpc: 'gRPC', tls: 'TLS', tcp: 'TCP', udp: 'UDP' }[t] || String(t || '').toUpperCase(); },
     methodLabel(m) { return (m && typeof m === 'object') ? [m.service, m.method].filter(Boolean).join('/') || 'method' : String(m); },
-    hasLogo(key) { return ['cilium', 'envoy', 'envoyproxy', 'istio', 'nginx'].includes(key); },
+    // official logo files shipped in vendor/logos (see its README); everything else shows a neutral box icon
+    hasLogo(key) { return ['cilium', 'envoy', 'envoyproxy', 'istio', 'contour'].includes(key); },
+    logoSrc(key) { return this.hasLogo(key) ? '/vendor/logos/' + (key === 'envoyproxy' ? 'envoy' : key) + '.svg' : null; },
+    logoLight(key) { return key === 'cilium'; },  // its official mark has dark-grey parts: keep a light tile in both themes
+    provKey(controller) {
+      const p = this.providers.find(x => (x.controllers || []).includes(controller));
+      return p ? p.key : 'generic';
+    },
     healthLabel(h) { return HEALTH_LABEL[h] || 'Unknown'; },
     condHealth(c) { return c.status === 'True' ? 'ok' : (c.status === 'False' ? 'error' : 'unknown'); },
     openSidebar() {
@@ -799,7 +806,7 @@ function gatewayUI() {
                       charts: { loading: false, window: win, loaded: false, rps: [], p95Ms: [], errorRate: [], hover: {} } };
       const token = this._drawerToken = (this._drawerToken || 0) + 1;
       if (keepTab === 'metrics') this.loadCharts();
-      if (focusPanel !== false) setTimeout(() => { const el = this.docked() ? this.$refs.drawerTitle : this.$refs.drawerClose; el && el.focus(); }, 60);
+      if (focusPanel !== false) setTimeout(() => { const el = this.docked() ? this.$refs.panel : this.$refs.drawerClose; el && el.focus(); }, 60);
       const kinds = o.implicit && isRoute ? this.routeKinds : [o.kind];
       let found = null, lastErr = null;
       for (const kind of kinds) {

@@ -272,8 +272,6 @@ a.side-row:hover{background:var(--panel-2)}
 .side-row .grow{margin-left:auto}
 .side-row strong{font-weight:600}
 .side-num{font:500 1.25rem var(--font-mono);font-variant-numeric:tabular-nums}
-.prov-logo{position:relative;display:grid;place-items:center;width:2rem;height:2rem;border-radius:.5rem;background:var(--neutral-bg);border:1px solid var(--line);font-weight:600;color:var(--text-2);flex-shrink:0;overflow:hidden}
-.prov-logo img{position:absolute;inset:.1875rem;width:calc(100% - .375rem);height:calc(100% - .375rem);object-fit:contain;background:#fff;border-radius:.25rem}
 
 /* states */
 .empty{padding:3rem 1.5rem;text-align:center;border:1px dashed var(--control-border);border-radius:.75rem;color:var(--muted);background:var(--panel)}
@@ -605,8 +603,6 @@ th[aria-sort="ascending"] .th-btn .icon,th[aria-sort="descending"] .th-btn .icon
 .drawer.docked{top:4rem;width:28rem;z-index:15;box-shadow:none;border-left:1px solid var(--line-strong)}
 .drawer.docked .drawer-title{font-size:1.125rem}
 .drawer-head-row{flex-wrap:wrap}
-.drawer-title:focus{outline:none}
-.drawer-title:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:.25rem}
 
 /* ---------- charts ---------- */
 .chart-body{border-radius:.5rem}
@@ -683,3 +679,14 @@ details[open] .sum-chev{transform:rotate(180deg)}
 .explain-item+.explain-item{border-top:1px solid var(--line);margin-top:.5rem;padding-top:.5rem}
 @media(max-width:600px){.preason{flex-direction:column;gap:.25rem}.preason .reason{max-width:100%}.problem{grid-template-columns:minmax(0,1fr)}.problem-actions{justify-content:flex-start}}
 @media(max-width:1439px){.panel-docked .col-age,.panel-docked .col-dock{display:none}}
+
+/* provider logo: official mark directly on one quiet tile (no second plate, gradient or shadow) */
+.prov-logo{display:inline-grid;place-items:center;width:2rem;height:2rem;padding:.3125rem;flex-shrink:0;background:var(--panel-2);border:1px solid var(--line);border-radius:.5rem;color:var(--subtle)}
+.prov-logo img{display:block;width:100%;height:100%;object-fit:contain}
+.prov-logo.on-light{background:#fff;border-color:var(--line-strong)}
+.prov-logo.sm{width:1.5rem;height:1.5rem;padding:.2rem;border-radius:.375rem}
+.prov-fallback{display:inline-flex}
+.name-logo{display:inline-flex;align-items:center;gap:.5rem;min-width:0}
+.drawer-title-row{display:flex;align-items:center;gap:.5rem;margin-top:.75rem}
+.drawer-title-row .drawer-title{margin-top:0}
+.drawer:focus{outline:none}

@@ -325,10 +325,7 @@
                 <div class="side-list">
                   <template x-for="p in providers" :key="p.key">
                     <a class="side-row" href="#/gatewayclasses" :title="(p.controllers||[]).join('\n')">
-                      <span class="prov-logo" aria-hidden="true">
-                        <span x-show="!hasLogo(p.key)"><span class="icon" style="--icon:url(/icons/box.svg)" aria-hidden="true"></span></span>
-                        <img x-show="hasLogo(p.key)" :src="hasLogo(p.key) ? '/vendor/logos/'+p.key+'.svg' : null" alt="" />
-                      </span>
+                      <span class="prov-logo" :class="logoLight(p.key) && 'on-light'" aria-hidden="true"><img x-show="hasLogo(p.key)" :src="logoSrc(p.key)" alt="" /><span class="prov-fallback" x-show="!hasLogo(p.key)"><span class="icon icon-sm" style="--icon:url(/icons/box.svg)" aria-hidden="true"></span></span></span>
                       <span style="min-width:0">
                         <strong x-text="p.name"></strong>
                         <span class="cell-sub" style="margin:0"><span x-text="p.gateways"></span> gateway<span x-show="p.gateways!==1">s</span> · <span x-text="p.classes"></span> class<span x-show="p.classes!==1">es</span></span>
@@ -378,7 +375,7 @@
             <tbody>
               <template x-for="row in visibleRows('gatewayclasses')" :key="row.key">
                 <tr :id="'row-'+cssId(row.key)" class="row" :class="rowClass(row)" :aria-selected="selKey===row.key" @click="openRow(row,$event)">
-                  <td><a class="cell-link" :href="objHref(row)"><span class="cell-title trunc" :title="row.name" x-text="row.name"></span></a></td>
+                  <td><span class="name-logo"><span class="prov-logo sm" :class="logoLight(provKey(row.o.controller)) && 'on-light'" aria-hidden="true"><img x-show="hasLogo(provKey(row.o.controller))" :src="logoSrc(provKey(row.o.controller))" alt="" /><span class="prov-fallback" x-show="!hasLogo(provKey(row.o.controller))"><span class="icon icon-sm" style="--icon:url(/icons/box.svg)" aria-hidden="true"></span></span></span><a class="cell-link" :href="objHref(row)"><span class="cell-title trunc" :title="row.name" x-text="row.name"></span></a></span></td>
                   <td class="cell-mono col-opt"><span class="trunc" :title="row.o.controller" x-text="row.o.controller"></span></td>
                   <td class="hide-md col-opt muted"><span class="trunc" :title="row.o.description" x-text="row.o.description || '—'"></span></td>
                   <td><span class="badge" :class="row.health"><span class="hs" :data-h="row.health" aria-hidden="true"></span><span x-text="healthLabel(row.health)"></span></span></td>
@@ -665,7 +662,7 @@
   <div class="scrim" x-show="drawer.open && !docked()" @click="closeDrawer()"
        x-transition:enter="fade-enter" x-transition:enter-start="fade-from" x-transition:enter-end="fade-to"
        x-transition:leave="fade-leave" x-transition:leave-start="fade-to" x-transition:leave-end="fade-from"></div>
-  <aside class="drawer" :class="docked() ? 'docked' : 'modal'" x-show="drawer.open" :role="docked() ? 'complementary' : 'dialog'" :aria-modal="docked() ? null : 'true'"
+  <aside class="drawer" tabindex="-1" :class="docked() ? 'docked' : 'modal'" x-show="drawer.open" :role="docked() ? 'complementary' : 'dialog'" :aria-modal="docked() ? null : 'true'"
        :aria-label="drawer.kind+' '+drawer.name+' details'" x-ref="panel"
        @keydown.tab="!docked() && trapTab($event)">
     <div class="drawer-head">
@@ -678,7 +675,7 @@
           <button class="ctl ctl-icon" type="button" x-ref="drawerClose" @click="closeDrawer()" aria-label="Close details" title="Close details (Esc)"><span class="icon" style="--icon:url(/icons/x.svg)" aria-hidden="true"></span></button>
         </div>
       </div>
-      <h2 class="drawer-title" x-ref="drawerTitle" tabindex="-1" x-text="drawer.name"></h2>
+      <div class="drawer-title-row"><span x-show="drawer.kind==='GatewayClass'"><span class="prov-logo sm" :class="logoLight(provKey(drawer.raw?.spec?.controllerName)) && 'on-light'" aria-hidden="true"><img x-show="hasLogo(provKey(drawer.raw?.spec?.controllerName))" :src="logoSrc(provKey(drawer.raw?.spec?.controllerName))" alt="" /><span class="prov-fallback" x-show="!hasLogo(provKey(drawer.raw?.spec?.controllerName))"><span class="icon icon-sm" style="--icon:url(/icons/box.svg)" aria-hidden="true"></span></span></span></span><h2 class="drawer-title" x-text="drawer.name"></h2></div>
       <div class="drawer-sub" x-show="drawer.namespace" x-text="drawer.namespace"></div>
       <div class="tabs" role="tablist" aria-label="Details">
         <button class="tab" type="button" role="tab" :aria-selected="drawer.tab==='summary'" :class="drawer.tab==='summary' && 'active'" @click="drawerTab('summary')">Summary</button>
