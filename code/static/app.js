@@ -30,7 +30,7 @@ function gatewayUI() {
     ],
     SHORTCUTS: [
       { title: 'Go to', items: [
-        { k: ['g', 'o'], d: 'Overview' }, { k: ['g', 't'], d: 'Topology' }, { k: ['g', 'g'], d: 'Gateways' },
+        { k: ['g', 'o'], d: 'Overview' }, { k: ['g', 't'], d: 'Topology' }, { k: ['g', 'c'], d: 'Gateway Classes' }, { k: ['g', 'g'], d: 'Gateways' },
         { k: ['g', 'r'], d: 'Routes' }, { k: ['g', 'p'], d: 'Policies' }, { k: ['g', 'l'], d: 'Gateway API guide' } ] },
       { title: 'Lists', items: [
         { k: ['/'], d: 'Focus the list filter' }, { k: ['↑'], d: 'Previous row (table focused)' },
