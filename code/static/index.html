@@ -11,6 +11,9 @@
   <!-- Alpine + Lucide are vendored locally; fonts are self-hosted. Nothing is loaded from another origin. -->
   <script src="/vendor/lucide.min.js"></script>
   <script src="/app.js"></script>
+  <!-- learn hook (temporary, replaced by the shell integration) -->
+  <link rel="stylesheet" href="/learn/learn.css" />
+  <script src="/learn/learn.js"></script>
   <script defer src="/vendor/alpine.min.js"></script>
 </head>
 <body x-data="gatewayUI()" x-init="init()" x-cloak @keydown.escape="onEscape()">
@@ -34,6 +37,10 @@
       </a>
       <a class="nav" href="#/topology" :class="view==='topology' && 'active'" :aria-current="view==='topology' ? 'page' : null" @click="sidebarOpen=false">
         <i data-lucide="git-fork"></i><span class="nav-label">Topology</span>
+      </a>
+      <!-- learn hook (temporary, replaced by the shell integration) -->
+      <a class="nav" href="#/learn" :class="view==='learn' && 'active'" :aria-current="view==='learn' ? 'page' : null" @click="sidebarOpen=false">
+        <i data-lucide="book-open"></i><span class="nav-label">Learn</span>
       </a>
     </section>
     <section class="nav-group" aria-labelledby="g-res">
@@ -164,7 +171,7 @@
 
   <main class="content" id="content" tabindex="-1">
 
-    <section class="page-heading">
+    <section class="page-heading" x-show="view!=='learn'">
       <div>
         <span class="page-eyebrow"><span x-text="ctx.context || 'Gateway API'"></span><span x-show="namespace!=='all'"> · <span x-text="namespace"></span></span></span>
         <h1><span x-text="meta().title"></span><span class="count" x-show="meta().count!==null" x-text="meta().count"></span></h1>
@@ -199,6 +206,9 @@
           <template x-for="i in 6" :key="i"><div class="skeleton"></div></template>
         </div></div>
       </template>
+
+      <!-- learn hook (temporary, replaced by the shell integration) -->
+      <section id="learn-root" class="learn-root" x-show="view==='learn'" aria-label="Gateway API guide"></section>
 
       <!-- ============ OVERVIEW ============ -->
       <div x-show="view==='overview' && loaded">

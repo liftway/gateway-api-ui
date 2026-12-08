@@ -92,6 +92,7 @@ function gatewayUI() {
       await this.reload(true);
       this.setupAuto();
       this.applyObject(target);
+      if (target.view === 'learn') this.mountLearn(); // learn hook (temporary)
     },
 
     renderIcons() { this.$nextTick(() => window.lucide && window.lucide.createIcons()); },
@@ -100,7 +101,7 @@ function gatewayUI() {
     focusContent() { const c = document.getElementById('content'); if (c) c.focus(); },
 
     // ---- hash routing: #/<view>[/<namespace>/<name>][?kind=..&tab=..] ----
-    VIEWS: ['overview', 'topology', 'gatewayclasses', 'gateways', 'routes', 'policies', 'ai'],
+    VIEWS: ['overview', 'topology', 'learn', 'gatewayclasses', 'gateways', 'routes', 'policies', 'ai'],
     VIEW_OF_KIND: { GatewayClass: 'gatewayclasses', Gateway: 'gateways', HTTPRoute: 'routes', GRPCRoute: 'routes', TLSRoute: 'routes', TCPRoute: 'routes',
       AIGatewayRoute: 'ai', SecurityPolicy: 'policies', ClientTrafficPolicy: 'policies', BackendTrafficPolicy: 'policies', BackendSecurityPolicy: 'policies' },
     parseHash() {
@@ -138,6 +139,17 @@ function gatewayUI() {
       if (changed && this.ctx.connected) await this.reload();
       this.applyObject(r);
       window.scrollTo(0, 0);
+      if (r.view === 'learn') this.mountLearn();
+    },
+    // learn hook (temporary, replaced by the shell integration)
+    mountLearn() {
+      const self = this, L = window.GatewayLearn, el = document.getElementById('learn-root');
+      if (!L || !el) return;
+      const ctx = { navigate: (h) => { location.hash = h; }, canWrite: this.canWrite(), openEditor: (y) => this.openCreateYaml('New resource', y),
+        get counts() { return { gateways: self.counts.gateways, routes: self.counts.routes, classes: self.counts.gatewayClasses, policies: self.counts.policies }; } };
+      if (!el.dataset.mounted) { el.dataset.mounted = '1'; L.mount(el, ctx); fetch('/api/overview').then(r => r.json()).then(o => { Object.assign(self.counts, o.counts || {}); L.update(ctx); }).catch(() => {}); } else L.update && L.update(ctx);
+      const seg = location.hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean);
+      L.navigate(seg[1], seg[2]);
     },
     applyObject(r) {
       if (!r.obj) return;
@@ -153,6 +165,7 @@ function gatewayUI() {
     meta() {
       const m = {
         overview: ['Dashboard', 'Overview', 'Health of your gateways and routes at a glance.', null],
+        learn: ['Dashboard', 'Learn', 'How the Gateway API works.', null],
         topology: ['Dashboard', 'Topology', 'How classes, gateways, routes and backends connect.', null],
         gatewayclasses: ['Resources', 'Gateway Classes', 'Controllers registered in the cluster.', this.gatewayClasses.length],
         gateways: ['Resources', 'Gateways', 'Listeners, addresses and their attached routes.', this.filtered(this.gateways).length],
