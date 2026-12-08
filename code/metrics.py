@@ -100,6 +100,11 @@ class GatewayApiCollector:
         # kube_provider() returns the (cached) KubeClient, or raises if unconfigured.
         self._kube = kube_provider
 
+    def describe(self):
+        # Empty describe(): prometheus_client otherwise calls collect() once at
+        # registration, which would hit the apiserver while the app is starting.
+        return []
+
     def collect(self):
         ok = GaugeMetricFamily(
             "gatewayapi_scrape_ok", "1 if the apiserver was reachable on this scrape.")
