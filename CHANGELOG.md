@@ -89,6 +89,9 @@ contains breaking changes; read "Breaking changes and migration" before upgradin
   version (`2.0.0`) instead of `latest`, and the image tag defaults to it. Plain manifests in `deploy/`
   use the same image and no longer use `:latest`.
 - The dev server (`make dev`, `make run`) binds to `127.0.0.1` instead of `0.0.0.0`.
+- The image is built in two stages and ships without `pip`, `setuptools` and `wheel` (the app installs
+  nothing at runtime, and pip's vendored `urllib3`/`msgpack` triggered scanner findings); the runtime
+  stage runs `apt-get upgrade` so OS security fixes newer than the pinned base digest are included.
 - Python 3.13 base image (`python:3.13-slim-trixie`).
 - `uvicorn[standard]` is replaced by plain `uvicorn` (fewer dependencies in the image).
 

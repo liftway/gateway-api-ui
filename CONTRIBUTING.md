@@ -53,8 +53,25 @@ uv pip compile code/requirements-dev.in --generate-hashes --python-version 3.13 
 ```
 
 (`make lock` runs both.) The Docker image installs with `pip install --require-hashes --only-binary=:all:`,
-so every dependency needs a wheel. The base image in the `Dockerfile` is pinned by digest; Dependabot
+so every dependency needs a wheel. The final image is built in two stages and ships without `pip`, `setuptools` or `wheel`. The base image in the `Dockerfile` is pinned by digest; Dependabot
 proposes updates for it, for the Python packages and for the GitHub Actions (also pinned by commit SHA).
+
+### Refreshing the base image
+
+The `Dockerfile` pins `python:3.13-slim-trixie` by digest, and the runtime stage also runs
+`apt-get upgrade` so Debian security fixes published after that digest are included. To refresh the digest
+by hand: `docker buildx imagetools inspect python:3.13-slim-trixie` (use the top-level `Digest`), edit the
+`BASE` argument, rebuild and run the scan locally:
+
+```sh
+docker build -t gateway-api-ui:test .
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image \
+  --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 gateway-api-ui:test
+```
+
+Dependabot proposes digest bumps weekly. The scheduled **Security** workflow (Mondays) rebuilds the image
+and scans it, so a newly published fix for an OS package shows up as a failing run; a rebuild (which re-runs
+`apt-get upgrade`) or a digest bump clears it.
 
 ## Commit messages and pull requests
 
