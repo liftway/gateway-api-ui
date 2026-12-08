@@ -690,3 +690,9 @@ details[open] .sum-chev{transform:rotate(180deg)}
 .drawer-title-row{display:flex;align-items:center;gap:.5rem;margin-top:.75rem}
 .drawer-title-row .drawer-title{margin-top:0}
 .drawer:focus{outline:none}
+
+/* a logo file that carries a wordmark next to the mark: the tile shows the mark only (file unmodified) */
+.prov-logo{--pad:.3125rem}
+.prov-logo.sm{--pad:.2rem}
+.prov-logo.crop{position:relative;overflow:hidden}
+.prov-logo.crop img{position:absolute;max-width:none;width:auto;height:calc((100% - 2 * var(--pad)) * var(--zh,1));left:calc(var(--pad) + (100% - 2 * var(--pad)) * var(--zl,0));top:50%;transform:translateY(-50%)}

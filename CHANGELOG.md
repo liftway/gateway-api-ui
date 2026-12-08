@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- Official provider logos for Traefik, NGINX (and NGINX Gateway Fabric), Kong and HAProxy, unmodified,
+  with their sources, hashes and trademark pages in `code/static/vendor/logos/README.md` and
+  `THIRD_PARTY_NOTICES.md`. Kong's separate dark-background mark is used in the dark theme. GKE Gateway
+  and AWS Gateway still show the neutral icon.
+
 ### Changed
 
 - Releasing is now a single workflow (`release.yml`). Merging a version bump to `main` builds and
