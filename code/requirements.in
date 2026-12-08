@@ -1,0 +1,15 @@
+# Direct runtime dependencies. The fully pinned, hash-locked code/requirements.txt
+# is generated from this file:
+#
+#   uv pip compile code/requirements.in --generate-hashes --python-version 3.13 \
+#       --output-file code/requirements.txt
+#
+# Never edit requirements.txt by hand.
+fastapi
+uvicorn
+kubernetes
+PyYAML
+prometheus-client
+PyJWT[crypto]
+urllib3
+certifi

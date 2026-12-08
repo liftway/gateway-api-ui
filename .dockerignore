@@ -1,5 +1,12 @@
 **/__pycache__
 *.pyc
 .git
+.github
 deploy
+charts
+tests
+images
 *.md
+code/requirements-dev.*
+code/.pytest_cache
+.venv
