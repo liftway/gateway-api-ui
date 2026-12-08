@@ -307,6 +307,8 @@
     function fit() { stage.classList.toggle('stacked', stage.clientWidth < 620); layout(); }
     var ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(function () { fit(); }) : null;
     if (ro) ro.observe(stage);
+    var themeObs = typeof MutationObserver !== 'undefined' ? new MutationObserver(function () { readColors(); drawStatic(); }) : null;
+    if (themeObs) themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     var tk = A.ticker(frame);
     var io = null;
     if ('IntersectionObserver' in window) {
@@ -317,6 +319,6 @@
     setPreset('canary');
     setTimeout(fit, 60);
 
-    return { cleanup: function () { tk.stop(); clearInterval(batchTimer); if (io) io.disconnect(); if (ro) ro.disconnect(); } };
+    return { cleanup: function () { if (themeObs) themeObs.disconnect(); tk.stop(); clearInterval(batchTimer); if (io) io.disconnect(); if (ro) ro.disconnect(); } };
   });
 })();

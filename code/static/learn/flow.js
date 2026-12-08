@@ -47,7 +47,7 @@
         text: function () { return 'The proxy validates a token before the request reaches your Service: ' + (S.authKind === 'oidc' ? 'OIDC sends an unauthenticated browser to the identity provider.' : 'JWT checks the signature and issuer against a JWKS.') + ' The Gateway API has no standard authentication object. SecurityPolicy is specific to Envoy Gateway, and other controllers use their own resources. The API only defines an Experimental ExternalAuth filter.'; } },
       { id: 'rewrite', label: 'Header rewrite', icon: 'shuffle', where: 3,
         avail: function () { return isWeb(); }, why: function () { return NO_L7; },
-        api: function () { return { channel: 'Standard', level: 'Core', note: 'Request header modifier is Core. Response header modifier is Extended.' }; },
+        api: function () { return { channel: 'Standard', level: 'Core' }; },
         where_: isGrpc() ? 'GRPCRoute filters' : 'HTTPRoute filters', field: 'filters[].type: RequestHeaderModifier, ResponseHeaderModifier',
         text: function () { return 'Filters on the route edit headers on the way in (set, add, remove) and on the way out. RequestHeaderModifier is Core. ResponseHeaderModifier is Extended: check supportedFeatures.'; } },
       { id: 'timeout', label: 'Timeout', icon: 'timer', where: 3,
@@ -117,7 +117,7 @@
       var s = c.sees, L = labels();
       if (S.proto === 'tls' || S.proto === 'tcp') {
         if (s.tls && S.proto === 'tls') return { text: 'TLS handshake failure', short: 'TLS', drop: false, tls: true };
-        return { text: 'Connection closed or reset. There is no HTTP response to read.', short: 'RST', drop: !!s.drop, tls: false };
+        return { text: 'Connection closed or reset (there is no HTTP response to read)', brief: 'Connection closed or reset', short: 'RST', drop: !!s.drop, tls: false };
       }
       if (S.proto === 'grpc' && s.code) {
         var g = { 404: 'UNIMPLEMENTED', 401: 'UNAUTHENTICATED', 429: 'UNAVAILABLE', 503: 'UNAVAILABLE', 500: 'UNKNOWN' }[s.code];
@@ -338,7 +338,7 @@
     /* ---------- failure picker ---------- */
     var failCard = h('section', { class: 'lg-card lg-failpick', hidden: true, 'aria-label': 'Where should it break?' });
     var failStages = h('div', { class: 'lg-ctl-r' });
-    var failCauses = h('div', { class: 'lg-causes', role: 'radiogroup', 'aria-label': 'Cause' });
+    var failCauses = h('div', { class: 'lg-causes', role: 'group', 'aria-label': 'Cause' });
     failCard.appendChild(h('div', { class: 'lg-ctl-row' }, h('div', { class: 'lg-ctl-l' }, h('span', { class: 'lg-lbl', text: 'Where does it break?' }), h('span', { class: 'lg-sub', text: 'Pick a hop and a cause' })), failStages));
     failCard.appendChild(failCauses);
     ui.appendChild(failCard);
@@ -458,8 +458,8 @@
       var list = C.forStage(S.failStage, S);
       if (!list.some(function (c) { return c.id === S.failCause; })) S.failCause = list[0] && list[0].id;
       list.forEach(function (c) {
-        var b = h('button', { type: 'button', class: 'lg-cause', role: 'radio', 'aria-checked': String(c.id === S.failCause), dataset: { id: c.id } },
-          h('span', { class: 'lg-cause-t', text: c.title }), h('span', { class: 'lg-cause-s mono', text: clientSees(c).short === 'RST' || clientSees(c).short === 'TLS' ? clientSees(c).text.split('.')[0] : clientSees(c).text }));
+        var b = h('button', { type: 'button', class: 'lg-cause', 'aria-pressed': String(c.id === S.failCause), dataset: { id: c.id } },
+          h('span', { class: 'lg-cause-t', text: c.title }), h('span', { class: 'lg-cause-s mono', text: clientSees(c).brief || clientSees(c).text }));
         b.addEventListener('click', function () { S.failCause = c.id; refresh(true); });
         failCauses.appendChild(b);
       });

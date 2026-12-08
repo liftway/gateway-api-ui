@@ -7,7 +7,7 @@
 .learn .icon.flip{transform:scaleX(-1)}
 
 .learn{
-  max-width:76rem;margin:0 auto;font-size:.9375rem;color:var(--text);
+  max-width:90rem;margin:0 auto;font-size:.9375rem;color:var(--text);
   /* Syntax colours for the always-dark code panel. No design token exists for them. Values are the app's
      own accent family: brand lime (the logo colour), the dark-theme --warn, and a soft blue. */
   --syn-key:#8cc8ff;--syn-str:#a6e35a;--syn-num:#f2c46b;--syn-dim:#7b8594;
@@ -19,7 +19,7 @@
 .learn .small{font-size:.8125rem}
 
 /* ---------- hero, tabs ---------- */
-.lg-hero{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:1rem 2rem;padding:.25rem 0 1.25rem}
+.lg-hero{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:.75rem 2rem;padding:0 0 1rem}
 .lg-hero-copy{max-width:48rem}
 .lg-eyebrow{display:block;margin-bottom:.625rem;font:500 .75rem var(--font-mono);letter-spacing:.09em;text-transform:uppercase;color:var(--subtle)}
 .lg-hero h1{font-size:2.25rem;line-height:1.1;font-weight:650;letter-spacing:-.03em}
@@ -38,8 +38,8 @@
 .lg-tab[aria-current="page"] .icon{color:var(--accent-ink)}
 .lg-tab[aria-current="page"] .lg-tab-n{background:var(--accent);color:var(--bg)}
 
-.lg-body{padding-top:1.75rem}
-.lg-topic-head{margin-bottom:1.25rem}
+.lg-body{padding-top:1.25rem}
+.lg-topic-head{margin-bottom:1rem}
 .lg-topic-head h2{font-size:1.625rem;font-weight:650;letter-spacing:-.025em}
 .lg-topic-head p{margin:.375rem 0 0;color:var(--muted);font-size:1rem}
 .lg-loading,.lg-error{padding:3rem 0;color:var(--muted)}
@@ -147,10 +147,10 @@ section h3{font-size:1.125rem;font-weight:620;margin:0 0 .25rem}
 .lg-failpick .lg-causes{display:grid;grid-template-columns:repeat(auto-fill,minmax(14rem,1fr));gap:.5rem;margin-top:1rem}
 .lg-cause{display:grid;gap:.1875rem;text-align:left;padding:.625rem .75rem;border:1px solid var(--line-strong);border-radius:.625rem;background:var(--panel);transition:border-color .15s,background .15s}
 .lg-cause:hover{background:var(--panel-2)}
-.lg-cause[aria-checked="true"]{border-color:var(--bad);background:var(--bad-bg)}
+.lg-cause[aria-pressed="true"]{border-color:var(--bad);background:var(--bad-bg)}
 .lg-cause-t{font-weight:600;font-size:.875rem}
 .lg-cause-s{font-size:.75rem;color:var(--muted)}
-.lg-cause[aria-checked="true"] .lg-cause-s{color:var(--bad-fg)}
+.lg-cause[aria-pressed="true"] .lg-cause-s{color:var(--bad-fg)}
 .lg-legend{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin:.75rem 0 0;font-size:.75rem;color:var(--subtle);max-width:none}
 .lg-legend-i{display:inline-flex;align-items:center;gap:.375rem}
 .lg-chip-sample{display:inline-block;width:.75rem;height:.75rem;border-radius:.1875rem;background:var(--accent-tint);border:1px solid color-mix(in srgb,var(--accent) 45%,transparent)}
@@ -326,8 +326,8 @@ section h3{font-size:1.125rem;font-weight:620;margin:0 0 .25rem}
 .lg-symptom:hover{background:var(--panel-2)}
 .lg-symptom b{font-size:.9375rem;font-weight:600}
 .lg-symptom span{font-size:.8125rem;color:var(--muted)}
-.lg-symptom[aria-checked="true"]{border-color:var(--accent);background:var(--accent-tint)}
-.lg-symptom[aria-checked="true"] b{color:var(--accent-ink)}
+.lg-symptom[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-tint)}
+.lg-symptom[aria-pressed="true"] b{color:var(--accent-ink)}
 .lg-reasons{display:flex;flex-wrap:wrap;gap:.375rem}
 .lg-reason{padding:.25rem .625rem;border:1px solid var(--line-strong);border-radius:999px;background:var(--panel);font-size:.75rem;color:var(--text-2)}
 .lg-reason:hover{background:var(--accent-tint);border-color:var(--accent);color:var(--accent-ink)}
@@ -467,8 +467,8 @@ section h3{font-size:1.125rem;font-weight:620;margin:0 0 .25rem}
 .lg-pick:hover{background:var(--panel-2)}
 .lg-pick b{font-size:.9375rem;font-weight:600}
 .lg-pick span{font-size:.8125rem;color:var(--muted)}
-.lg-pick[aria-checked="true"]{border-color:var(--accent);background:var(--accent-tint);box-shadow:0 0 0 .1875rem color-mix(in srgb,var(--accent) 18%,transparent)}
-.lg-pick[aria-checked="true"] b{color:var(--accent-ink)}
+.lg-pick[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-tint);box-shadow:0 0 0 .1875rem color-mix(in srgb,var(--accent) 18%,transparent)}
+.lg-pick[aria-pressed="true"] b{color:var(--accent-ink)}
 .lg-pick-h{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap}
 .lg-pick-h h4{font-size:1.375rem;font-weight:650;letter-spacing:-.02em}
 .lg-pick-h .lg-lbl{width:100%}
@@ -580,10 +580,14 @@ section h3{font-size:1.125rem;font-weight:620;margin:0 0 .25rem}
 .lg-cluster-body .lg-note{margin:.875rem 0 0}
 .lg-cluster-body .lg-code{margin-top:1rem}
 .lg-matrix tr.missing td{color:var(--subtle)}
-.lg-cls-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(20rem,1fr));gap:.75rem;margin-top:.5rem}
+.lg-cls-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:.75rem;margin-top:.5rem}
 .lg-cls{padding:1rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}
 .lg-cls-h{display:flex;justify-content:space-between;gap:.75rem;flex-wrap:wrap;align-items:baseline}
 .lg-cls-h .small{color:var(--subtle)}
 .lg-featchips{display:flex;flex-wrap:wrap;gap:.25rem;margin:.375rem 0 .75rem}
 .lg-matrix td:nth-child(3),.lg-matrix td:nth-child(4){white-space:nowrap}
 .lg-matrix td{padding:.5rem .75rem}
+.lg-matrix td:last-child{max-width:20rem;overflow-wrap:anywhere}
+.lg-td-cl{white-space:nowrap}
+.lg-pick-layout>.lg-card{scroll-margin-top:8rem}
+.lg-featchips .lg-badge{white-space:normal;overflow-wrap:anywhere}

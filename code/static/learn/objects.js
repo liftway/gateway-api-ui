@@ -143,7 +143,7 @@
       var roleName = (ROLES.filter(function (r) { return r.id === o.role; })[0] || {}).label;
       meta.appendChild(h('div', null, h('span', { class: 'lg-lbl', text: 'Usually owned by' }), h('p', { text: roleName })));
       if (counts && o.count && counts[o.count] !== undefined) {
-        meta.appendChild(h('div', null, h('span', { class: 'lg-lbl', text: 'In this cluster' }), h('p', null, h('a', { class: 'text-link lg-count', href: o.href }, String(counts[o.count]) + (o.id === 'GatewayClass' ? ' classes' : o.id === 'Gateway' ? ' gateways' : o.count === 'policies' ? ' policies' : ' routes') + ' →'))));
+        meta.appendChild(h('div', null, h('span', { class: 'lg-lbl', text: 'In this cluster' }), h('p', null, h('a', { class: 'text-link lg-count', href: o.href }, String(counts[o.count]) + (o.id === 'GatewayClass' ? ' classes' : o.id === 'Gateway' ? ' gateways' : o.count === 'policies' ? ' policies' : ' routes (all kinds)') + ' →'))));
       }
       var rel = relatedLinks(o);
       if (rel.length) {

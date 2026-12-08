@@ -41,11 +41,11 @@
         notes: ['Only meshes that implement GAMMA support it. Check your mesh\'s conformance report.', 'Ingress controllers and Gateway implementations that do not do mesh ignore it.'] }
     ];
     var pick = 'http';
-    var cardHost = h('div', { class: 'lg-pickgrid', role: 'radiogroup', 'aria-label': 'Kind of traffic' });
+    var cardHost = h('div', { class: 'lg-pickgrid', role: 'group', 'aria-label': 'Kind of traffic' });
     var resultHost = h('div', { class: 'lg-pick-res', 'aria-live': 'off' });
     var pickBtns = TRAFFIC.map(function (t) {
-      var b = h('button', { type: 'button', class: 'lg-pick', role: 'radio', 'aria-checked': String(t.id === pick), dataset: { id: t.id } }, h('b', { text: t.label }), h('span', { text: t.hint }));
-      b.addEventListener('click', function () { pick = t.id; pickBtns.forEach(function (x) { x.setAttribute('aria-checked', String(x.dataset.id === pick)); }); showPick(true); });
+      var b = h('button', { type: 'button', class: 'lg-pick', 'aria-pressed': String(t.id === pick), dataset: { id: t.id } }, h('b', { text: t.label }), h('span', { text: t.hint }));
+      b.addEventListener('click', function () { pick = t.id; pickBtns.forEach(function (x) { x.setAttribute('aria-pressed', String(x.dataset.id === pick)); }); showPick(true); });
       cardHost.appendChild(b); return b;
     });
     function showPick(user) {
@@ -57,7 +57,10 @@
       resultHost.appendChild(h('ul', { class: 'lg-status-list' }, t.notes.map(function (n) { return h('li', { text: n }); })));
       if (t.api.note) resultHost.appendChild(h('p', { class: 'lg-muted small', text: t.api.note }));
       if (t.yaml) resultHost.appendChild(A.code(Y.objects[t.yaml].join('\n'), { title: t.kind, compact: true }));
-      if (user) A.announce('Use ' + t.kind);
+      if (user) {
+        A.announce('Use ' + t.kind);
+        if (window.innerWidth < 1000) resultHost.parentNode.scrollIntoView({ block: 'start', behavior: A.reduced() ? 'auto' : 'smooth' });
+      }
     }
     root.appendChild(h('section', { class: 'lg-section', 'aria-labelledby': 'lg-c1' },
       h('h3', { id: 'lg-c1', text: '1. Which route kind?' }),

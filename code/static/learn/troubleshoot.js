@@ -32,12 +32,12 @@
     root.appendChild(basics);
 
     /* ---------- symptom picker ---------- */
-    var picker = h('div', { class: 'lg-symptoms', role: 'radiogroup', 'aria-label': 'Symptom' });
+    var picker = h('div', { class: 'lg-symptoms', role: 'group', 'aria-label': 'Symptom' });
     var all = [{ id: 'all', label: 'Show all', hint: 'Every case, by hop' }].concat(C.symptoms);
     var symBtns = all.map(function (s) {
-      var b = h('button', { type: 'button', class: 'lg-symptom', role: 'radio', 'aria-checked': String(s.id === filter), dataset: { id: s.id } },
+      var b = h('button', { type: 'button', class: 'lg-symptom', 'aria-pressed': String(s.id === filter), dataset: { id: s.id } },
         h('b', { text: s.label }), h('span', { text: s.hint }));
-      b.addEventListener('click', function () { filter = s.id; renderList(); symBtns.forEach(function (x) { x.setAttribute('aria-checked', String(x.dataset.id === filter)); }); A.announce(visible().length + ' cases shown'); });
+      b.addEventListener('click', function () { filter = s.id; renderList(); symBtns.forEach(function (x) { x.setAttribute('aria-pressed', String(x.dataset.id === filter)); }); A.announce(visible().length + ' cases shown'); });
       return b;
     });
     symBtns.forEach(function (b) { picker.appendChild(b); });
@@ -202,7 +202,7 @@
       anchor: function (a) {
         var id = a === 'ref-not-permitted-listener' ? 'ref-not-permitted' : a;
         if (!cardEls[id]) return;
-        if (visible().indexOf(cardEls[id]._case) < 0) { filter = 'all'; symBtns.forEach(function (x) { x.setAttribute('aria-checked', String(x.dataset.id === 'all')); }); renderList(); }
+        if (visible().indexOf(cardEls[id]._case) < 0) { filter = 'all'; symBtns.forEach(function (x) { x.setAttribute('aria-pressed', String(x.dataset.id === 'all')); }); renderList(); }
       },
       cleanup: function () { closeCard(); }
     };

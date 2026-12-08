@@ -117,14 +117,14 @@
           h('td', { class: 'mono', text: r.res !== last ? r.res : '' }), h('td', { text: r.feat }),
           h('td', null, A.badge(r.lvl === 'Core' ? 'core' : r.lvl === 'Impl' ? 'impl' : 'ext', r.lvl === 'Impl' ? 'Implementation-specific' : r.lvl)),
           h('td', null, A.badge(r.ch === 'Standard' ? 'std' : 'exp', r.ch), r.since ? A.badge('plain', 'since ' + r.since) : null),
-          h('td', { class: 'mono small', text: r.name || '' }), supportCell(r)));
+          supportCell(r), h('td', { class: 'mono small', text: r.name || '' })));
         last = r.res;
       });
       theadCluster.hidden = !activeClass;
       countEl.textContent = list.length + ' of ' + M.length + ' features shown.' + (activeClass ? ' The last column shows what ' + activeClass.name + ' reports in status.supportedFeatures.' : '');
     }
     var matrix = h('div', { class: 'lg-table-wrap' }, h('table', { class: 'lg-table lg-matrix' },
-      h('thead', null, h('tr', null, h('th', { text: 'Resource' }), h('th', { text: 'Feature' }), h('th', { text: 'Support' }), h('th', { text: 'Channel in ' + UPSTREAM }), h('th', { text: 'Conformance feature name' }), theadCluster)), tbody));
+      h('thead', null, h('tr', null, h('th', { text: 'Resource' }), h('th', { text: 'Feature' }), h('th', { text: 'Support' }), h('th', { text: 'Channel in ' + UPSTREAM }), theadCluster, h('th', { text: 'Conformance feature name' }))), tbody));
     root.appendChild(h('section', { class: 'lg-section', 'aria-labelledby': 'lg-k3' },
       h('h3', { id: 'lg-k3', text: 'Feature matrix' }),
       h('p', { class: 'lg-muted', text: 'The main features by support level and channel, for Gateway API ' + UPSTREAM + '. A feature is usable on a cluster only if its CRD field is installed (channel) and the controller implements it (support level).' }),
@@ -165,6 +165,8 @@
 
       /* resources */
       if (res.length) {
+        var order = { standard: 0, experimental: 1, implementation: 2 };
+        res = res.slice().sort(function (a, b) { return (order[a.channel] === undefined ? 3 : order[a.channel]) - (order[b.channel] === undefined ? 3 : order[b.channel]); });
         var rows = res.map(function (r) {
           var inst = !!r.version;
           var ch = r.channel === 'standard' ? A.badge('std', 'Standard') : r.channel === 'experimental' ? A.badge('exp', 'Experimental') : r.channel === 'implementation' ? A.badge('impl', 'Implementation-specific') : A.badge('plain', r.channel || 'unknown');
@@ -176,7 +178,7 @@
         });
         clusterBody.appendChild(h('h4', { class: 'lg-h4', text: 'Resources' }));
         clusterBody.appendChild(h('div', { class: 'lg-table-wrap' }, h('table', { class: 'lg-table' }, h('thead', null, h('tr', null, h('th', { text: 'Kind' }), h('th', { text: 'API group' }), h('th', { text: 'In cluster' }), h('th', { text: 'Version served' }), h('th', { text: 'Channel upstream' }))), h('tbody', null, rows))));
-        if (missing.length) clusterBody.appendChild(h('p', { class: 'lg-muted small', text: 'A kind that is not installed cannot be used. Apply the Standard bundle (or the Experimental one for x-k8s.io kinds) from the install commands above.' }));
+        if (missing.length) clusterBody.appendChild(h('p', { class: 'lg-muted small', text: 'A kind that is not installed cannot be used. Missing Gateway API kinds come from the install commands above. Implementation-specific kinds are optional: they exist only if you installed that controller\'s extension.' }));
       }
 
       /* classes */
@@ -184,12 +186,14 @@
       if (!cls.length) {
         clusterBody.appendChild(h('p', { class: 'lg-muted', text: 'No GatewayClass in this cluster.' }));
       } else {
+        var anyEmpty = cls.some(function (c) { return !(Array.isArray(c.supportedFeatures) && c.supportedFeatures.length); });
+        if (anyEmpty) clusterBody.appendChild(h('p', { class: 'lg-muted', text: 'A controller that reports nothing in status.supportedFeatures leaves you guessing: the API cannot tell you what it implements. Check its documentation and its conformance report, and test the feature on a spare route before you rely on it.' }));
         var grid = h('div', { class: 'lg-cls-grid' });
         cls.forEach(function (c) {
           var feats = Array.isArray(c.supportedFeatures) ? c.supportedFeatures : [];
           var card = h('article', { class: 'lg-cls' }, h('div', { class: 'lg-cls-h' }, h('b', { class: 'mono', text: c.name || '?' }), h('span', { class: 'mono small', text: c.controller || 'no controller' })));
           if (!feats.length) {
-            card.appendChild(h('p', { class: 'lg-muted', text: 'This controller does not report supported features: status.supportedFeatures is empty. The API cannot tell you what it implements. Check its documentation and its conformance report, and test the feature on a spare route.' }));
+            card.appendChild(h('p', { class: 'lg-muted small', text: 'Does not report supported features.' }));
           } else {
             card.appendChild(h('p', { class: 'lg-muted small', text: feats.length + ' feature' + (feats.length === 1 ? '' : 's') + ' reported:' }));
             card.appendChild(h('div', { class: 'lg-featchips' }, feats.slice().sort().map(function (f) { return h('span', { class: 'lg-badge ext mono', text: String(f) }); })));

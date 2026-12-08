@@ -251,8 +251,7 @@
     state.head = h('header', { class: 'lg-hero' },
       h('div', { class: 'lg-hero-copy' },
         h('span', { class: 'lg-eyebrow', text: 'Guide · Gateway API ' + GATEWAY_API }),
-        h('h1', { text: 'Learn the Gateway API' }),
-        h('p', { class: 'lg-lead', text: 'Gateway API is the successor to Ingress. Each topic is a small interactive model: change something and watch what happens.' })),
+        h('h1', { text: 'Learn the Gateway API' })),
       sampleNote());
     state.body = h('div', { class: 'lg-body' });
     state.foot = h('footer', { class: 'lg-foot' });
