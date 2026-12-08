@@ -41,16 +41,56 @@ def _conditions(obj: dict) -> list[dict]:
     ]
 
 
-def _health_from_conditions(conds: list[dict]) -> str:
-    """Roll a set of conditions into ok | warn | error | unknown."""
+_RELEVANT = ("Accepted", "Programmed", "ResolvedRefs")
+
+
+def _health_from_conditions(conds: list[dict], required: tuple[str, ...] = ()) -> str:
+    """Roll a set of conditions into ok | warn | error | unknown.
+
+    `ok` needs positive evidence: at least one relevant condition (Accepted,
+    Programmed, ResolvedRefs), every relevant condition explicitly `True`, and every
+    type in `required` present. A relevant condition that is `Unknown` (e.g. "Waiting
+    for controller"), or a missing required one, rolls up to `unknown`, never `ok`.
+    Precedence: error (a relevant condition is False) > warn (another condition is
+    False, e.g. BackendsAvailable) > unknown > ok.
+    """
     if not conds:
         return "unknown"
-    bad = [c for c in conds if c.get("status") == "False"]
-    if any(c.get("type") in ("Accepted", "Programmed", "ResolvedRefs") for c in bad):
+    if any(c.get("status") == "False" and c.get("type") in _RELEVANT for c in conds):
         return "error"
-    if bad:
+    if any(c.get("status") == "False" for c in conds):
         return "warn"
+    relevant = [c for c in conds if c.get("type") in _RELEVANT]
+    present = {c.get("type") for c in conds}
+    if not relevant or any(c.get("status") != "True" for c in relevant) \
+            or any(t not in present for t in required):
+        return "unknown"
     return "ok"
+
+
+def listener_conditions(listeners: list[dict]) -> list[dict]:
+    """Flatten per-listener conditions, each tagged with its listener name."""
+    return [{**c, "listener": ls.get("name")} for ls in listeners for c in ls["conditions"]]
+
+
+def problem_details(item: dict) -> list[dict]:
+    """Conditions explaining a warn/error/unknown item, listener-aware.
+
+    Top-level conditions that are not `True` plus failing listener conditions
+    (`listener` names the listener). Used for the overview's problem reasons.
+    """
+    out = []
+    for c in list(item.get("conditions") or []) + list(item.get("listenerConditions") or []):
+        if c.get("status") != "True":
+            out.append({"listener": c.get("listener"), "type": c.get("type"),
+                        "status": c.get("status"), "reason": c.get("reason"),
+                        "message": c.get("message")})
+    return out
+
+
+def problem_reason(d: dict) -> str:
+    prefix = f"listener {d['listener']} \u00b7 " if d.get("listener") else ""
+    return f"{prefix}{d.get('type')}: {d.get('reason')}"
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +106,7 @@ def gatewayclass_view(obj: dict) -> dict:
         "controller": spec.get("controllerName"),
         "description": spec.get("description"),
         "conditions": conds,
-        "health": _health_from_conditions(conds),
+        "health": _health_from_conditions(conds, ("Accepted",)),
     }
 
 
@@ -103,6 +143,7 @@ def gateway_view(obj: dict) -> dict:
 
     addresses = [a.get("value") for a in (status.get("addresses") or spec.get("addresses") or [])]
     conds = _conditions(obj)
+    lconds = listener_conditions(listeners)
     return {
         "kind": "Gateway",
         **_meta(obj),
@@ -110,7 +151,9 @@ def gateway_view(obj: dict) -> dict:
         "addresses": addresses,
         "listeners": listeners,
         "conditions": conds,
-        "health": _health_from_conditions(conds + [c for ls in listeners for c in ls["conditions"]]),
+        # additive: listener conditions, each tagged with its listener name
+        "listenerConditions": lconds,
+        "health": _health_from_conditions(conds + lconds, ("Accepted", "Programmed")),
         "attachedRoutes": sum(ls["attachedRoutes"] for ls in listeners),
     }
 
@@ -198,7 +241,7 @@ def route_view(obj: dict, rtype: str) -> dict:
         "parentRefs": _parent_refs(spec, ns),
         "rules": rules,
         "conditions": parent_conditions,
-        "health": _health_from_conditions(parent_conditions),
+        "health": _health_from_conditions(parent_conditions, ("Accepted",)),
         "backendCount": sum(len(r["backendRefs"]) for r in rules),
     }
 
@@ -246,7 +289,7 @@ def route_summary(obj: dict, rtype: str) -> dict:
         "ruleCount": len(rules),
         "backendCount": len(all_backends),
         "backends": all_backends[:6],
-        "health": _health_from_conditions(pconds),
+        "health": _health_from_conditions(pconds, ("Accepted",)),
     }
 
 
@@ -325,7 +368,7 @@ def policy_view(obj: dict, kind: str) -> dict:
         **meta,
         "targetRefs": _target_refs(spec, meta["namespace"]),
         "conditions": conds,
-        "health": _health_from_conditions(conds),
+        "health": _health_from_conditions(conds, ("Accepted",)),
     }
 
 

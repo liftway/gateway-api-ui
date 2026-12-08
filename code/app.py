@@ -352,11 +352,13 @@ def create_app(settings: Settings | None = None,
         problems = []
         for item in gws + rts:
             if item.get("health") in ("warn", "error"):
-                bad = [c for c in item.get("conditions", []) if c.get("status") == "False"]
+                details = model.problem_details(item)
                 problems.append({
                     "kind": item["kind"], "name": item["name"],
                     "namespace": item.get("namespace"), "health": item["health"],
-                    "reasons": [f"{c.get('type')}: {c.get('reason')}" for c in bad][:3],
+                    "reasons": [model.problem_reason(d) for d in details][:3],
+                    # additive: full condition detail (incl. message and listener)
+                    "details": details[:5],
                 })
 
         route_by_type: dict[str, int] = {}

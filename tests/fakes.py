@@ -16,7 +16,7 @@ from kubernetes.client.rest import ApiException
 GW = {
     "metadata": {"name": "gw", "namespace": "team-a", "uid": "u1"},
     "spec": {"gatewayClassName": "eg", "listeners": [{"name": "http", "port": 80, "protocol": "HTTP"}]},
-    "status": {"conditions": [{"type": "Programmed", "status": "True"}]},
+    "status": {"conditions": [{"type": "Accepted", "status": "True"}, {"type": "Programmed", "status": "True"}]},
 }
 ROUTE = {
     "metadata": {
