@@ -15,3 +15,5 @@ keywords:
 maintainers:
   - name: Liftway
     url: https://liftway.dev
+annotations:
+  artifacthub.io/license: Apache-2.0

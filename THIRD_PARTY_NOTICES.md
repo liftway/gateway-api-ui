@@ -1,6 +1,7 @@
 # Third-party notices
 
-Gateway API UI itself is licensed under the [Apache License 2.0](LICENSE). The files below are
+Gateway API UI itself is licensed under the [Apache License 2.0](LICENSE); copyright 2026 The Liftway Authors, see
+[NOTICE](NOTICE). The files below are
 bundled with it under their own terms. Python dependencies are installed from PyPI at build time
 and are not redistributed in this repository; their licenses are available from the respective
 packages (`code/requirements.txt` lists the exact versions).

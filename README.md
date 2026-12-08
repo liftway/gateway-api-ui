@@ -547,5 +547,5 @@ single-page app (Alpine.js, vendored, and Lucide icon files) with handwritten CS
 
 ## License
 
-[Apache License 2.0](LICENSE). Bundled third-party material is listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[Apache License 2.0](LICENSE). Copyright 2026 The Liftway Authors; see [NOTICE](NOTICE). Bundled
+third-party material is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
