@@ -145,3 +145,56 @@ def test_policies():
 
 def test_fakekube_is_unaffected():
     assert FakeKube().server_version()
+
+
+# ---------------------------------------------------------------------------
+# overview problems list
+# ---------------------------------------------------------------------------
+
+OLD_ADMIN = {"metadata": {"name": "old-admin", "namespace": "internal-tools"},
+             "spec": {"parentRefs": [{"name": "legacy", "namespace": "gateway-system"}]}}
+CATALOG = route([*OK, cond("BackendsAvailable", "False", "EndpointsNotFound")])
+CATALOG["metadata"]["name"] = "catalog"
+
+
+def problems(make):
+    kube = make.kube
+    kube.list_gateway = lambda plural, namespace=None: {
+        "gateways": [EDGE, LEGACY], "gatewayclasses": [ORPHAN_CLASS],
+        "httproutes": [OLD_ADMIN, CATALOG]}.get(plural, [])
+    return make.client().get("/api/overview").json()["problems"]
+
+
+def test_overview_lists_unknown_after_errors_and_warnings(make):
+    p = problems(make)
+    assert [(x["kind"], x["name"], x["health"]) for x in p] == [
+        ("Gateway", "edge", "error"),
+        ("HTTPRoute", "catalog", "warn"),
+        ("Gateway", "legacy", "unknown"),
+        ("HTTPRoute", "old-admin", "unknown"),
+        ("GatewayClass", "orphan-class", "unknown"),
+    ]
+
+
+def test_unknown_reasons(make):
+    by = {x["name"]: x for x in problems(make)}
+    assert by["legacy"]["reasons"] == ["Accepted: Unknown (Pending)", "Programmed: Unknown (Pending)"]
+    assert by["orphan-class"]["reasons"] == ["Accepted: Unknown (Pending)"]
+    assert by["orphan-class"]["namespace"] is None
+    assert by["old-admin"]["reasons"] == ["No parent status: gateway gateway-system/legacy has not reported"]
+    assert by["legacy"]["details"][0]["message"] == "Waiting for controller"
+    assert by["catalog"]["reasons"] == ["BackendsAvailable: EndpointsNotFound"]
+
+
+def test_no_conditions_and_missing_required_condition():
+    assert model.problem_entry(model.gatewayclass_view({"metadata": {"name": "c"}, "spec": {}}))[0] == \
+        ["No status reported by a controller"]
+    g = model.gateway_view({"metadata": {"name": "g"}, "spec": {},
+                            "status": {"conditions": [cond("Accepted", "True")]}})
+    assert model.problem_entry(g)[0] == ["Missing condition: Programmed"]
+
+
+def test_problem_cap_is_kept(make):
+    many = [{"metadata": {"name": f"r{i}", "namespace": "n"}, "spec": {}} for i in range(70)]
+    make.kube.list_gateway = lambda plural, namespace=None: many if plural == "httproutes" else []
+    assert len(make.client().get("/api/overview").json()["problems"]) == 50

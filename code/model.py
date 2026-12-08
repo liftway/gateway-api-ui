@@ -90,7 +90,41 @@ def problem_details(item: dict) -> list[dict]:
 
 def problem_reason(d: dict) -> str:
     prefix = f"listener {d['listener']} \u00b7 " if d.get("listener") else ""
-    return f"{prefix}{d.get('type')}: {d.get('reason')}"
+    if d.get("type") is None:  # synthetic entry (no status / missing condition)
+        return d.get("reason") or ""
+    text = f"{prefix}{d.get('type')}: {d.get('status') if d.get('status') == 'Unknown' else d.get('reason')}"
+    if d.get("status") == "Unknown" and d.get("reason"):
+        text += f" ({d['reason']})"
+    return text
+
+
+_REQUIRED = {"GatewayClass": ("Accepted",), "Gateway": ("Accepted", "Programmed")}
+
+
+def _synthetic(reason: str, message: str | None = None) -> dict:
+    return {"listener": None, "type": None, "status": "Unknown", "reason": reason, "message": message}
+
+
+def problem_entry(item: dict) -> tuple[list[str], list[dict]]:
+    """(reasons, details) explaining why an item is warn / error / unknown.
+
+    Non-True conditions first. When an `unknown` item has none to show, say why:
+    no status at all, a route parent that never reported, or a missing required
+    condition.
+    """
+    details = problem_details(item)
+    if not details and item.get("health") == "unknown":
+        conds = list(item.get("conditions") or [])
+        if not conds:
+            details = [_synthetic(f"No parent status: gateway {p['namespace']}/{p['name']} has not reported")
+                       for p in item.get("parentRefs") or []]
+        else:
+            have = {c.get("type") for c in conds}
+            details = [_synthetic(f"Missing condition: {t}")
+                       for t in _REQUIRED.get(item["kind"], ()) if t not in have]
+        if not details:
+            details = [_synthetic("No status reported by a controller")]
+    return [problem_reason(d) for d in details], details
 
 
 # ---------------------------------------------------------------------------

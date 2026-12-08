@@ -349,17 +349,19 @@ def create_app(settings: Settings | None = None,
                 t[i.get("health", "unknown")] += 1
             return t
 
+        rank = {"error": 0, "warn": 1, "unknown": 2}
         problems = []
-        for item in gws + rts:
-            if item.get("health") in ("warn", "error"):
-                details = model.problem_details(item)
+        for item in gws + rts + classes:
+            if item.get("health") in rank:
+                reasons, details = model.problem_entry(item)
                 problems.append({
                     "kind": item["kind"], "name": item["name"],
                     "namespace": item.get("namespace"), "health": item["health"],
-                    "reasons": [model.problem_reason(d) for d in details][:3],
+                    "reasons": reasons[:3],
                     # additive: full condition detail (incl. message and listener)
                     "details": details[:5],
                 })
+        problems.sort(key=lambda p: rank[p["health"]])  # stable: error, warn, unknown
 
         route_by_type: dict[str, int] = {}
         for r in rts:
