@@ -365,6 +365,18 @@ _PROVIDER_TABLE = [
 ]
 
 
+def worst_health(healths) -> str:
+    """Worst of several health values: error > warn > unknown > ok.
+
+    `ok` needs at least one `ok` and nothing worse; no members at all is `unknown`.
+    """
+    seen = set(healths)
+    for h in ("error", "warn", "unknown"):
+        if h in seen:
+            return h
+    return "ok" if "ok" in seen else "unknown"
+
+
 def provider_of(controller: str | None) -> dict:
     c = (controller or "").lower()
     for key, name, color in _PROVIDER_TABLE:

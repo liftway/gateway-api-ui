@@ -14,6 +14,13 @@ All notable changes to this project are documented here. The format follows
   `total`. Gateways, gateway classes and policies also accept `q`, and optionally `limit`/`offset`
   (default: everything). Every item has `createdAt`. All of it runs on the cached lists.
 
+### Fixed
+
+- `/api/providers`: a provider's `health` is now the worst of its classes and gateways (error, warn,
+  unknown, ok); it is `ok` only if something is `ok` and nothing is worse, and `unknown` when all members
+  are unknown (it used to report `ok`). Providers gain `counts` (`error`, `warn`, `unknown`, `ok`) over
+  their gateways.
+
 ## 2.0.0 (unreleased)
 
 The first release under the `liftway` GitHub organisation, and a security hardening release. It

@@ -856,31 +856,32 @@ def create_app(settings: Settings | None = None,
         class_provider = {c["name"]: model.provider_of(c.get("controller")) for c in classes}
 
         agg: dict[str, dict] = {}
+        members: dict[str, list[str]] = {}   # provider key -> health of its classes and gateways
+
+        def entry(p: dict) -> dict:
+            members.setdefault(p["key"], [])
+            return agg.setdefault(p["key"], {
+                **p, "classes": 0, "gateways": 0, "controllers": set(),
+                "counts": dict.fromkeys(("error", "warn", "unknown", "ok"), 0)})
+
         for c in classes:
-            p = model.provider_of(c.get("controller"))
-            e = agg.setdefault(p["key"], {**p, "classes": 0, "gateways": 0,
-                                          "controllers": set(), "health": "ok"})
+            e = entry(model.provider_of(c.get("controller")))
             e["classes"] += 1
             e["controllers"].add(c.get("controller"))
-            if c["health"] in ("warn", "error"):
-                e["health"] = "warn" if e["health"] == "ok" else e["health"]
+            members[e["key"]].append(c["health"])
         for g in gws:
             p = class_provider.get(g.get("gatewayClassName"))
             if not p:
                 continue
-            e = agg.get(p["key"])
-            if e is None:
-                e = agg.setdefault(p["key"], {**p, "classes": 0, "gateways": 0,
-                                              "controllers": set(), "health": "ok"})
+            e = entry(p)
             e["gateways"] += 1
-            if g["health"] == "error":
-                e["health"] = "error"
-            elif g["health"] == "warn" and e["health"] == "ok":
-                e["health"] = "warn"
+            e["counts"][g["health"] if g["health"] in e["counts"] else "unknown"] += 1
+            members[e["key"]].append(g["health"])
 
         out = []
-        for e in agg.values():
+        for key, e in agg.items():
             e["controllers"] = sorted(x for x in e["controllers"] if x)
+            e["health"] = model.worst_health(members[key])
             out.append(e)
         out.sort(key=lambda x: (-x["gateways"], x["name"]))
         return {"items": out}
