@@ -1,0 +1,14 @@
+target-version = "py313"
+line-length = 110
+extend-exclude = ["code/static"]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "C4", "RUF"]
+ignore = [
+  "E501",    # line length is advisory
+  "B008",    # FastAPI Depends()/Query() in argument defaults
+  "S104",    # binding to 0.0.0.0 is intended inside the container
+]
+
+[lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]

@@ -1,0 +1,50 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. **Security vulnerabilities do not belong here** - use a
+        [private security advisory](https://github.com/liftway/gateway-api-ui/security/advisories/new).
+        Do not paste tokens, kubeconfigs or full manifests that contain secrets.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include a minimal Gateway / HTTPRoute manifest if the problem is about how an object is shown.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Gateway API UI version
+      placeholder: "2.0.0 (image tag or chart version)"
+    validations:
+      required: true
+  - type: input
+    id: controller
+    attributes:
+      label: Gateway controller and version
+      placeholder: "Envoy Gateway 1.x, Cilium 1.x, ..."
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Authentication mode
+      options: ["disabled", "headers", "jwt"]
+  - type: input
+    id: kubernetes
+    attributes:
+      label: Kubernetes version
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Redact anything sensitive.
+      render: text

@@ -41,21 +41,109 @@ def _conditions(obj: dict) -> list[dict]:
     ]
 
 
-def _health_from_conditions(conds: list[dict]) -> str:
-    """Roll a set of conditions into ok | warn | error | unknown."""
+_RELEVANT = ("Accepted", "Programmed", "ResolvedRefs")
+
+
+def _health_from_conditions(conds: list[dict], required: tuple[str, ...] = ()) -> str:
+    """Roll a set of conditions into ok | warn | error | unknown.
+
+    `ok` needs positive evidence: at least one relevant condition (Accepted,
+    Programmed, ResolvedRefs), every relevant condition explicitly `True`, and every
+    type in `required` present. A relevant condition that is `Unknown` (e.g. "Waiting
+    for controller"), or a missing required one, rolls up to `unknown`, never `ok`.
+    Precedence: error (a relevant condition is False) > warn (another condition is
+    False, e.g. BackendsAvailable) > unknown > ok.
+    """
     if not conds:
         return "unknown"
-    bad = [c for c in conds if c.get("status") == "False"]
-    if any(c.get("type") in ("Accepted", "Programmed", "ResolvedRefs") for c in bad):
+    if any(c.get("status") == "False" and c.get("type") in _RELEVANT for c in conds):
         return "error"
-    if bad:
+    if any(c.get("status") == "False" for c in conds):
         return "warn"
+    relevant = [c for c in conds if c.get("type") in _RELEVANT]
+    present = {c.get("type") for c in conds}
+    if not relevant or any(c.get("status") != "True" for c in relevant) \
+            or any(t not in present for t in required):
+        return "unknown"
     return "ok"
+
+
+def listener_conditions(listeners: list[dict]) -> list[dict]:
+    """Flatten per-listener conditions, each tagged with its listener name."""
+    return [{**c, "listener": ls.get("name")} for ls in listeners for c in ls["conditions"]]
+
+
+def problem_details(item: dict) -> list[dict]:
+    """Conditions explaining a warn/error/unknown item, listener-aware.
+
+    Top-level conditions that are not `True` plus failing listener conditions
+    (`listener` names the listener). Used for the overview's problem reasons.
+    """
+    out = []
+    for c in list(item.get("conditions") or []) + list(item.get("listenerConditions") or []):
+        if c.get("status") != "True":
+            out.append({"listener": c.get("listener"), "type": c.get("type"),
+                        "status": c.get("status"), "reason": c.get("reason"),
+                        "message": c.get("message")})
+    return out
+
+
+def problem_reason(d: dict) -> str:
+    prefix = f"listener {d['listener']} \u00b7 " if d.get("listener") else ""
+    if d.get("type") is None:  # synthetic entry (no status / missing condition)
+        return d.get("reason") or ""
+    text = f"{prefix}{d.get('type')}: {d.get('status') if d.get('status') == 'Unknown' else d.get('reason')}"
+    if d.get("status") == "Unknown" and d.get("reason"):
+        text += f" ({d['reason']})"
+    return text
+
+
+_REQUIRED = {"GatewayClass": ("Accepted",), "Gateway": ("Accepted", "Programmed")}
+
+
+def _synthetic(reason: str, message: str | None = None) -> dict:
+    return {"listener": None, "type": None, "status": "Unknown", "reason": reason, "message": message}
+
+
+def problem_entry(item: dict) -> tuple[list[str], list[dict]]:
+    """(reasons, details) explaining why an item is warn / error / unknown.
+
+    Non-True conditions first. When an `unknown` item has none to show, say why:
+    no status at all, a route parent that never reported, or a missing required
+    condition.
+    """
+    details = problem_details(item)
+    if not details and item.get("health") == "unknown":
+        conds = list(item.get("conditions") or [])
+        if not conds:
+            details = [_synthetic(f"No parent status: gateway {p['namespace']}/{p['name']} has not reported")
+                       for p in item.get("parentRefs") or []]
+        else:
+            have = {c.get("type") for c in conds}
+            details = [_synthetic(f"Missing condition: {t}")
+                       for t in _REQUIRED.get(item["kind"], ()) if t not in have]
+        if not details:
+            details = [_synthetic("No status reported by a controller")]
+    return [problem_reason(d) for d in details], details
 
 
 # ---------------------------------------------------------------------------
 # GatewayClass
 # ---------------------------------------------------------------------------
+
+def supported_features(obj: dict) -> list[str]:
+    """Names from GatewayClass.status.supportedFeatures, sorted.
+
+    Recent Gateway API versions report a list of `{name: ...}` objects, older ones a
+    list of plain strings.
+    """
+    out = set()
+    for f in (obj.get("status") or {}).get("supportedFeatures") or []:
+        name = f.get("name") if isinstance(f, dict) else f
+        if isinstance(name, str) and name:
+            out.add(name)
+    return sorted(out)
+
 
 def gatewayclass_view(obj: dict) -> dict:
     spec = obj.get("spec", {})
@@ -65,8 +153,9 @@ def gatewayclass_view(obj: dict) -> dict:
         **_meta(obj),
         "controller": spec.get("controllerName"),
         "description": spec.get("description"),
+        "supportedFeatures": supported_features(obj),
         "conditions": conds,
-        "health": _health_from_conditions(conds),
+        "health": _health_from_conditions(conds, ("Accepted",)),
     }
 
 
@@ -79,23 +168,23 @@ def gateway_view(obj: dict) -> dict:
     status = obj.get("status") or {}
     listeners = []
     # status.listeners carries attachedRoutes + per-listener conditions
-    status_listeners = {l.get("name"): l for l in (status.get("listeners") or [])}
-    for l in spec.get("listeners", []):
-        sl = status_listeners.get(l.get("name"), {})
+    status_listeners = {ls.get("name"): ls for ls in (status.get("listeners") or [])}
+    for ls in spec.get("listeners", []):
+        sl = status_listeners.get(ls.get("name"), {})
         lconds = [
             {"type": c.get("type"), "status": c.get("status"),
              "reason": c.get("reason"), "message": c.get("message")}
             for c in (sl.get("conditions") or [])
         ]
-        tls = l.get("tls") or {}
+        tls = ls.get("tls") or {}
         listeners.append({
-            "name": l.get("name"),
-            "hostname": l.get("hostname"),
-            "port": l.get("port"),
-            "protocol": l.get("protocol"),
+            "name": ls.get("name"),
+            "hostname": ls.get("hostname"),
+            "port": ls.get("port"),
+            "protocol": ls.get("protocol"),
             "tlsMode": tls.get("mode"),
             "tlsRefs": [r.get("name") for r in (tls.get("certificateRefs") or [])],
-            "allowedRoutes": (l.get("allowedRoutes") or {}).get("namespaces", {}),
+            "allowedRoutes": (ls.get("allowedRoutes") or {}).get("namespaces", {}),
             "attachedRoutes": sl.get("attachedRoutes", 0),
             "conditions": lconds,
             "health": _health_from_conditions(lconds),
@@ -103,6 +192,7 @@ def gateway_view(obj: dict) -> dict:
 
     addresses = [a.get("value") for a in (status.get("addresses") or spec.get("addresses") or [])]
     conds = _conditions(obj)
+    lconds = listener_conditions(listeners)
     return {
         "kind": "Gateway",
         **_meta(obj),
@@ -110,8 +200,10 @@ def gateway_view(obj: dict) -> dict:
         "addresses": addresses,
         "listeners": listeners,
         "conditions": conds,
-        "health": _health_from_conditions(conds + [c for l in listeners for c in l["conditions"]]),
-        "attachedRoutes": sum(l["attachedRoutes"] for l in listeners),
+        # additive: listener conditions, each tagged with its listener name
+        "listenerConditions": lconds,
+        "health": _health_from_conditions(conds + lconds, ("Accepted", "Programmed")),
+        "attachedRoutes": sum(ls["attachedRoutes"] for ls in listeners),
     }
 
 
@@ -198,7 +290,7 @@ def route_view(obj: dict, rtype: str) -> dict:
         "parentRefs": _parent_refs(spec, ns),
         "rules": rules,
         "conditions": parent_conditions,
-        "health": _health_from_conditions(parent_conditions),
+        "health": _health_from_conditions(parent_conditions, ("Accepted",)),
         "backendCount": sum(len(r["backendRefs"]) for r in rules),
     }
 
@@ -246,7 +338,7 @@ def route_summary(obj: dict, rtype: str) -> dict:
         "ruleCount": len(rules),
         "backendCount": len(all_backends),
         "backends": all_backends[:6],
-        "health": _health_from_conditions(pconds),
+        "health": _health_from_conditions(pconds, ("Accepted",)),
     }
 
 
@@ -325,7 +417,7 @@ def policy_view(obj: dict, kind: str) -> dict:
         **meta,
         "targetRefs": _target_refs(spec, meta["namespace"]),
         "conditions": conds,
-        "health": _health_from_conditions(conds),
+        "health": _health_from_conditions(conds, ("Accepted",)),
     }
 
 
@@ -349,7 +441,6 @@ def build_graph(gatewayclasses: list[dict], gateways: list[dict],
             seen.add(node["id"])
             nodes.append(node)
 
-    gw_index = {f"{g['namespace']}/{g['name']}": g for g in gateways}
 
     for gc in gatewayclasses:
         add_node({"id": f"gatewayclass/{gc['name']}", "type": "gatewayclass",
@@ -359,7 +450,7 @@ def build_graph(gatewayclasses: list[dict], gateways: list[dict],
     for g in gateways:
         gid = f"gateway/{g['namespace']}/{g['name']}"
         listeners = ", ".join(
-            f"{l['protocol']}:{l['port']}" for l in g["listeners"]) or "—"
+            f"{ls['protocol']}:{ls['port']}" for ls in g["listeners"]) or "—"
         add_node({"id": gid, "type": "gateway", "label": g["name"],
                   "sub": f"{g['namespace']} · {listeners}", "health": g["health"],
                   "ref": {"kind": "Gateway", "name": g["name"], "namespace": g["namespace"]}})
@@ -434,3 +525,31 @@ def ai_route_view(obj: dict) -> dict:
         "llmRequestCosts": costs,
         "rules": rules,
     }
+
+
+_ROUTE_TYPE_OF_KIND = {v: k for k, v in _ROUTE_KIND.items()}
+
+
+def object_health(kind: str, obj: dict) -> dict:
+    """Rolled-up health of one raw object, computed like the list views do.
+
+    Returns {"health": ...}, plus `listenerConditions` for Gateways.
+    """
+    if kind == "GatewayClass":
+        return {"health": gatewayclass_view(obj)["health"]}
+    if kind == "Gateway":
+        v = gateway_view(obj)
+        return {"health": v["health"], "listenerConditions": v["listenerConditions"]}
+    if kind in _ROUTE_TYPE_OF_KIND:
+        return {"health": route_view(obj, _ROUTE_TYPE_OF_KIND[kind])["health"]}
+    if kind in POLICY_KIND_NAMES:
+        return {"health": policy_view(obj, kind)["health"]}
+    # AIGatewayRoute and anything else: top-level plus per-parent conditions
+    parents = [c for p in (obj.get("status") or {}).get("parents") or []
+               for c in p.get("conditions") or []]
+    return {"health": _health_from_conditions(_conditions(obj) + [
+        {"type": c.get("type"), "status": c.get("status")} for c in parents])}
+
+
+POLICY_KIND_NAMES = ("SecurityPolicy", "ClientTrafficPolicy", "BackendTrafficPolicy",
+                     "BackendSecurityPolicy")

@@ -60,3 +60,41 @@ Create the name of the service account to use
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{/*
+True (non-empty) when the NetworkPolicy must be rendered.
+- networkPolicy.enabled=true            -> yes
+- networkPolicy.enabled unset (null)    -> yes in header mode, no otherwise
+- networkPolicy.enabled=false           -> no, except in header mode without
+                                           networkPolicy.acknowledgeHeaderModeRisk
+*/}}
+{{- define "gateway-api-ui.networkPolicyEnabled" -}}
+{{- $np := .Values.networkPolicy -}}
+{{- $headerMode := and .Values.auth.enabled (eq (.Values.auth.mode | default "headers") "headers") -}}
+{{- if kindIs "bool" $np.enabled -}}
+  {{- if $np.enabled -}}true{{- else if and $headerMode (not $np.acknowledgeHeaderModeRisk) -}}true{{- end -}}
+{{- else if $headerMode -}}true{{- end -}}
+{{- end }}
+
+{{/*
+Fail the render for unsafe or inconsistent combinations.
+*/}}
+{{- define "gateway-api-ui.validate" -}}
+{{- if not (has (.Values.auth.mode | default "headers") (list "headers" "jwt")) -}}
+{{- fail (printf "auth.mode must be 'headers' or 'jwt', got %q" (toString .Values.auth.mode)) -}}
+{{- end -}}
+{{- if and .Values.write.enabled (not .Values.auth.enabled) (not .Values.write.allowUnauthenticated) -}}
+{{- fail "write.enabled=true requires auth.enabled=true. Without authentication anyone who can reach the Service could modify Gateway API objects. Set write.allowUnauthenticated=true only for a throw-away cluster." -}}
+{{- end -}}
+{{- if and .Values.auth.enabled (eq .Values.auth.mode "jwt") -}}
+{{- if not .Values.auth.jwt.jwksUrl -}}
+{{- fail "auth.mode=jwt requires auth.jwt.jwksUrl" -}}
+{{- end -}}
+{{- if not (hasPrefix "https://" .Values.auth.jwt.jwksUrl) -}}
+{{- fail "auth.jwt.jwksUrl must be an https:// URL" -}}
+{{- end -}}
+{{- if not .Values.auth.jwt.issuer -}}
+{{- fail "auth.mode=jwt requires auth.jwt.issuer" -}}
+{{- end -}}
+{{- end -}}
+{{- end }}

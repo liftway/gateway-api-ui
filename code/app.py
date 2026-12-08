@@ -1,670 +1,907 @@
-"""Gateway API UI — FastAPI backend.
+"""Gateway API UI - FastAPI backend.
 
-Serves a read-only JSON API over the Kubernetes Gateway API and the static SPA.
-Runs from a kubeconfig context locally, or from the pod ServiceAccount in-cluster.
+Serves a JSON API over the Kubernetes Gateway API and the static SPA. Read-only by
+default; write mode (create/replace/delete) is opt-in and needs authentication plus
+membership in AUTH_WRITE_GROUPS. Runs from a kubeconfig context locally, or from the
+pod ServiceAccount in-cluster.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
-from urllib.parse import urlsplit
-
-import yaml
-from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import JSONResponse, PlainTextResponse
-from fastapi.staticfiles import StaticFiles
 
 import auth
 import metrics
 import model
 import prom
+import security
+import yaml
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
 from k8s import KIND_REGISTRY, POLICY_KINDS, KubeClient
 from model import ROUTE_KINDS
+from settings import Settings
+from starlette.datastructures import Headers
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
 log = logging.getLogger("gateway-api-ui")
+audit_log = logging.getLogger("gateway-api-ui.audit")
 
 STATIC_DIR = Path(__file__).parent / "static"
-CACHE_TTL = float(os.environ.get("CACHE_TTL_SECONDS", "5"))
-# Write mode is opt-in and contradicts the read-only default — keep it off unless
-# explicitly enabled (and backed by a ClusterRole that grants the write verbs).
-WRITE_ENABLED = os.environ.get("WRITE_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
-# Optional explicit allowlist of Origins for write requests; empty => same-origin only.
-TRUSTED_ORIGINS = {o.strip() for o in os.environ.get("TRUSTED_ORIGINS", "").split(",") if o.strip()}
+LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
 
-# Kubernetes ns/name are lowercase DNS names; a metrics key is "<ns>/<name>" and a
+# Kubernetes names are lowercase DNS names; a metrics key is "<ns>/<name>" and a
 # keys list is comma-separated. Reject anything else so user input can never break
-# out of the Prometheus label selector (PromQL injection).
-_K8S_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.\-]*$")
+# out of the Prometheus label selector (PromQL injection) or reach the apiserver
+# as a path segment.
+_NAME_RE = re.compile(r"^[a-z0-9]([a-z0-9.\-]*[a-z0-9])?$")
+_KIND_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,62}$")
 _KEYS_RE = re.compile(r"^[a-z0-9][a-z0-9.\-/,]*$")
 
 
-def _valid_name(value: str | None) -> str | None:
-    if value in (None, "", "all"):
-        return value
-    if not _K8S_NAME_RE.match(value):
-        raise HTTPException(status_code=400, detail="invalid name/namespace")
+class ApiError(HTTPException):
+    """HTTP error with a stable machine-readable `code` (and optional extra fields)."""
+
+    def __init__(self, status_code: int, detail: str, code: str, **extra) -> None:
+        super().__init__(status_code=status_code, detail=detail)
+        self.code = code
+        self.extra = extra
+
+
+def _invalid(what: str) -> ApiError:
+    return ApiError(400, f"invalid {what}", "invalid_parameter")
+
+
+def valid_name(value: str | None, what: str = "name", max_len: int = 253) -> str:
+    if not value or len(value) > max_len or not _NAME_RE.match(value):
+        raise _invalid(what)
     return value
+
+
+def ns_param(namespace: str | None = Query(default=None)) -> str | None:
+    """Optional namespace filter: empty / "all" / a valid namespace name."""
+    if namespace in (None, "", "all"):
+        return namespace
+    return valid_name(namespace, "namespace", 63)
+
+
+def kind_param(kind: str = Query(...)) -> str:
+    if not _KIND_RE.match(kind):
+        raise _invalid("kind")
+    return kind
+
+
+def name_param(name: str = Query(...)) -> str:
+    return valid_name(name, "name")
 
 
 def _valid_keys(value: str | None) -> str | None:
     if not value:
         return value
     if len(value) > 8000 or not _KEYS_RE.match(value):
-        raise HTTPException(status_code=400, detail="invalid keys parameter")
+        raise _invalid("keys parameter")
     return value
 
-
-def _check_csrf(request: Request) -> None:
-    """Reject cross-site mutating requests (belt-and-suspenders on top of the
-    JSON-only body + no-CORS design). Compares Origin/Referer host to the request
-    Host; behind Envoy the Host is preserved so same-origin requests pass."""
-    src = request.headers.get("origin") or request.headers.get("referer")
-    if not src:
-        return  # non-browser client (curl/kubectl-style) — nothing to forge
-    host = urlsplit(src).netloc
-    if host in TRUSTED_ORIGINS:
-        return
-    if host and host != request.headers.get("host"):
-        raise HTTPException(status_code=403, detail="cross-origin write blocked")
-
-app = FastAPI(title="Gateway API UI", docs_url="/api/docs", openapi_url="/api/openapi.json")
-app.middleware("http")(metrics.metrics_middleware)
-
-
-# Authorization guard: authentication is done by Envoy/Keycloak at the edge; here
-# we only enforce the group allowlist on data endpoints. /api/me is always allowed
-# (so the SPA can render an "access denied" screen), as are probes/metrics/static.
-@app.middleware("http")
-async def authz_guard(request: Request, call_next):
-    path = request.url.path
-    if auth.CONFIG.enabled and path.startswith("/api/") and path != "/api/me":
-        ident = auth.identity(request.headers)
-        if not ident["authenticated"]:
-            return JSONResponse(status_code=401, content={"detail": "not authenticated"})
-        if not ident["allowed"]:
-            return JSONResponse(status_code=403,
-                                content={"detail": "not authorized", "groups": ident["groups"]})
-    return await call_next(request)
-
-_kube: KubeClient | None = None
-_kube_error: str | None = None
-
-
-def kube() -> KubeClient:
-    global _kube, _kube_error
-    if _kube is None:
-        try:
-            _kube = KubeClient(cache_ttl=CACHE_TTL)
-            _kube_error = None
-        except Exception as exc:  # noqa: BLE001 — surface any config failure to the UI
-            _kube_error = str(exc)
-            log.exception("failed to initialize kube client")
-            raise HTTPException(status_code=503, detail=f"kube config error: {exc}") from exc
-    return _kube
-
-
-# Expose live Gateway API state as Prometheus gauges (read at scrape time).
-metrics.register(kube)
-
-
-@app.get("/metrics")
-def prometheus_metrics():
-    data, content_type = metrics.render()
-    return Response(content=data, media_type=content_type)
-
-
-# ---------------------------------------------------------------------------
-# meta / health
-# ---------------------------------------------------------------------------
-
-@app.get("/api/health")
-def health():
-    return {"status": "ok"}
-
-
-@app.get("/api/me")
-def me(request: Request):
-    """Current user identity + whether they're allowed (drives the UI header/logout)."""
-    return auth.identity(request.headers)
-
-
-@app.get("/api/context")
-def context():
-    try:
-        k = kube()
-    except HTTPException as exc:
-        return JSONResponse(status_code=503,
-                            content={"connected": False, "error": exc.detail})
-    return {
-        "connected": True,
-        "inCluster": k.in_cluster,
-        "context": k.context_name,
-        "serverVersion": k.server_version(),
-        "readOnly": not WRITE_ENABLED,
-        "writeEnabled": WRITE_ENABLED,
-        "metricsEnabled": prom.enabled(),
-    }
-
-
-# ---------------------------------------------------------------------------
-# namespaces
-# ---------------------------------------------------------------------------
-
-@app.get("/api/namespaces")
-def namespaces():
-    """Only namespaces that actually hold Gateway API objects.
-
-    We deliberately do NOT list every cluster namespace: on Rancher-managed
-    clusters that is a huge, noisy list. The picker should show what's relevant.
-    """
-    k = kube()
-    derived: set[str] = set()
-
-    def collect(items):
-        for o in items:
-            ns = o.get("metadata", {}).get("namespace")
-            if ns:
-                derived.add(ns)
-
-    for plural in ("gateways", "httproutes", "grpcroutes", "tlsroutes",
-                   "tcproutes", "udproutes"):
-        collect(k.list_gateway(plural))
-    for pk in POLICY_KINDS:
-        collect(k.list_kind(pk))
-    collect(k.list_ai("aigatewayroutes"))
-    return {"namespaces": sorted(derived)}
-
-
-@app.get("/api/namespaces/all")
-def namespaces_all():
-    """Every namespace (for the create form's namespace picker)."""
-    return {"namespaces": kube().list_namespaces()}
-
-
-@app.get("/api/services")
-def services(namespace: str = Query(...)):
-    """Services in a namespace, with their ports — powers the backend picker."""
-    k = kube()
-    out = []
-    for key, svc in k.list_services(namespace).items():
-        ns, name = key.split("/", 1)
-        if ns != namespace:
-            continue
-        ports = [p["port"] for p in (svc.get("ports") or []) if p.get("port")]
-        out.append({"name": name, "ports": ports})
-    return {"items": sorted(out, key=lambda x: x["name"])}
-
-
-# ---------------------------------------------------------------------------
-# resource listings
-# ---------------------------------------------------------------------------
 
 def _ns(namespace: str | None) -> str | None:
     return None if not namespace or namespace == "all" else namespace
 
 
-@app.get("/api/gatewayclasses")
-def gatewayclasses():
-    k = kube()
-    return {"items": [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]}
+def _api_status(exc: Exception) -> tuple[str | None, str | None]:
+    """(reason, message) from a kubernetes ApiException body (a Status object)."""
+    try:
+        body = json.loads(getattr(exc, "body", None) or "")
+    except (TypeError, ValueError):
+        return None, None
+    if not isinstance(body, dict):
+        return None, None
+    reason, message = body.get("reason"), body.get("message")
+    return (reason[:100] if isinstance(reason, str) else None,
+            message[:500] if isinstance(message, str) else None)
 
 
-@app.get("/api/gateways")
-def gateways(namespace: str | None = Query(default=None)):
-    k = kube()
-    items = [model.gateway_view(o) for o in k.list_gateway("gateways", _ns(namespace))]
-    return {"items": items}
+def _scan_manifest(raw: str, max_docs: int) -> None:
+    """Cheap structural checks on YAML text *before* it is loaded.
 
-
-def _all_routes(k: KubeClient, namespace: str | None,
-                rtype: str | None = None) -> list[dict]:
-    out = []
-    types = [rtype] if rtype and rtype in ROUTE_KINDS else list(ROUTE_KINDS)
-    for t in types:
-        for o in k.list_gateway(ROUTE_KINDS[t], namespace):
-            out.append(model.route_view(o, t))
-    return out
-
-
-def _route_matches(r: dict, ql: str) -> bool:
-    hay = " ".join([
-        r.get("name") or "", r.get("namespace") or "",
-        " ".join(r.get("hostnames") or []),
-        " ".join(p.get("name") or "" for p in r.get("parentRefs") or []),
-        " ".join(b.get("name") or "" for b in r.get("backends") or []),
-    ]).lower()
-    return ql in hay
-
-
-@app.get("/api/routes")
-def routes(namespace: str | None = Query(default=None),
-           type: str | None = Query(default=None),
-           q: str | None = Query(default=None),
-           limit: int = Query(default=100, ge=1, le=1000),
-           offset: int = Query(default=0, ge=0)):
-    """Paginated, slim, server-side-searchable route list.
-
-    The full LIST is still served from the cached kube client, but only a small
-    page of slim summaries crosses the wire — keeps the browser/DOM bounded at
-    1000+ routes. Full per-rule detail is loaded lazily via /api/object.
+    Rejects aliases/anchors (a few KiB of nested aliases expand to gigabytes when
+    loaded - "billion laughs") and enforces the document limit.
     """
-    k = kube()
-    ns = _ns(namespace)
-    types = [type] if type and type in ROUTE_KINDS else list(ROUTE_KINDS)
-    items = [model.route_summary(o, t)
-             for t in types for o in k.list_gateway(ROUTE_KINDS[t], ns)]
-    if q and q.strip():
-        ql = q.strip().lower()
-        items = [r for r in items if _route_matches(r, ql)]
-    items.sort(key=lambda r: ((r.get("namespace") or ""), r.get("name") or ""))
-    total = len(items)
-    page = items[offset:offset + limit]
-    return {"items": page, "total": total, "offset": offset,
-            "limit": limit, "hasMore": offset + limit < total}
-
-
-# ---------------------------------------------------------------------------
-# overview
-# ---------------------------------------------------------------------------
-
-@app.get("/api/overview")
-def overview(namespace: str | None = Query(default=None)):
-    k = kube()
-    ns = _ns(namespace)
-    classes = [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]
-    gws = [model.gateway_view(o) for o in k.list_gateway("gateways", ns)]
-    rts = _all_routes(k, ns)
-
-    def tally(items):
-        t = {"ok": 0, "warn": 0, "error": 0, "unknown": 0}
-        for i in items:
-            t[i.get("health", "unknown")] += 1
-        return t
-
-    problems = []
-    for item in gws + rts:
-        if item.get("health") in ("warn", "error"):
-            bad = [c for c in item.get("conditions", []) if c.get("status") == "False"]
-            problems.append({
-                "kind": item["kind"], "name": item["name"],
-                "namespace": item.get("namespace"), "health": item["health"],
-                "reasons": [f"{c.get('type')}: {c.get('reason')}" for c in bad][:3],
-            })
-
-    route_by_type: dict[str, int] = {}
-    for r in rts:
-        route_by_type[r["routeType"]] = route_by_type.get(r["routeType"], 0) + 1
-
-    return {
-        "counts": {
-            "gatewayClasses": len(classes),
-            "gateways": len(gws),
-            "routes": len(rts),
-            "listeners": sum(len(g["listeners"]) for g in gws),
-            "attachedRoutes": sum(g["attachedRoutes"] for g in gws),
-        },
-        "routesByType": route_by_type,
-        "health": {"gateways": tally(gws), "routes": tally(rts)},
-        "problems": problems[:50],
-    }
-
-
-# ---------------------------------------------------------------------------
-# topology graph
-# ---------------------------------------------------------------------------
-
-@app.get("/api/graph")
-def graph(namespace: str | None = Query(default=None)):
-    k = kube()
-    ns = _ns(namespace)
-    classes = [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]
-    gws = [model.gateway_view(o) for o in k.list_gateway("gateways", ns)]
-    rts = _all_routes(k, ns)
-    services = k.list_services(ns)
-    endpoints = k.endpoint_counts(ns)
-    return model.build_graph(classes, gws, rts, services, endpoints)
-
-
-# ---------------------------------------------------------------------------
-# detail (raw object + yaml)
-# ---------------------------------------------------------------------------
-
-@app.get("/api/object")
-def object_detail(kind: str, name: str, namespace: str | None = Query(default=None)):
-    k = kube()
-    if kind not in KIND_REGISTRY:
-        raise HTTPException(status_code=400, detail=f"unsupported kind {kind}")
-    for o in k.list_kind(kind, _ns(namespace)):
-        m = o.get("metadata", {})
-        if m.get("name") == name and (namespace in (None, "all")
-                                      or m.get("namespace") == namespace):
-            # strip noisy managedFields before showing raw YAML
-            o.get("metadata", {}).pop("managedFields", None)
-            return {"raw": o, "yaml": yaml.safe_dump(o, sort_keys=False, allow_unicode=True)}
-    raise HTTPException(status_code=404, detail=f"{kind}/{name} not found")
-
-
-# ---------------------------------------------------------------------------
-# route traffic metrics (optional, Prometheus)
-# ---------------------------------------------------------------------------
-
-@app.get("/api/metrics/check")
-def metrics_check():
-    """Diagnostics for the Prometheus integration (reachability + sample labels)."""
-    return prom.diagnose()
-
-
-@app.get("/api/metrics/route")
-def metrics_route(namespace: str = Query(...), name: str = Query(...),
-                  window: int = Query(default=30, ge=5, le=1440)):
-    """Time series (rps / p95 / error-rate) for one route — powers the drawer charts."""
-    _valid_name(namespace)
-    _valid_name(name)
-    if not prom.enabled():
-        return {"enabled": False}
-    # step: keep ~60-120 points across the window
-    step = max(15, (window * 60) // 90)
+    docs = 0
     try:
-        return prom.route_timeseries(f"{namespace}/{name}", window, step)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("prometheus timeseries failed: %s", exc)
-        return {"enabled": True, "error": str(exc), "rps": [], "p95Ms": [], "errorRate": []}
-
-
-@app.get("/api/metrics/routes")
-def metrics_routes(namespace: str | None = Query(default=None),
-                   keys: str | None = Query(default=None)):
-    """Per-route RPS / p95 / error-rate + sparkline, keyed by '<ns>/<name>'.
-
-    Pass `keys=ns/name,ns/name,…` (the visible page) to scope the Prometheus
-    queries to just those routes. Returns {"enabled": false} when unconfigured.
-    """
-    _valid_keys(keys)
-    if not prom.enabled():
-        return {"enabled": False, "items": {}}
-    key_list = [x for x in (keys.split(",") if keys else []) if x.strip()]
-    try:
-        data = prom.route_metrics(key_list or None)
-    except Exception as exc:  # noqa: BLE001 — metrics must never break a page
-        log.warning("prometheus query failed: %s", exc)
-        return {"enabled": True, "items": {}, "error": str(exc)}
-    if not key_list and namespace and namespace != "all":
-        data = {k: v for k, v in data.items() if k.startswith(f"{namespace}/")}
-    return {"enabled": True, "items": data}
-
-
-# ---------------------------------------------------------------------------
-# write operations (opt-in, WRITE_ENABLED) — create / update / delete
-# ---------------------------------------------------------------------------
-
-def _require_write(request: Request):
-    if not WRITE_ENABLED:
-        raise HTTPException(status_code=403, detail="write mode disabled (WRITE_ENABLED=false)")
-    _check_csrf(request)
-
-
-@app.post("/api/apply")
-def apply_manifest(request: Request, body: dict):
-    """Create or update one or more objects from a YAML manifest (write mode)."""
-    _require_write(request)
-    k = kube()
-    raw = body.get("yaml")
-    if not raw or not raw.strip():
-        raise HTTPException(status_code=400, detail="empty manifest")
-    try:
-        docs = [d for d in yaml.safe_load_all(raw) if d]
+        for event in yaml.parse(raw):
+            if isinstance(event, yaml.AliasEvent):
+                raise ApiError(400, "YAML aliases are not supported", "invalid_manifest")
+            if isinstance(event, yaml.DocumentStartEvent):
+                docs += 1
+                if docs > max_docs:
+                    raise ApiError(400, f"too many documents (max {max_docs})", "too_many_documents")
     except yaml.YAMLError as exc:
-        raise HTTPException(status_code=400, detail=f"invalid YAML: {exc}") from exc
-    if not docs:
-        raise HTTPException(status_code=400, detail="no objects in manifest")
-    results = []
-    for doc in docs:
+        raise ApiError(400, "invalid YAML", "invalid_manifest") from exc
+
+
+def create_app(settings: Settings | None = None,
+               kube_factory: Callable[[], KubeClient] | None = None,
+               jwks_fetcher: Callable[[str, float], dict] | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    authn = auth.build_authenticator(settings.auth, jwks_fetcher)
+    for warning in settings.startup_warnings():
+        log.warning(warning)
+
+    docs = settings.api_docs_enabled
+    app = FastAPI(title="Gateway API UI",
+                  docs_url="/api/docs" if docs else None,
+                  redoc_url=None,
+                  openapi_url="/api/openapi.json" if docs else None)
+    app.state.settings = settings
+
+    @app.exception_handler(ApiError)
+    async def _api_error(_: Request, exc: ApiError):
+        return JSONResponse(status_code=exc.status_code,
+                            content={"detail": exc.detail, "code": exc.code, **exc.extra})
+
+    # Middleware order: the LAST one added is the OUTERMOST.
+    # request -> security headers -> allowed hosts -> metrics -> guard -> router
+    # Every decision below uses the ASGI scope path (never a URL rebuilt from the Host
+    # or X-Forwarded-Host headers), so a forged Host cannot change what is authorized.
+    app.add_middleware(GuardMiddleware, settings=settings, authenticator=authn)
+    app.add_middleware(metrics.MetricsMiddleware)
+    if settings.allowed_hosts:
+        app.add_middleware(security.AllowedHostsMiddleware, allowed_hosts=settings.allowed_hosts)
+    app.add_middleware(security.SecurityHeadersMiddleware, csp=settings.csp)
+
+    # ----- kube client (created lazily so the app starts without a cluster) -----
+    holder: dict = {"kube": None}
+    factory = kube_factory or (lambda: KubeClient(cache_ttl=settings.cache_ttl))
+
+    def kube() -> KubeClient:
+        if holder["kube"] is None:
+            try:
+                holder["kube"] = factory()
+            except Exception as exc:
+                log.error("failed to initialize kube client: %s: %s", type(exc).__name__, exc)
+                raise ApiError(503, "cannot connect to the Kubernetes API",
+                               "kube_unavailable") from exc
+        return holder["kube"]
+
+    # Expose live Gateway API state as Prometheus gauges (read at scrape time).
+    metrics.register(kube)
+
+    def principal_of(request: Request) -> auth.Principal:
+        return getattr(request.state, "principal", None) or auth.Principal()
+
+    def can_write(p: auth.Principal) -> bool:
+        return (settings.write_effective and auth.is_allowed(settings.auth, p)
+                and auth.has_write_group(settings.auth, p))
+
+    @app.get("/metrics")
+    def prometheus_metrics():
+        data, content_type = metrics.render()
+        return Response(content=data, media_type=content_type)
+
+    @app.get("/healthz", response_class=PlainTextResponse)
+    def healthz():
+        return "ok"
+
+    # ---------------------------------------------------------------------
+    # meta / health
+    # ---------------------------------------------------------------------
+
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok"}
+
+    @app.get("/api/me")
+    def me(request: Request):
+        """Current identity, whether they may use the app, and whether they may write."""
+        p = principal_of(request)
+        return auth.identity_view(settings.auth, p, can_write(p))
+
+    @app.get("/api/context")
+    def context():
         try:
-            res = k.apply_object(doc)
-            results.append({"kind": doc.get("kind"),
-                            "name": doc.get("metadata", {}).get("name"),
-                            "namespace": doc.get("metadata", {}).get("namespace"),
-                            "action": res["action"]})
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001 — surface apiserver errors to the UI
-            detail = getattr(exc, "body", None) or str(exc)
-            raise HTTPException(status_code=422, detail=f"apply failed: {detail}") from exc
-    return {"results": results}
+            k = kube()
+        except ApiError as exc:
+            return JSONResponse(status_code=503, content={
+                "connected": False, "error": exc.detail, "code": exc.code})
+        return {
+            "connected": True,
+            "inCluster": k.in_cluster,
+            "context": k.context_name,
+            "serverVersion": k.server_version(),
+            # Effective write state (WRITE_ENABLED and its authentication gate),
+            # not merely what the environment asked for.
+            "readOnly": not settings.write_effective,
+            "writeEnabled": settings.write_effective,
+            "metricsEnabled": prom.enabled(),
+        }
+
+    # ---------------------------------------------------------------------
+    # namespaces
+    # ---------------------------------------------------------------------
+
+    @app.get("/api/namespaces")
+    def namespaces():
+        """Only namespaces that actually hold Gateway API objects.
+
+        We deliberately do NOT list every cluster namespace: on Rancher-managed
+        clusters that is a huge, noisy list. The picker should show what's relevant.
+        """
+        k = kube()
+        derived: set[str] = set()
+
+        def collect(items):
+            for o in items:
+                ns = o.get("metadata", {}).get("namespace")
+                if ns:
+                    derived.add(ns)
+
+        for plural in ("gateways", "httproutes", "grpcroutes", "tlsroutes",
+                       "tcproutes", "udproutes"):
+            collect(k.list_gateway(plural))
+        for pk in POLICY_KINDS:
+            collect(k.list_kind(pk))
+        collect(k.list_ai("aigatewayroutes"))
+        return {"namespaces": sorted(derived)}
+
+    @app.get("/api/namespaces/all")
+    def namespaces_all():
+        """Every namespace (for the create form's namespace picker)."""
+        return {"namespaces": kube().list_namespaces()}
+
+    @app.get("/api/services")
+    def services(namespace: str = Query(...)):
+        """Services in a namespace, with their ports - powers the backend picker."""
+        valid_name(namespace, "namespace", 63)
+        k = kube()
+        out = []
+        for key, svc in k.list_services(namespace).items():
+            ns, name = key.split("/", 1)
+            if ns != namespace:
+                continue
+            ports = [p["port"] for p in (svc.get("ports") or []) if p.get("port")]
+            out.append({"name": name, "ports": ports})
+        return {"items": sorted(out, key=lambda x: x["name"])}
+
+    # ---------------------------------------------------------------------
+    # resource listings, overview, topology
+    # ---------------------------------------------------------------------
+
+    @app.get("/api/gatewayclasses")
+    def gatewayclasses():
+        k = kube()
+        return {"items": [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]}
 
 
-@app.delete("/api/object")
-def delete_object(request: Request, kind: str, name: str, namespace: str | None = Query(default=None)):
-    _require_write(request)
-    k = kube()
-    if kind not in KIND_REGISTRY:
-        raise HTTPException(status_code=400, detail=f"unsupported kind {kind}")
-    try:
-        k.delete_object(kind, name, _ns(namespace))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001
-        detail = getattr(exc, "body", None) or str(exc)
-        raise HTTPException(status_code=422, detail=f"delete failed: {detail}") from exc
-    return {"deleted": {"kind": kind, "name": name, "namespace": namespace}}
+    @app.get("/api/gateways")
+    def gateways(namespace: str | None = Depends(ns_param)):
+        k = kube()
+        items = [model.gateway_view(o) for o in k.list_gateway("gateways", _ns(namespace))]
+        return {"items": items}
 
 
-# ---------------------------------------------------------------------------
-# policies (Envoy Gateway + AI Gateway, optional CRDs)
-# ---------------------------------------------------------------------------
-
-@app.get("/api/policies")
-def policies(namespace: str | None = Query(default=None)):
-    k = kube()
-    ns = _ns(namespace)
-    items, available = [], {}
-    for kind in POLICY_KINDS:
-        objs = k.list_kind(kind, ns)
-        available[kind] = k.policy_available(kind)
-        items.extend(model.policy_view(o, kind) for o in objs)
-    return {"items": items, "available": available,
-            "anyAvailable": any(available.values())}
+    def _all_routes(k: KubeClient, namespace: str | None,
+                    rtype: str | None = None) -> list[dict]:
+        out = []
+        types = [rtype] if rtype and rtype in ROUTE_KINDS else list(ROUTE_KINDS)
+        for t in types:
+            for o in k.list_gateway(ROUTE_KINDS[t], namespace):
+                out.append(model.route_view(o, t))
+        return out
 
 
-# ---------------------------------------------------------------------------
-# related resources (clickable graph of neighbours + their status)
-# ---------------------------------------------------------------------------
+    def _route_matches(r: dict, ql: str) -> bool:
+        hay = " ".join([
+            r.get("name") or "", r.get("namespace") or "",
+            " ".join(r.get("hostnames") or []),
+            " ".join(p.get("name") or "" for p in r.get("parentRefs") or []),
+            " ".join(b.get("name") or "" for b in r.get("backends") or []),
+        ]).lower()
+        return ql in hay
 
-@app.get("/api/related")
-def related(kind: str, name: str, namespace: str | None = Query(default=None)):
-    k = kube()
-    ns = namespace if namespace not in (None, "all") else None
-    return {"items": _related(k, kind, name, namespace if namespace != "all" else None)}
+
+    @app.get("/api/routes")
+    def routes(namespace: str | None = Depends(ns_param),
+               type: str | None = Query(default=None, max_length=32),
+               q: str | None = Query(default=None, max_length=200),
+               limit: int = Query(default=100, ge=1, le=1000),
+               offset: int = Query(default=0, ge=0)):
+        """Paginated, slim, server-side-searchable route list.
+
+        The full LIST is still served from the cached kube client, but only a small
+        page of slim summaries crosses the wire — keeps the browser/DOM bounded at
+        1000+ routes. Full per-rule detail is loaded lazily via /api/object.
+        """
+        k = kube()
+        ns = _ns(namespace)
+        types = [type] if type and type in ROUTE_KINDS else list(ROUTE_KINDS)
+        items = [model.route_summary(o, t)
+                 for t in types for o in k.list_gateway(ROUTE_KINDS[t], ns)]
+        if q and q.strip():
+            ql = q.strip().lower()
+            items = [r for r in items if _route_matches(r, ql)]
+        items.sort(key=lambda r: ((r.get("namespace") or ""), r.get("name") or ""))
+        total = len(items)
+        page = items[offset:offset + limit]
+        return {"items": page, "total": total, "offset": offset,
+                "limit": limit, "hasMore": offset + limit < total}
 
 
-def _related(k: KubeClient, kind: str, name: str, namespace: str | None) -> list[dict]:
-    out: list[dict] = []
-    seen: set[tuple] = set()
+    # ---------------------------------------------------------------------------
+    # overview
+    # ---------------------------------------------------------------------------
 
-    def add(rkind: str, nm: str | None, rns: str | None, health: str, relation: str):
-        if not nm:
-            return
-        key = (rkind, rns, nm)
-        if key in seen:
-            return
-        seen.add(key)
-        out.append({"kind": rkind, "name": nm, "namespace": rns,
-                    "health": health, "relation": relation})
+    @app.get("/api/overview")
+    def overview(namespace: str | None = Depends(ns_param)):
+        k = kube()
+        ns = _ns(namespace)
+        classes = [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]
+        gws = [model.gateway_view(o) for o in k.list_gateway("gateways", ns)]
+        rts = _all_routes(k, ns)
 
-    gateways = [model.gateway_view(o) for o in k.list_gateway("gateways")]
-    gw_by = {(g["namespace"], g["name"]): g for g in gateways}
-    routes = []
-    for t in ROUTE_KINDS:
-        routes.extend(model.route_view(o, t) for o in k.list_gateway(ROUTE_KINDS[t]))
-    pols = []
-    for pk in POLICY_KINDS:
-        pols.extend(model.policy_view(o, pk) for o in k.list_kind(pk))
+        def tally(items):
+            t = {"ok": 0, "warn": 0, "error": 0, "unknown": 0}
+            for i in items:
+                t[i.get("health", "unknown")] += 1
+            return t
 
-    def policies_targeting(target_kind: str, target_name: str, target_ns: str | None):
-        for p in pols:
-            for t in p["targetRefs"]:
-                if t["kind"] == target_kind and t["name"] == target_name and \
-                        (target_ns is None or t["namespace"] == target_ns):
-                    add(p["kind"], p["name"], p["namespace"], p["health"], "policy")
+        rank = {"error": 0, "warn": 1, "unknown": 2}
+        problems = []
+        for item in gws + rts + classes:
+            if item.get("health") in rank:
+                reasons, details = model.problem_entry(item)
+                problems.append({
+                    "kind": item["kind"], "name": item["name"],
+                    "namespace": item.get("namespace"), "health": item["health"],
+                    "reasons": reasons[:3],
+                    # additive: full condition detail (incl. message and listener)
+                    "details": details[:5],
+                })
+        problems.sort(key=lambda p: rank[p["health"]])  # stable: error, warn, unknown
 
-    if kind == "Gateway":
-        g = gw_by.get((namespace, name))
-        if g and g.get("gatewayClassName"):
-            cls = next((model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")
-                        if o.get("metadata", {}).get("name") == g["gatewayClassName"]), None)
-            add("GatewayClass", g["gatewayClassName"], None,
-                cls["health"] if cls else "unknown", "class")
-        for r in routes:
-            for p in r["parentRefs"]:
-                if p["name"] == name and p["namespace"] == namespace:
-                    add(r["kind"], r["name"], r["namespace"], r["health"], "route")
-        policies_targeting("Gateway", name, namespace)
+        route_by_type: dict[str, int] = {}
+        for r in rts:
+            route_by_type[r["routeType"]] = route_by_type.get(r["routeType"], 0) + 1
 
-    elif kind in {"HTTPRoute", "GRPCRoute", "TLSRoute", "TCPRoute"}:
-        r = next((x for x in routes if x["kind"] == kind and x["name"] == name
-                  and x["namespace"] == namespace), None)
-        if r:
-            for p in r["parentRefs"]:
-                g = gw_by.get((p["namespace"], p["name"]))
-                add("Gateway", p["name"], p["namespace"],
-                    g["health"] if g else "unknown", "parent")
-            services = k.list_services()
-            endpoints = k.endpoint_counts()
-            for rule in r["rules"]:
-                for b in rule["backendRefs"]:
-                    bkey = f"{b['namespace']}/{b['name']}"
-                    ready = endpoints.get(bkey)
-                    if services.get(bkey) is None:
-                        bh = "error"
-                    elif ready == 0:
-                        bh = "error"
-                    elif ready is None:
-                        bh = "warn"
-                    else:
-                        bh = "ok"
-                    add(b.get("kind", "Service"), b["name"], b["namespace"], bh, "backend")
-        policies_targeting(kind, name, namespace)
+        return {
+            "counts": {
+                "gatewayClasses": len(classes),
+                "gateways": len(gws),
+                "routes": len(rts),
+                "listeners": sum(len(g["listeners"]) for g in gws),
+                "attachedRoutes": sum(g["attachedRoutes"] for g in gws),
+            },
+            "routesByType": route_by_type,
+            "health": {"gateways": tally(gws), "routes": tally(rts)},
+            "problems": problems[:50],
+        }
 
-    elif kind == "GatewayClass":
-        for g in gateways:
-            if g.get("gatewayClassName") == name:
-                add("Gateway", g["name"], g["namespace"], g["health"], "gateway")
 
-    elif kind in POLICY_KINDS:
-        p = next((x for x in pols if x["kind"] == kind and x["name"] == name
-                  and x["namespace"] == namespace), None)
-        if p:
-            for t in p["targetRefs"]:
-                tns = t["namespace"]
-                health = "unknown"
-                if t["kind"] == "Gateway":
-                    g = gw_by.get((tns, t["name"]))
-                    health = g["health"] if g else "unknown"
+    # ---------------------------------------------------------------------------
+    # topology graph
+    # ---------------------------------------------------------------------------
+
+    @app.get("/api/graph")
+    def graph(namespace: str | None = Depends(ns_param)):
+        k = kube()
+        ns = _ns(namespace)
+        classes = [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]
+        gws = [model.gateway_view(o) for o in k.list_gateway("gateways", ns)]
+        rts = _all_routes(k, ns)
+        services = k.list_services(ns)
+        endpoints = k.endpoint_counts(ns)
+        return model.build_graph(classes, gws, rts, services, endpoints)
+
+
+    # ---------------------------------------------------------------------
+    # detail (raw object + yaml)
+    # ---------------------------------------------------------------------
+
+    @app.get("/api/object")
+    def object_detail(kind: str = Depends(kind_param), name: str = Depends(name_param),
+                      namespace: str | None = Depends(ns_param)):
+        k = kube()
+        if kind not in KIND_REGISTRY:
+            raise ApiError(400, "unsupported kind", "unsupported_kind")
+        for o in k.list_kind(kind, _ns(namespace)):
+            m = o.get("metadata", {})
+            if m.get("name") == name and (namespace in (None, "all")
+                                          or m.get("namespace") == namespace):
+                # Work on a copy (the list is cached and shared) and drop what is noisy
+                # (managedFields) or can embed a full previous copy of the object
+                # (the last-applied-configuration annotation).
+                meta = dict(m)
+                meta.pop("managedFields", None)
+                annotations = {a: v for a, v in (meta.get("annotations") or {}).items()
+                               if a != LAST_APPLIED}
+                if annotations:
+                    meta["annotations"] = annotations
                 else:
-                    rr = next((x for x in routes if x["kind"] == t["kind"]
-                               and x["name"] == t["name"] and x["namespace"] == tns), None)
-                    health = rr["health"] if rr else "unknown"
-                add(t["kind"], t["name"], tns, health,
-                    "target" + (f" · {t['sectionName']}" if t.get("sectionName") else ""))
-
-    return out
+                    meta.pop("annotations", None)
+                view = {**o, "metadata": meta}
+                return {"raw": view, "yaml": yaml.safe_dump(view, sort_keys=False, allow_unicode=True),
+                    **model.object_health(kind, o)}
+        raise ApiError(404, "object not found", "not_found")
 
 
-# ---------------------------------------------------------------------------
-# AI gateway (optional CRD)
-# ---------------------------------------------------------------------------
+    # ---------------------------------------------------------------------
+    # route traffic metrics (optional, Prometheus)
+    # ---------------------------------------------------------------------
 
-@app.get("/api/ai/routes")
-def ai_routes(namespace: str | None = Query(default=None)):
-    k = kube()
-    items = [model.ai_route_view(o) for o in k.list_ai("aigatewayroutes", _ns(namespace))]
-    return {"items": items, "available": bool(items) or
-            k._resolved_version.get("aigatewayroutes") is not None}
+    @app.get("/api/metrics/check")
+    def metrics_check():
+        """Diagnostics for the Prometheus integration (reachability + sample labels)."""
+        return prom.diagnose()
 
 
-@app.get("/api/providers")
-def providers():
-    """Distinct gateway controllers in the cluster, with class/gateway counts.
+    @app.get("/api/metrics/route")
+    def metrics_route(namespace: str = Query(...), name: str = Query(...),
+                      window: int = Query(default=30, ge=5, le=1440)):
+        """Time series (rps / p95 / error-rate) for one route - powers the drawer charts."""
+        valid_name(namespace, "namespace", 63)
+        valid_name(name, "name")
+        if not prom.enabled():
+            return {"enabled": False}
+        # step: keep ~60-120 points across the window
+        step = max(15, (window * 60) // 90)
+        try:
+            return prom.route_timeseries(f"{namespace}/{name}", window, step)
+        except Exception as exc:
+            log.warning("prometheus timeseries failed: %s", type(exc).__name__)
+            return {"enabled": True, "error": "metrics query failed", "code": "metrics_unavailable",
+                    "rps": [], "p95Ms": [], "errorRate": []}
 
-    There can be several (e.g. Cilium + Envoy), so this is a list — a single
-    sidebar logo would be misleading.
-    """
-    k = kube()
-    classes = [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]
-    gws = [model.gateway_view(o) for o in k.list_gateway("gateways")]
-    class_provider = {c["name"]: model.provider_of(c.get("controller")) for c in classes}
 
-    agg: dict[str, dict] = {}
-    for c in classes:
-        p = model.provider_of(c.get("controller"))
-        e = agg.setdefault(p["key"], {**p, "classes": 0, "gateways": 0,
-                                      "controllers": set(), "health": "ok"})
-        e["classes"] += 1
-        e["controllers"].add(c.get("controller"))
-        if c["health"] in ("warn", "error"):
-            e["health"] = "warn" if e["health"] == "ok" else e["health"]
-    for g in gws:
-        p = class_provider.get(g.get("gatewayClassName"))
-        if not p:
-            continue
-        e = agg.get(p["key"])
-        if e is None:
+    @app.get("/api/metrics/routes")
+    def metrics_routes(namespace: str | None = Depends(ns_param),
+                       keys: str | None = Query(default=None)):
+        """Per-route RPS / p95 / error-rate + sparkline, keyed by '<ns>/<name>'.
+
+        Pass `keys=ns/name,ns/name,...` (the visible page) to scope the Prometheus
+        queries to just those routes. Returns {"enabled": false} when unconfigured.
+        """
+        _valid_keys(keys)
+        if not prom.enabled():
+            return {"enabled": False, "items": {}}
+        key_list = [x for x in (keys.split(",") if keys else []) if x.strip()]
+        try:
+            data = prom.route_metrics(key_list or None)
+        except Exception as exc:
+            log.warning("prometheus query failed: %s", type(exc).__name__)
+            return {"enabled": True, "items": {}, "error": "metrics query failed",
+                    "code": "metrics_unavailable"}
+        if not key_list and namespace and namespace != "all":
+            data = {k: v for k, v in data.items() if k.startswith(f"{namespace}/")}
+        return {"enabled": True, "items": data}
+
+
+    # ---------------------------------------------------------------------
+    # write operations (opt-in) - create / replace / delete
+    # ---------------------------------------------------------------------
+
+    def audit(request: Request, verb: str, kind, namespace, name, result: str) -> None:
+        """One structured line per write attempt. Never includes manifest contents."""
+        audit_log.info("audit %s", json.dumps({
+            "actor": principal_of(request).actor, "verb": verb, "kind": kind,
+            "namespace": namespace, "name": name, "result": result,
+        }, sort_keys=True, default=str))
+
+
+    def require_write(request: Request, verb: str, kind=None, namespace=None, name=None) -> None:
+        if not settings.write_enabled:
+            raise ApiError(403, "write mode is disabled", "write_disabled")
+        if not settings.write_effective:
+            audit(request, verb, kind, namespace, name, "denied:auth_disabled")
+            raise ApiError(403, "write mode requires authentication", "write_requires_auth")
+        if not can_write(principal_of(request)):
+            audit(request, verb, kind, namespace, name, "denied:not_in_write_groups")
+            raise ApiError(403, "not authorized to modify objects", "write_forbidden")
+
+
+    def _apply_error(request: Request, verb: str, kind, namespace, name, exc: Exception,
+                     label: str, **extra) -> ApiError:
+        status = getattr(exc, "status", None)
+        reason, message = _api_status(exc)
+        audit(request, verb, kind, namespace, name, f"error:{status or type(exc).__name__}")
+        log.warning("%s failed for %s %s/%s: %s", label, kind, namespace, name,
+                    f"{status} {reason}" if status else type(exc).__name__)
+        detail = f"{label} failed" + (f": {message}" if message else "")
+        fields = dict(extra)
+        if reason:
+            fields["reason"] = reason
+        return ApiError(422, detail, f"{label}_failed", **fields)
+
+
+    async def _read_json_body(request: Request, limit: int) -> dict:
+        if "application/json" not in (request.headers.get("content-type") or "").lower():
+            raise ApiError(415, "Content-Type must be application/json", "unsupported_media_type")
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > limit:
+            raise ApiError(413, "request body too large", "payload_too_large")
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > limit:
+                raise ApiError(413, "request body too large", "payload_too_large")
+            chunks.append(chunk)
+        try:
+            body = json.loads(b"".join(chunks) or b"null")
+        except ValueError as exc:
+            raise ApiError(400, "invalid JSON body", "invalid_body") from exc
+        if not isinstance(body, dict):
+            raise ApiError(400, "JSON body must be an object", "invalid_body")
+        return body
+
+
+    @app.post("/api/apply")
+    async def apply_manifest(request: Request, dryRun: bool = Query(default=False)):
+        """Create or replace one or more objects from a YAML manifest (write mode).
+
+        `?dryRun=true` has the apiserver validate every document (server-side dry run,
+        create and replace paths) without persisting anything."""
+        require_write(request, "apply (dry-run)" if dryRun else "apply")
+        # JSON envelope overhead (escaping) allows some slack over the manifest limit.
+        body = await _read_json_body(request, settings.max_manifest_bytes * 2 + 4096)
+        raw = body.get("yaml")
+        if not isinstance(raw, str) or not raw.strip():
+            raise ApiError(400, "empty manifest", "invalid_manifest")
+        if len(raw.encode("utf-8")) > settings.max_manifest_bytes:
+            raise ApiError(413, f"manifest too large (max {settings.max_manifest_bytes // 1024} KiB)",
+                           "payload_too_large")
+        _scan_manifest(raw, settings.max_manifest_docs)
+        try:
+            docs = [d for d in yaml.safe_load_all(raw) if d]
+        except yaml.YAMLError as exc:
+            raise ApiError(400, "invalid YAML", "invalid_manifest") from exc
+        if not docs:
+            raise ApiError(400, "no objects in manifest", "invalid_manifest")
+        if any(not isinstance(d, dict) for d in docs):
+            raise ApiError(400, "every YAML document must be a mapping", "invalid_manifest")
+        k = kube()
+        return await run_in_threadpool(_apply_docs, request, k, docs, dryRun)
+
+
+    def _apply_docs(request: Request, k: KubeClient, docs: list[dict], dry_run: bool = False) -> dict:
+        suffix = " (dry-run)" if dry_run else ""
+        results = []
+        for doc in docs:
+            meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+            kind, name, ns = doc.get("kind"), meta.get("name"), meta.get("namespace")
+            try:
+                if not isinstance(kind, str) or not isinstance(name, str):
+                    raise ValueError("manifest must have kind and metadata.name")
+                valid_name(name, "metadata.name")
+                if ns is not None:
+                    valid_name(ns, "metadata.namespace", 63)
+                res = k.apply_object(doc, dry_run=True) if dry_run else k.apply_object(doc)
+            except ApiError as exc:
+                audit(request, "apply" + suffix, kind, ns, name, "error:invalid")
+                raise ApiError(400, exc.detail, "invalid_manifest", applied=results) from exc
+            except ValueError as exc:
+                audit(request, "apply" + suffix, kind, ns, name, "error:invalid")
+                raise ApiError(400, str(exc), "invalid_manifest", applied=results) from exc
+            except Exception as exc:
+                raise _apply_error(request, "apply" + suffix, kind, ns, name, exc, "apply",
+                                   applied=results) from exc
+            audit(request, ("create" if res["action"] == "created" else "update") + suffix,
+                  kind, ns, name, "ok")
+            results.append({"kind": kind, "name": name, "namespace": ns, "action": res["action"]})
+        return {"results": results, "dryRun": dry_run}
+
+
+    @app.delete("/api/object")
+    def delete_object(request: Request, kind: str = Depends(kind_param),
+                      name: str = Depends(name_param), namespace: str | None = Depends(ns_param)):
+        require_write(request, "delete", kind, namespace, name)
+        k = kube()
+        if kind not in KIND_REGISTRY:
+            raise ApiError(400, "unsupported kind", "unsupported_kind")
+        try:
+            k.delete_object(kind, name, _ns(namespace))
+        except ValueError as exc:
+            audit(request, "delete", kind, namespace, name, "error:invalid")
+            raise ApiError(400, str(exc), "invalid_request") from exc
+        except Exception as exc:
+            raise _apply_error(request, "delete", kind, namespace, name, exc, "delete") from exc
+        audit(request, "delete", kind, namespace, name, "ok")
+        return {"deleted": {"kind": kind, "name": name, "namespace": namespace}}
+
+
+    # ---------------------------------------------------------------------------
+    # policies (Envoy Gateway + AI Gateway, optional CRDs)
+    # ---------------------------------------------------------------------------
+
+    @app.get("/api/policies")
+    def policies(namespace: str | None = Depends(ns_param)):
+        k = kube()
+        ns = _ns(namespace)
+        items, available = [], {}
+        for kind in POLICY_KINDS:
+            objs = k.list_kind(kind, ns)
+            available[kind] = k.policy_available(kind)
+            items.extend(model.policy_view(o, kind) for o in objs)
+        return {"items": items, "available": available,
+                "anyAvailable": any(available.values())}
+
+
+    # ---------------------------------------------------------------------------
+    # related resources (clickable graph of neighbours + their status)
+    # ---------------------------------------------------------------------------
+
+    @app.get("/api/related")
+    def related(kind: str = Depends(kind_param), name: str = Depends(name_param),
+                namespace: str | None = Depends(ns_param)):
+        k = kube()
+        return {"items": _related(k, kind, name, namespace if namespace != "all" else None)}
+
+
+    def _related(k: KubeClient, kind: str, name: str, namespace: str | None) -> list[dict]:
+        out: list[dict] = []
+        seen: set[tuple] = set()
+
+        def add(rkind: str, nm: str | None, rns: str | None, health: str, relation: str):
+            if not nm:
+                return
+            key = (rkind, rns, nm)
+            if key in seen:
+                return
+            seen.add(key)
+            out.append({"kind": rkind, "name": nm, "namespace": rns,
+                        "health": health, "relation": relation})
+
+        gateways = [model.gateway_view(o) for o in k.list_gateway("gateways")]
+        gw_by = {(g["namespace"], g["name"]): g for g in gateways}
+        routes = []
+        for t in ROUTE_KINDS:
+            routes.extend(model.route_view(o, t) for o in k.list_gateway(ROUTE_KINDS[t]))
+        pols = []
+        for pk in POLICY_KINDS:
+            pols.extend(model.policy_view(o, pk) for o in k.list_kind(pk))
+
+        def policies_targeting(target_kind: str, target_name: str, target_ns: str | None):
+            for p in pols:
+                for t in p["targetRefs"]:
+                    if t["kind"] == target_kind and t["name"] == target_name and \
+                            (target_ns is None or t["namespace"] == target_ns):
+                        add(p["kind"], p["name"], p["namespace"], p["health"], "policy")
+
+        if kind == "Gateway":
+            g = gw_by.get((namespace, name))
+            if g and g.get("gatewayClassName"):
+                cls = next((model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")
+                            if o.get("metadata", {}).get("name") == g["gatewayClassName"]), None)
+                add("GatewayClass", g["gatewayClassName"], None,
+                    cls["health"] if cls else "unknown", "class")
+            for r in routes:
+                for p in r["parentRefs"]:
+                    if p["name"] == name and p["namespace"] == namespace:
+                        add(r["kind"], r["name"], r["namespace"], r["health"], "route")
+            policies_targeting("Gateway", name, namespace)
+
+        elif kind in {"HTTPRoute", "GRPCRoute", "TLSRoute", "TCPRoute"}:
+            r = next((x for x in routes if x["kind"] == kind and x["name"] == name
+                      and x["namespace"] == namespace), None)
+            if r:
+                for p in r["parentRefs"]:
+                    g = gw_by.get((p["namespace"], p["name"]))
+                    add("Gateway", p["name"], p["namespace"],
+                        g["health"] if g else "unknown", "parent")
+                services = k.list_services()
+                endpoints = k.endpoint_counts()
+                for rule in r["rules"]:
+                    for b in rule["backendRefs"]:
+                        bkey = f"{b['namespace']}/{b['name']}"
+                        ready = endpoints.get(bkey)
+                        if services.get(bkey) is None:
+                            bh = "error"
+                        elif ready == 0:
+                            bh = "error"
+                        elif ready is None:
+                            bh = "warn"
+                        else:
+                            bh = "ok"
+                        add(b.get("kind", "Service"), b["name"], b["namespace"], bh, "backend")
+            policies_targeting(kind, name, namespace)
+
+        elif kind == "GatewayClass":
+            for g in gateways:
+                if g.get("gatewayClassName") == name:
+                    add("Gateway", g["name"], g["namespace"], g["health"], "gateway")
+
+        elif kind in POLICY_KINDS:
+            p = next((x for x in pols if x["kind"] == kind and x["name"] == name
+                      and x["namespace"] == namespace), None)
+            if p:
+                for t in p["targetRefs"]:
+                    tns = t["namespace"]
+                    health = "unknown"
+                    if t["kind"] == "Gateway":
+                        g = gw_by.get((tns, t["name"]))
+                        health = g["health"] if g else "unknown"
+                    else:
+                        rr = next((x for x in routes if x["kind"] == t["kind"]
+                                   and x["name"] == t["name"] and x["namespace"] == tns), None)
+                        health = rr["health"] if rr else "unknown"
+                    add(t["kind"], t["name"], tns, health,
+                        "target" + (f" · {t['sectionName']}" if t.get("sectionName") else ""))
+
+        return out
+
+
+    # ---------------------------------------------------------------------------
+    # AI gateway (optional CRD)
+    # ---------------------------------------------------------------------------
+
+    @app.get("/api/ai/routes")
+    def ai_routes(namespace: str | None = Depends(ns_param)):
+        k = kube()
+        items = [model.ai_route_view(o) for o in k.list_ai("aigatewayroutes", _ns(namespace))]
+        return {"items": items, "available": bool(items) or
+                k._resolved_version.get("aigatewayroutes") is not None}
+
+
+    @app.get("/api/providers")
+    def providers():
+        """Distinct gateway controllers in the cluster, with class/gateway counts.
+
+        There can be several (e.g. Cilium + Envoy), so this is a list — a single
+        sidebar logo would be misleading.
+        """
+        k = kube()
+        classes = [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]
+        gws = [model.gateway_view(o) for o in k.list_gateway("gateways")]
+        class_provider = {c["name"]: model.provider_of(c.get("controller")) for c in classes}
+
+        agg: dict[str, dict] = {}
+        for c in classes:
+            p = model.provider_of(c.get("controller"))
             e = agg.setdefault(p["key"], {**p, "classes": 0, "gateways": 0,
                                           "controllers": set(), "health": "ok"})
-        e["gateways"] += 1
-        if g["health"] == "error":
-            e["health"] = "error"
-        elif g["health"] == "warn" and e["health"] == "ok":
-            e["health"] = "warn"
+            e["classes"] += 1
+            e["controllers"].add(c.get("controller"))
+            if c["health"] in ("warn", "error"):
+                e["health"] = "warn" if e["health"] == "ok" else e["health"]
+        for g in gws:
+            p = class_provider.get(g.get("gatewayClassName"))
+            if not p:
+                continue
+            e = agg.get(p["key"])
+            if e is None:
+                e = agg.setdefault(p["key"], {**p, "classes": 0, "gateways": 0,
+                                              "controllers": set(), "health": "ok"})
+            e["gateways"] += 1
+            if g["health"] == "error":
+                e["health"] = "error"
+            elif g["health"] == "warn" and e["health"] == "ok":
+                e["health"] = "warn"
 
-    out = []
-    for e in agg.values():
-        e["controllers"] = sorted(x for x in e["controllers"] if x)
-        out.append(e)
-    out.sort(key=lambda x: (-x["gateways"], x["name"]))
-    return {"items": out}
-
-
-@app.get("/api/index")
-def index_all(namespace: str | None = Query(default=None)):
-    """Flat, lightweight index of every object — powers the ⌘K command palette."""
-    k = kube()
-    ns = _ns(namespace)
-    out = []
-    for o in k.list_gateway("gatewayclasses"):
-        v = model.gatewayclass_view(o)
-        out.append({"kind": "GatewayClass", "name": v["name"], "namespace": None, "health": v["health"]})
-    for o in k.list_gateway("gateways", ns):
-        v = model.gateway_view(o)
-        out.append({"kind": "Gateway", "name": v["name"], "namespace": v["namespace"], "health": v["health"]})
-    for t in ROUTE_KINDS:
-        for o in k.list_gateway(ROUTE_KINDS[t], ns):
-            v = model.route_view(o, t)
-            out.append({"kind": v["kind"], "name": v["name"], "namespace": v["namespace"], "health": v["health"]})
-    for pk in POLICY_KINDS:
-        for o in k.list_kind(pk, ns):
-            v = model.policy_view(o, pk)
-            out.append({"kind": pk, "name": v["name"], "namespace": v["namespace"], "health": v["health"]})
-    return {"items": out}
+        out = []
+        for e in agg.values():
+            e["controllers"] = sorted(x for x in e["controllers"] if x)
+            out.append(e)
+        out.sort(key=lambda x: (-x["gateways"], x["name"]))
+        return {"items": out}
 
 
-@app.post("/api/refresh")
-def refresh():
-    kube().invalidate()
-    return {"status": "ok"}
+    @app.get("/api/index")
+    def index_all(namespace: str | None = Depends(ns_param)):
+        """Flat, lightweight index of every object — powers the ⌘K command palette."""
+        k = kube()
+        ns = _ns(namespace)
+        out = []
+        for o in k.list_gateway("gatewayclasses"):
+            v = model.gatewayclass_view(o)
+            out.append({"kind": "GatewayClass", "name": v["name"], "namespace": None, "health": v["health"]})
+        for o in k.list_gateway("gateways", ns):
+            v = model.gateway_view(o)
+            out.append({"kind": "Gateway", "name": v["name"], "namespace": v["namespace"], "health": v["health"]})
+        for t in ROUTE_KINDS:
+            for o in k.list_gateway(ROUTE_KINDS[t], ns):
+                v = model.route_view(o, t)
+                out.append({"kind": v["kind"], "name": v["name"], "namespace": v["namespace"], "health": v["health"]})
+        for pk in POLICY_KINDS:
+            for o in k.list_kind(pk, ns):
+                v = model.policy_view(o, pk)
+                out.append({"kind": pk, "name": v["name"], "namespace": v["namespace"], "health": v["health"]})
+        return {"items": out}
 
 
-# ---------------------------------------------------------------------------
-# static SPA (mounted last so /api/* wins)
-# ---------------------------------------------------------------------------
+    # ---------------------------------------------------------------------
+    # capabilities: which Gateway API kinds the cluster serves, and what each
+    # GatewayClass supports
+    # ---------------------------------------------------------------------
 
-@app.get("/healthz", response_class=PlainTextResponse)
-def healthz():
-    return "ok"
+    @app.get("/api/capabilities")
+    def capabilities():
+        k = kube()
+        classes = [{"name": o.get("metadata", {}).get("name"),
+                    "controller": (o.get("spec") or {}).get("controllerName"),
+                    "supportedFeatures": model.supported_features(o)}
+                   for o in k.list_gateway("gatewayclasses")]
+        return {**k.capabilities(), "classes": classes}
+
+    # ---------------------------------------------------------------------
+    # cache refresh (rate limited: one effective invalidation per interval)
+    # ---------------------------------------------------------------------
+
+    refresh_state = {"last": float("-inf")}
+    refresh_lock = threading.Lock()
+
+    @app.post("/api/refresh")
+    def refresh():
+        now = time.monotonic()
+        with refresh_lock:
+            due = now - refresh_state["last"] >= settings.refresh_min_interval
+            if due:
+                refresh_state["last"] = now
+        if due:
+            kube().invalidate()
+        return {"status": "ok", "invalidated": due}
 
 
-app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+    # ---------------------------------------------------------------------
+    # static SPA (mounted last so /api/* wins)
+    # ---------------------------------------------------------------------
+
+    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+    return app
+
+class GuardMiddleware:
+    """Cross-site check, authentication and group authorization for /api/*.
+
+    Pure ASGI. Everything outside /api/ (probes, /metrics, the static SPA) stays
+    open; /api/me always answers so the SPA can render its "access denied" screen.
+    """
+
+    def __init__(self, app, settings: Settings, authenticator) -> None:
+        self.app = app
+        self.settings = settings
+        self.authn = authenticator
+
+    async def _reject(self, scope, receive, send, status: int, detail: str, code: str,
+                      headers: dict | None = None) -> None:
+        resp = JSONResponse(status_code=status, content={"detail": detail, "code": code},
+                            headers=headers)
+        await resp(scope, receive, send)
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if scope["type"] != "http" or not path.startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        s = self.settings
+
+        if scope["method"] not in security.SAFE_METHODS:
+            reason = security.csrf_violation(headers, s.trusted_origins)
+            if reason:
+                log.warning("blocked %s %s: %s", scope["method"], path, reason)
+                await self._reject(scope, receive, send, 403, "cross-site request blocked",
+                                   "csrf_blocked")
+                return
+
+        principal = await run_in_threadpool(self.authn.authenticate, headers)
+        scope.setdefault("state", {})["principal"] = principal
+
+        if s.auth.enabled and path != "/api/me":
+            if not principal.authenticated:
+                err = principal.error or auth.AuthError(401, "not_authenticated", "not authenticated")
+                hdrs = {"WWW-Authenticate": "Bearer"} if s.auth.mode == auth.MODE_JWT else None
+                await self._reject(scope, receive, send, err.status, err.message, err.code, hdrs)
+                return
+            if not auth.is_allowed(s.auth, principal):
+                # Deliberately no echo of the caller's groups.
+                await self._reject(scope, receive, send, 403, "not authorized", "forbidden")
+                return
+        await self.app(scope, receive, send)
+
+
+app = create_app()

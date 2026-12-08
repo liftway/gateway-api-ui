@@ -1,9 +1,10 @@
 replicaCount: 1
 
 image:
-  repository: wacken/gateway-api-ui
+  repository: ghcr.io/liftway/gateway-api-ui
   pullPolicy: IfNotPresent
-  # Overrides the image tag whose default is the chart appVersion.
+  # Overrides the image tag whose default is the chart appVersion. Pin a digest
+  # for reproducible deployments, e.g. tag: "2.0.0@sha256:<digest>".
   tag: ""
 
 imagePullSecrets: []
@@ -33,62 +34,122 @@ config:
   # Friendly cluster name shown in the UI. Defaults to the release name.
   clusterName: ""
   logLevel: INFO
+  # Serve the OpenAPI schema and Swagger UI at /api/docs. Off by default; Swagger UI
+  # loads scripts from a CDN, which the default Content-Security-Policy blocks, so
+  # enabling it also needs contentSecurityPolicy below.
+  apiDocsEnabled: false
+  # Replace the default Content-Security-Policy (see README, "Security model").
+  # Leave empty to keep the strict default.
+  contentSecurityPolicy: ""
+  # Accepted Host header values (exact names or "*.example.com"). Requests with any
+  # other Host get 400, except /healthz (kubelet probes). Empty = no restriction.
+  allowedHosts: []
+  # Extra origins allowed to send write requests (CSRF check). Entries are either a
+  # full origin ("https://ui.example.com") or a bare host[:port]. Only needed when a
+  # proxy rewrites the Host header. Leave empty for same-origin only.
+  trustedOrigins: []
 
 # Write mode (create / edit / delete Gateway API objects from the UI). OFF by
-# default — the dashboard is read-only. Enabling this grants the ClusterRole the
-# write verbs (create/update/patch/delete) on Gateway API + policy resources, so
-# gate it behind auth (and ideally a dedicated group) before turning it on.
+# default - the dashboard is read-only. Enabling this grants the ClusterRole the
+# write verbs (create/update/patch/delete) on Gateway API + policy resources.
+# It requires authentication (auth.enabled) and at least one auth.writeGroups
+# entry; rendering fails otherwise.
 write:
   enabled: false
+  # Allow write mode with authentication disabled. Anyone who can reach the Service
+  # can then modify Gateway API objects; only for throw-away clusters.
+  allowUnauthenticated: false
 
 # Optional Prometheus integration: shows per-route RPS / p95 / error-rate +
 # sparkline. Leave url empty to disable. Queries are templated ({range} window)
 # and default to Envoy Gateway's per-cluster Envoy stats — override to match your
 # pipeline. clusterRegex extracts <namespace>/<name> from the series label.
 prometheus:
+  # http:// or https:// only. Do not embed credentials in the URL.
   url: ""
+  # Optional: CA bundle and bearer token file for an https Prometheus. The files must
+  # exist in the container: mount them with extraVolumes / extraVolumeMounts.
+  caFile: ""
+  bearerTokenFile: ""
   # clusterRegex: "^httproute/(?P<ns>[^/]+)/(?P<name>[^/]+)"
   queries: {}
     # rps: 'sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_rq_total[{range}]))'
     # p95: 'histogram_quantile(0.95, sum by (envoy_cluster_name, le) (rate(envoy_cluster_upstream_rq_time_bucket[{range}])))'
     # error_rate: '...'
 
-# Authorization. Authentication itself is done at the edge by Envoy + Keycloak
-# (OIDC SecurityPolicy, managed separately via gateway-api-resources). Here we
-# only enforce a Keycloak group allowlist and show the user / logout in the UI.
+# Authentication and authorization.
+#
+# mode: headers (default)
+#   A trusted proxy (Envoy Gateway SecurityPolicy, oauth2-proxy) authenticates the
+#   user and forwards identity as request headers. The app cannot verify them, so
+#   this mode is only safe when nothing but that proxy can reach the pod. The chart
+#   therefore renders a NetworkPolicy for it (see networkPolicy below).
+# mode: jwt
+#   The app verifies a bearer JWT itself (signature via JWKS, issuer, expiry,
+#   optional audience). Forged headers are ignored. Works with Envoy Gateway OIDC
+#   forwardAccessToken and with oauth2-proxy.
 auth:
   # Master switch. When false the app is fully open (local / kubeconfig use).
   enabled: false
-  # Keycloak groups allowed to use the dashboard. Empty list = any authenticated
-  # user (still gated by the gateway's OIDC). Leading "/" is optional.
+  mode: headers
+  # Groups allowed to use the dashboard. Empty list = any authenticated user.
+  # Leading "/" and case are ignored.
   allowedGroups: []
+    # - gateway-viewers
+  # Groups allowed to create / replace / delete objects (only used with
+  # write.enabled). Empty list = nobody may write.
+  writeGroups: []
     # - gateway-admins
-  # Path Envoy intercepts to clear the OIDC session (SecurityPolicy logoutPath).
+  # Path the gateway intercepts to clear the session (Envoy SecurityPolicy logoutPath).
   logoutPath: /logout
-  # Headers the gateway uses to forward identity (claim -> header mapping in the
-  # SecurityPolicy). Defaults match oauth2-proxy / common Envoy setups.
+  # mode: headers - names of the headers the proxy forwards identity in.
   headers:
     name: X-Auth-Request-User
     username: X-Auth-Request-Preferred-Username
     email: X-Auth-Request-Email
     groups: X-Auth-Request-Groups
+  # mode: jwt
+  jwt:
+    # Required. HTTPS URL of the identity provider's JWKS document.
+    jwksUrl: ""
+    # Required. Expected "iss" claim.
+    issuer: ""
+    # Optional. Accepted "aud" values; empty = audience is not checked.
+    audience: []
+    # Header carrying the token ("Bearer <jwt>" or the bare token).
+    header: Authorization
+    groupsClaim: groups
+    nameClaim: name
+    usernameClaim: preferred_username
+    emailClaim: email
+    # Accepted signature algorithms (asymmetric only). Empty = RS256/384/512, ES256/384/512.
+    algorithms: []
 
-# Restricts which pods may reach the dashboard's Service directly. Defense in
-# depth for auth.headers: Envoy's SecurityPolicy overwrites X-Auth-Request-*
-# on the way in, but only for traffic that actually goes through the gateway.
-# Without this, any pod in the cluster could bypass the gateway and hit the
-# Service directly with forged identity headers. Kubelet liveness/readiness
-# probes are unaffected (most CNIs exempt node health checks from policy).
+# Restricts which pods may reach the dashboard's Service directly.
+#
+# enabled: null (default) - rendered automatically when auth.enabled and
+#   auth.mode=headers, because header identity can be forged by any pod that can
+#   reach the Service. Not rendered otherwise.
+# enabled: true  - always rendered.
+# enabled: false - never rendered, EXCEPT that with header mode the chart still
+#   renders it unless acknowledgeHeaderModeRisk is also true.
+#
+# Allowed callers are the release namespace (allowSameNamespace) plus `from`. Add
+# the namespace of your gateway's proxy pods there, or the dashboard becomes
+# unreachable through the gateway. Kubelet probes are normally exempt from policy.
 networkPolicy:
-  enabled: false
-  # Extra "from" peers allowed on the http port, merged with same-namespace
-  # traffic below. Add your Gateway's Envoy proxy pods and, if scraped
-  # directly (rather than via the ServiceMonitor), your Prometheus pod.
+  enabled: null
+  # Only honoured together with enabled: false. Set to true to confirm that you
+  # restrict access to the pod by other means (service mesh policy, CNI policy,
+  # a dedicated network) and accept the header-spoofing risk otherwise.
+  acknowledgeHeaderModeRisk: false
   from: []
     # - namespaceSelector:
-    #     kubernetes.io/metadata.name: gateway-system
+    #     matchLabels:
+    #       kubernetes.io/metadata.name: envoy-gateway-system
     # - namespaceSelector:
-    #     kubernetes.io/metadata.name: monitoring
+    #     matchLabels:
+    #       kubernetes.io/metadata.name: monitoring
     #   podSelector:
     #     matchLabels:
     #       app.kubernetes.io/name: prometheus
@@ -98,6 +159,10 @@ networkPolicy:
 extraEnv: []
   # - name: KUBE_CONTEXT
   #   value: my-context
+
+# Extra volumes / mounts, e.g. a Prometheus CA bundle or token (prometheus.caFile).
+extraVolumes: []
+extraVolumeMounts: []
 
 podAnnotations: {}
 podLabels: {}
@@ -148,7 +213,7 @@ ingress:
   #      - gateway-ui.internal.example
 
 # Expose through your own Gateway (dogfooding — the dashboard then shows its own
-# route). Put SSO (oauth2-proxy / Keycloak) in front before exposing publicly.
+# route). Enable authentication (auth.*) before exposing it beyond a trusted network.
 httpRoute:
   enabled: false
   parentRefs: []

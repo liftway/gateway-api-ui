@@ -1,0 +1,9 @@
+# Development / CI dependencies (tests and lint). Locked together with the runtime set:
+#
+#   uv pip compile code/requirements-dev.in --generate-hashes --python-version 3.13 \
+#       --output-file code/requirements-dev.txt
+#
+-c requirements.txt
+pytest
+httpx2
+ruff
