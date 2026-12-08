@@ -82,6 +82,7 @@ function gatewayUI() {
     smallCounts: {},
     routeHasMore: false,
     whyOpen: '',
+    provAll: false,
     routeTotal: 0,
     aiRoutes: [],
     aiAvailable: false,
@@ -694,6 +695,12 @@ function gatewayUI() {
       if (!tot) return 100;
       return Math.round(((g.ok || 0) + (r.ok || 0)) / tot * 100);
     },
+
+    // providers with gateways first (stable), the rest after; long lists collapse behind "Show all N"
+    PROV_LIMIT: 6,
+    providersSorted() { return this.providers.map((p, i) => [p, i]).sort((a, b) => ((b[0].gateways > 0) - (a[0].gateways > 0)) || a[1] - b[1]).map(x => x[0]); },
+    providersShown() { const l = this.providersSorted(); return this.provAll ? l : l.slice(0, this.PROV_LIMIT); },
+    provHref(p) { const c = (p.controllers || []); return c.length === 1 ? '#/gatewayclasses?q=' + encodeURIComponent(c[0]) : '#/gatewayclasses'; },
 
     // ---- overview problems: grouped by severity, with plain-English explanations ----
     problemCounts() {

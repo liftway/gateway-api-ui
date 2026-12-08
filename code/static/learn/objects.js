@@ -101,6 +101,8 @@
     svg.appendChild(defs);
     var edgeLayer = document.createElementNS(SVGNS, 'g'); svg.appendChild(edgeLayer);
     map.appendChild(svg);
+    var lsvg = document.createElementNS(SVGNS, 'svg'); lsvg.setAttribute('class', 'lg-labels'); lsvg.setAttribute('aria-hidden', 'true');
+    var labelLayer = document.createElementNS(SVGNS, 'g'); lsvg.appendChild(labelLayer);
     var grid = h('div', { class: 'lg-map-grid' });
     var nodeEls = {};
     COLS.forEach(function (c, ci) {
@@ -114,6 +116,7 @@
       grid.appendChild(col);
     });
     map.appendChild(grid);
+    map.appendChild(lsvg);
     var mapCard = h('section', { class: 'lg-card lg-mapcard', 'aria-label': 'Resource map' },
       h('div', { class: 'lg-map-legend' },
         h('span', { class: 'lg-legend-i' }, h('i', { class: 'lg-chip-sample' }), ' defined by the Gateway API'),
@@ -169,35 +172,63 @@
     function rel(el) { var r = el.getBoundingClientRect(), m = map.getBoundingClientRect(); return { l: r.left - m.left, t: r.top - m.top, r: r.right - m.left, b: r.bottom - m.top, w: r.width, h: r.height }; }
     function drawEdges() {
       while (edgeLayer.firstChild) edgeLayer.removeChild(edgeLayer.firstChild);
-      var narrow = map.clientWidth < 700; map.classList.toggle('narrow', narrow);
+      while (labelLayer.firstChild) labelLayer.removeChild(labelLayer.firstChild);
+      var narrow = map.clientWidth < 880; map.classList.toggle('narrow', narrow); map.classList.toggle('tight', !narrow && map.clientWidth < 1000);
       if (narrow) return;
-      svg.setAttribute('width', map.clientWidth); svg.setAttribute('height', map.clientHeight);
+      [svg, lsvg].forEach(function (s) { s.setAttribute('width', map.clientWidth); s.setAttribute('height', map.clientHeight); });
       var base = [['Gateway', 'GatewayClass', 'gatewayClassName'], ['HTTPRoute', 'Gateway', 'parentRefs'], ['HTTPRoute', 'Service', 'backendRefs']];
       var edges = []; var seen = {};
       BY[sel].edges.forEach(function (e) { edges.push({ e: e, on: true }); seen[e.join('|')] = 1; });
       base.forEach(function (e) { if (!seen[e.join('|')]) edges.push({ e: e, on: false }); });
       edges.sort(function (a, b) { return (a.on ? 1 : 0) - (b.on ? 1 : 0); });
+      var gap = parseFloat(getComputedStyle(grid).columnGap) || 120;
+      var nodeRects = Object.keys(nodeEls).map(function (k) { return rel(nodeEls[k]); });
+      var placed = [];
+      var labels = [];
       edges.forEach(function (x) {
         var a = nodeEls[x.e[0]], b = nodeEls[x.e[1]]; if (!a || !b) return;
         if (BY[x.e[0]].impl || BY[x.e[1]].impl) return; // policies are shown by highlight, not by line
         var ra = rel(a), rb = rel(b);
-        var x1, y1, x2, y2, d;
+        var x1, y1, x2, y2, d, lx, ly;
         var ca = (ra.l + ra.r) / 2, cb = (rb.l + rb.r) / 2;
         if (Math.abs(ca - cb) < 24) {
-          x1 = ca; x2 = cb; if (ra.t > rb.t) { y1 = ra.t; y2 = rb.b; } else { y1 = ra.b; y2 = rb.t; }
-          d = 'M' + x1 + ',' + y1 + ' L' + x2 + ',' + y2;
+          // same column: bulge into the gap beside the column (left for the last column) so the line never
+          // runs behind a node in between
+          var s = ca > map.clientWidth * 0.7 ? -1 : 1, k = gap * 0.6;
+          x1 = s > 0 ? ra.r : ra.l; x2 = s > 0 ? rb.r : rb.l; y1 = (ra.t + ra.b) / 2; y2 = (rb.t + rb.b) / 2;
+          d = 'M' + x1 + ',' + y1 + ' C' + (x1 + s * k) + ',' + y1 + ' ' + (x2 + s * k) + ',' + y2 + ' ' + x2 + ',' + y2;
+          lx = x1 + s * k * 0.75; ly = (y1 + y2) / 2;
         } else if (ca < cb) {
           x1 = ra.r; y1 = (ra.t + ra.b) / 2; x2 = rb.l; y2 = (rb.t + rb.b) / 2; var dx = Math.max(24, (x2 - x1) / 2);
           d = 'M' + x1 + ',' + y1 + ' C' + (x1 + dx) + ',' + y1 + ' ' + (x2 - dx) + ',' + y2 + ' ' + x2 + ',' + y2;
+          lx = (x1 + x2) / 2; ly = (y1 + y2) / 2;
         } else {
           x1 = ra.l; y1 = (ra.t + ra.b) / 2; x2 = rb.r; y2 = (rb.t + rb.b) / 2; var dx2 = Math.max(24, (x1 - x2) / 2);
           d = 'M' + x1 + ',' + y1 + ' C' + (x1 - dx2) + ',' + y1 + ' ' + (x2 + dx2) + ',' + y2 + ' ' + x2 + ',' + y2;
+          lx = (x1 + x2) / 2; ly = (y1 + y2) / 2;
         }
         var p = document.createElementNS(SVGNS, 'path'); p.setAttribute('d', d); p.setAttribute('class', 'lg-edge' + (x.on ? ' on' : '')); p.setAttribute('marker-end', 'url(#' + (x.on ? 'lg-ah-on' : 'lg-ah') + ')');
         edgeLayer.appendChild(p);
-        if (x.on) {
-          var t = document.createElementNS(SVGNS, 'text'); t.setAttribute('class', 'lg-edge-l'); t.setAttribute('x', (x1 + x2) / 2); t.setAttribute('y', (y1 + y2) / 2 - 5); t.setAttribute('text-anchor', 'middle'); t.textContent = x.e[2]; edgeLayer.appendChild(t);
+        if (x.on) labels.push({ text: x.e[2], x: lx, y: ly });
+      });
+      // labels sit on the edge in a small box above everything, nudged so they never overlap a node or each other
+      function hit(r, list) { return list.some(function (n) { return r.l < n.r && r.r > n.l && r.t < n.b && r.b > n.t; }); }
+      labels.forEach(function (lb) {
+        var t = document.createElementNS(SVGNS, 'text'); t.setAttribute('class', 'lg-edge-l'); t.setAttribute('text-anchor', 'middle'); t.setAttribute('dominant-baseline', 'central'); t.textContent = lb.text;
+        t.setAttribute('x', lb.x); t.setAttribute('y', lb.y); labelLayer.appendChild(t);
+        var bb = t.getBBox(), pw = 4, ph = 3;
+        var w = bb.width + pw * 2, hgt = bb.height + ph * 2;
+        var ty = lb.y, rect;
+        for (var i = 0; i < 12; i++) {
+          var off = i === 0 ? 0 : (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 16;
+          rect = { l: lb.x - w / 2, r: lb.x + w / 2, t: lb.y + off - hgt / 2, b: lb.y + off + hgt / 2 };
+          if (!hit(rect, nodeRects) && !hit(rect, placed)) { ty = lb.y + off; break; }
         }
+        placed.push(rect);
+        t.setAttribute('y', ty);
+        var bg = document.createElementNS(SVGNS, 'rect'); bg.setAttribute('class', 'lg-edge-bg'); bg.setAttribute('rx', 5);
+        bg.setAttribute('x', lb.x - w / 2); bg.setAttribute('y', ty - hgt / 2); bg.setAttribute('width', w); bg.setAttribute('height', hgt);
+        labelLayer.insertBefore(bg, t);
       });
     }
 

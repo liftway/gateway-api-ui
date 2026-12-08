@@ -323,15 +323,19 @@
               <section class="panel" aria-labelledby="prov-h" x-show="providers.length">
                 <div class="panel-head"><h2 id="prov-h">Providers</h2></div>
                 <div class="side-list">
-                  <template x-for="p in providers" :key="p.key">
-                    <a class="side-row" href="#/gatewayclasses" :title="(p.controllers||[]).join('\n')">
+                  <template x-for="p in providersShown()" :key="p.key">
+                    <a class="side-row" :href="provHref(p)" :title="(p.controllers||[]).join('\n')">
                       <span class="prov-logo" :class="logoLight(p.key) && 'on-light'" aria-hidden="true"><img x-show="hasLogo(p.key)" :src="logoSrc(p.key)" alt="" /><span class="prov-fallback" x-show="!hasLogo(p.key)"><span class="icon icon-sm" style="--icon:url(/icons/box.svg)" aria-hidden="true"></span></span></span>
                       <span style="min-width:0">
                         <strong x-text="p.name"></strong>
                         <span class="cell-sub" style="margin:0"><span x-text="p.gateways"></span> gateway<span x-show="p.gateways!==1">s</span> · <span x-text="p.classes"></span> class<span x-show="p.classes!==1">es</span></span>
                       </span>
+                      <span class="badge grow" x-show="p.health" :class="p.health"><span class="hs" :data-h="p.health" aria-hidden="true"></span><span x-text="healthLabel(p.health)"></span></span>
                     </a>
                   </template>
+                  <div class="side-row" x-show="providers.length > PROV_LIMIT">
+                    <button class="btn btn-ghost btn-sm" type="button" @click="provAll = !provAll" :aria-expanded="provAll" x-text="provAll ? 'Show fewer' : 'Show all ' + providers.length"></button>
+                  </div>
                 </div>
               </section>
             </div>

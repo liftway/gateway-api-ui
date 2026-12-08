@@ -115,6 +115,8 @@ section h3{font-size:1.125rem;font-weight:620;margin:0 0 .25rem}
 .lg-code-pre code{display:block;width:max-content;min-width:100%;font-family:inherit}
 .lg-line{display:block;min-height:1.65em;padding:0 1rem;white-space:pre}
 .lg-line.hot{animation:lg-hot 2.4s ease-out}
+.lg-code.wrap .lg-code-pre code{width:auto;min-width:0}
+.lg-code.wrap .lg-line{white-space:pre-wrap;overflow-wrap:anywhere;padding-left:2rem;text-indent:-1rem}
 @keyframes lg-hot{0%,25%{background:#a6e35a2e;box-shadow:inset .1875rem 0 0 #a6e35a}100%{background:transparent;box-shadow:inset .1875rem 0 0 transparent}}
 .y-key{color:var(--syn-key)}.y-str{color:var(--syn-str)}.y-num,.y-bool{color:var(--syn-num)}.y-com,.y-dash{color:var(--syn-dim)}
 
@@ -376,8 +378,10 @@ section h3{font-size:1.125rem;font-weight:620;margin:0 0 .25rem}
 .lg-edge.on{stroke:var(--accent);stroke-width:2;stroke-dasharray:none}
 .lg-ah{fill:var(--line-strong)}
 .lg-ah-on{fill:var(--accent)}
-.lg-edge-l{font:500 11px var(--font-mono);fill:var(--accent-ink);paint-order:stroke;stroke:var(--panel);stroke-width:4px}
-.lg-map-grid{position:relative;z-index:2;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1.5rem 3.25rem;align-items:start}
+.lg-labels{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-index:3}
+.lg-edge-l{font:500 11px var(--font-mono);fill:var(--accent-ink)}
+.lg-edge-bg{fill:var(--panel);stroke:var(--accent);stroke-width:1}
+.lg-map-grid{position:relative;z-index:2;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1.5rem clamp(7.25rem,8vw,8.5rem);align-items:start}
 .lg-map-col{display:grid;gap:.5rem;align-content:start}
 .lg-map-colh{margin-bottom:.125rem}
 .lg-map-colh b{display:block;font-size:.8125rem;font-weight:600}
@@ -591,3 +595,7 @@ section h3{font-size:1.125rem;font-weight:620;margin:0 0 .25rem}
 .lg-td-cl{white-space:nowrap}
 .lg-pick-layout>.lg-card{scroll-margin-top:8rem}
 .lg-featchips .lg-badge{white-space:normal;overflow-wrap:anywhere}
+
+@media (max-width:900px){.lg-tabs{top:0}[data-anchor]{scroll-margin-top:5rem}}
+.lg-map.tight .lg-obj-ico{display:none}
+.lg-map.tight .lg-obj-t b{overflow-wrap:break-word}

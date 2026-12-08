@@ -157,7 +157,9 @@
       h('span', { class: 'lg-code-title mono', text: opts.title || 'YAML' }),
       opts.badge || null,
       h('span', { class: 'lg-code-actions' }, opts.actions || null, btn));
-    var box = h('figure', { class: 'lg-code' + (opts.compact ? ' compact' : '') }, head, pre);
+    // shell commands wrap (hanging indent, copied text is unchanged); YAML keeps its exact columns and scrolls
+    var shell = lines.some(function (l) { return /^(kubectl|curl|openssl)\b/.test(l.t); });
+    var box = h('figure', { class: 'lg-code' + (opts.compact ? ' compact' : '') + (shell ? ' wrap' : '') }, head, pre);
     box.hot = function (tag) {
       lineEls.forEach(function (r) {
         r.classList.remove('hot');
