@@ -128,7 +128,7 @@
         o.icon ? icon(o.icon) : null, h('span', { class: 'lg-att-t' }, h('b', { text: o.text }), o.sub ? h('small', { class: 'mono', text: o.sub }) : null));
       nodeEls[n]._p.attach.appendChild(li);
       attachments[id] = { el: li, n: n };
-      if (!A.reduced()) li.classList.add('enter');
+      if (!A.reduced() && !o.quiet) li.classList.add('enter');
     }
     function detach(id, quiet) {
       var a = attachments[id]; if (!a) return;
@@ -140,6 +140,70 @@
     function ping(id) {
       var a = attachments[id]; if (!a) return;
       a.el.classList.remove('ping'); void a.el.offsetWidth; a.el.classList.add('ping');
+    }
+
+
+    /* ---------- emphasis: where something was just added or removed ---------- */
+    var emph = { n: -1, att: null };
+    function clearEmphasis() {
+      nodeEls.concat([mirrorNode]).forEach(function (n) { n.classList.remove('just', 'just-removed', 'pulse'); });
+      Object.keys(attachments).forEach(function (id) { attachments[id].el.classList.remove('just', 'pulse'); });
+      emph = { n: -1, att: null };
+    }
+    /* o = { n: node index, att: attachment id | null, removed: bool, pulse: bool }. The outline stays until the next call;
+       the pulse is a one-off and is skipped under reduced motion. */
+    function emphasize(o) {
+      clearEmphasis();
+      if (!o || o.n === undefined || o.n < 0) return;
+      emph = { n: o.n, att: o.att || null };
+      var node = nodeEls[o.n];
+      node.classList.add(o.removed ? 'just-removed' : 'just');
+      var a = o.att && attachments[o.att];
+      if (a) a.el.classList.add('just');
+      if (o.mirror) mirrorNode.classList.add('just');
+      if (o.pulse && !A.reduced()) {
+        [node, a && a.el, o.mirror && mirrorNode].forEach(function (el) {
+          if (!el) return;
+          el.classList.remove('pulse'); void el.offsetWidth; el.classList.add('pulse');
+          setTimeout(function () { el.classList.remove('pulse'); }, 1500);
+        });
+      }
+    }
+
+    /* ---------- instant state (used to show a step without playing it) ---------- */
+    function applyInstant(s, isLast) {
+      var horiz = !vertical;
+      if (s.k === 'hop') {
+        var pts = lanePoints(Math.min(s.a, s.b), s.a < s.b ? 'req' : 'res');
+        var dir = s.a < s.b ? 'req' : 'res', li = Math.min(s.a, s.b);
+        var lane = laneEls[li][dir], fillEl = lane.firstChild;
+        fillEl.style.transformOrigin = horiz ? (dir === 'req' ? '0 50%' : '100% 50%') : (dir === 'req' ? '50% 0' : '50% 100%');
+        var sc = s.drop ? 0.55 : 1;
+        lane.classList.toggle('fail', s.tone === 'fail' || !!s.drop);
+        lane.classList.toggle('warn', s.tone === 'warn');
+        var f = fillEl.animate([{ transform: horiz ? 'scaleX(' + sc + ')' : 'scaleY(' + sc + ')' }, { transform: horiz ? 'scaleX(' + sc + ')' : 'scaleY(' + sc + ')' }], { duration: 1, fill: 'forwards' });
+        laneAnims.push(f);
+        linkEls[li].classList.add(dir === 'req' ? 'lit-req' : 'lit-res');
+        nodeEls[s.a].classList.remove('is-active');
+        if (isLast && !s.drop) {
+          setPacketLook(s.label, s.tone || (dir === 'req' ? 'req' : 'res'));
+          placePacket(pts.to); packetPos = pts.to; packet.style.opacity = '1';
+          nodeEls[s.b].classList.add('is-active');
+        }
+      } else if (s.k === 'at') {
+        var el = nodeEls[s.n], p = el._p;
+        el.classList.remove('is-done', 'is-ok', 'is-warn', 'is-fail', 'is-active');
+        if (isLast) el.classList.add('is-active');
+        else el.classList.add(s.tone === 'fail' ? 'is-fail' : s.tone === 'warn' ? 'is-warn' : s.tone === 'ok' ? 'is-ok' : 'is-done');
+        if (s.pop) { p.pop.textContent = s.pop; p.pop.className = 'lg-pop show tone-' + (s.tone || 'info'); }
+        if (s.meter) {
+          p.meter.hidden = false; p.meter.querySelector('.lg-meter-text').textContent = s.meter.text;
+          var bar = p.meter.querySelector('.lg-meter-bar'); bar.className = 'lg-meter-bar' + (s.meter.fail ? ' fail' : '');
+          bar.style.transform = 'scaleX(' + (s.meter.to || 1) + ')';
+        }
+      } else if (s.k === 'ghost') {
+        mirrorNode._p.pop.textContent = 'reply dropped'; mirrorNode._p.pop.className = 'lg-pop show tone-plain';
+      }
     }
 
     /* ---------- visual reset ---------- */
@@ -315,6 +379,20 @@
         var list = steps; token++; inflight = false; finished = false; stopAfter = false; idx = -1;
         resetVisuals(); steps = list; playing = true; emit(); next();
       },
+      /* Show the state after step i without animating (i = -1 shows the start). Leaves the player paused. */
+      seek: function (i) {
+        i = Math.max(-1, Math.min(i, steps.length - 1));
+        token++; inflight = false; stopAfter = false; finished = false; playing = false;
+        resetVisuals(); idx = -1;
+        for (var k = 0; k <= i; k++) {
+          idx = k;
+          if (opts.onStep) opts.onStep(steps[k], k, steps.length, { instant: true });
+          applyInstant(steps[k], k === i);
+        }
+        if (i >= 0 && i === steps.length - 1) { finished = true; if (opts.onEnd) opts.onEnd({ instant: true }); }
+        emit();
+      },
+      emphasize: emphasize, clearEmphasis: clearEmphasis,
       /* Jump to the last step without playing: used for reduced motion and for a static first paint. */
       showEnd: function () {
         token++; inflight = false; stopAfter = false; resetVisuals(); playing = false; finished = true;

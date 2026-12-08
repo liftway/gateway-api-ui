@@ -17,6 +17,32 @@
       fail: false, failStage: 2, failCause: null, lastToggled: null
     };
 
+    /* Playback state belongs to the person: U.paused is their last choice (pause or play), kept with the protocol,
+       the enabled settings and the speed in localStorage. A toggle never changes it. */
+    var U = { paused: false };
+    var speed = 1;
+    var STORE_KEY = 'gwui.learn.flow.v1';
+    function readStore() { try { var raw = window.localStorage.getItem(STORE_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; } }
+    function writeStore() {
+      try { window.localStorage.setItem(STORE_KEY, JSON.stringify({ proto: S.proto, tls: S.tls, features: S.features, authKind: S.authKind, speed: speed, paused: U.paused })); } catch (e) { /* storage may be blocked */ }
+    }
+    function clearStore() { try { window.localStorage.removeItem(STORE_KEY); } catch (e) { /* ignore */ } }
+    function defaults() {
+      S.proto = 'https'; S.tls = true; S.authKind = 'jwt'; S.fail = false; S.failStage = 2; S.failCause = null;
+      Object.keys(S.features).forEach(function (k) { S.features[k] = false; });
+      U.paused = false; speed = 1;
+    }
+    (function restore() {
+      var d = readStore(); if (!d || typeof d !== 'object') return;
+      if (['http', 'https', 'grpc', 'tls', 'tcp'].indexOf(d.proto) >= 0) S.proto = d.proto;
+      S.tls = S.proto === 'http' ? false : S.proto === 'https' ? true : (typeof d.tls === 'boolean' ? d.tls : true);
+      if (d.authKind === 'jwt' || d.authKind === 'oidc') S.authKind = d.authKind;
+      var web = S.proto === 'http' || S.proto === 'https' || S.proto === 'grpc';
+      if (d.features && typeof d.features === 'object') Object.keys(S.features).forEach(function (k) { S.features[k] = web && d.features[k] === true; });
+      if (d.speed === 0.5 || d.speed === 1 || d.speed === 2) speed = d.speed;
+      if (typeof d.paused === 'boolean') U.paused = d.paused;
+    })();
+
     var PROTOS = [
       { id: 'http', label: 'HTTP' }, { id: 'https', label: 'HTTPS' }, { id: 'grpc', label: 'gRPC' },
       { id: 'tls', label: 'TLS passthrough' }, { id: 'tcp', label: 'TCP' }
@@ -72,6 +98,24 @@
         text: function () { return 'The Gateway sends a copy of each request to a second backend and ignores whatever it answers. Use it to try a new version on real traffic. Extended support (feature HTTPRouteRequestMirror).'; } }
     ];
     var FEAT = {}; FEATURES.forEach(function (f) { FEAT[f.id] = f; });
+    /* The order in which settings act on a request, and where each one lives. */
+    var ACT_ORDER = ['tls', 'auth', 'ratelimit', 'rewrite', 'mirror', 'timeout', 'retry', 'btls'];
+    var ROUTE_NAME = { http: 'orders', https: 'orders', grpc: 'orders-grpc', tls: 'secure-db', tcp: 'postgres' };
+    function routeObj() { return Y.protoInfo(S).route + ' ' + ROUTE_NAME[S.proto]; }
+    var META = {
+      tls: { res: 'Gateway', obj: function () { var p = Y.protoInfo(S); return 'Listener ' + p.listener + ':' + p.port; }, card: function () { return 'gateway'; } },
+      btls: { res: 'BackendTLSPolicy', obj: function () { return 'Service ' + Y.protoInfo(S).svc; }, card: function () { return 'btls'; } },
+      auth: { res: 'SecurityPolicy', obj: routeObj, card: function () { return 'auth'; } },
+      ratelimit: { res: 'BackendTrafficPolicy', obj: routeObj, card: function () { return 'ratelimit'; } },
+      rewrite: { res: function () { return Y.protoInfo(S).route; }, obj: routeObj, card: function () { return 'route'; } },
+      mirror: { res: function () { return Y.protoInfo(S).route; }, obj: routeObj, card: function () { return 'route'; } },
+      timeout: { res: function () { return isGrpc() ? 'BackendTrafficPolicy' : Y.protoInfo(S).route; }, obj: routeObj, card: function () { return isGrpc() ? 'grpcpolicy' : 'route'; } },
+      retry: { res: function () { return isGrpc() ? 'BackendTrafficPolicy' : Y.protoInfo(S).route; }, obj: routeObj, card: function () { return isGrpc() ? 'grpcpolicy' : 'route'; } }
+    };
+    function apiText(a) {
+      if (a.impl) return 'implementation-specific (Envoy Gateway)';
+      return 'Gateway API, ' + a.channel + ' channel' + (a.level ? ', ' + a.level : '') + (a.since ? ', since ' + a.since : '');
+    }
     function val(x) { return typeof x === 'function' ? x() : x; }
     function featOn(id) { return id === 'tls' ? !!S.tls && FEAT.tls.avail() : !!S.features[id] && FEAT[id].avail(); }
 
@@ -294,6 +338,10 @@
     var ui = h('div', { class: 'lg-flow-ui' });
     root.appendChild(ui);
 
+    var CH = null;            // the last change: what was added, removed or switched, until the next one
+    var TL = [];              // the current timeline
+    var lastManual = false, restartTimer = null;
+
     var protoSeg = A.segmented(PROTOS, S.proto, function (id) { setProto(id); }, 'Protocol');
     var toggleBtns = {};
     var togglesWrap = h('div', { class: 'lg-toggles', role: 'group', 'aria-label': 'Features to turn on' });
@@ -304,34 +352,43 @@
       b.addEventListener('click', function () { toggle(f.id); });
       toggleBtns[f.id] = b; togglesWrap.appendChild(b);
     });
-    var authSeg = A.segmented([{ id: 'jwt', label: 'JWT' }, { id: 'oidc', label: 'OIDC' }], S.authKind, function (id) { S.authKind = id; S.lastToggled = 'auth'; refresh(true); }, 'Authentication method');
+    var authSeg = A.segmented([{ id: 'jwt', label: 'JWT' }, { id: 'oidc', label: 'OIDC' }], S.authKind, function (id) { setAuthKind(id); }, 'Authentication method');
     authSeg.classList.add('small');
     var authRow = h('div', { class: 'lg-sub-row', hidden: true }, h('span', { class: 'lg-sub-l', text: 'Method' }), authSeg);
     var hint = h('p', { class: 'lg-hint' });
 
+    /* On narrow screens the pipeline is far below the toggles, so the change is also said here, with a way to go and look. */
+    var miniChange = h('div', { class: 'lg-change-mini', hidden: true });
     var controls = h('section', { class: 'lg-card lg-controls', 'aria-label': 'Scenario' },
       h('div', { class: 'lg-ctl-row' }, h('div', { class: 'lg-ctl-l' }, h('span', { class: 'lg-lbl', text: 'Traffic' }), h('span', { class: 'lg-sub', text: 'What the client speaks' })), protoSeg),
-      h('div', { class: 'lg-ctl-row' }, h('div', { class: 'lg-ctl-l' }, h('span', { class: 'lg-lbl', text: 'Turn on' }), h('span', { class: 'lg-sub', text: 'Each one attaches to an object and shows its YAML' })), h('div', { class: 'lg-ctl-r' }, togglesWrap, authRow, hint)));
+      h('div', { class: 'lg-ctl-row' }, h('div', { class: 'lg-ctl-l' }, h('span', { class: 'lg-lbl', text: 'Turn on' }), h('span', { class: 'lg-sub', text: 'Each one attaches to an object and shows its YAML' })), h('div', { class: 'lg-ctl-r' }, togglesWrap, authRow, hint)), miniChange);
     ui.appendChild(controls);
 
     /* ---------- stage card ---------- */
+    var PAUSED_TXT = 'Paused. Press Play to run the request, or Step to go one step at a time.';
     var caption = h('p', { class: 'lg-caption' }, 'Press Play to follow a request.');
     var capStep = h('span', { class: 'lg-capstep mono', text: '' });
+    var capNew = h('span', { class: 'lg-new', hidden: true });
     var btnPlay = h('button', { type: 'button', class: 'lg-btn icon-only primary', 'aria-label': 'Play' }, icon('play'));
     var btnStep = h('button', { type: 'button', class: 'lg-btn icon-only', 'aria-label': 'Step forward', title: 'Step forward' }, icon('skip-forward'));
+    var btnBack = h('button', { type: 'button', class: 'lg-btn icon-only', 'aria-label': 'Step back', title: 'Step back' }, icon('skip-back'));
     var btnReplay = h('button', { type: 'button', class: 'lg-btn icon-only', 'aria-label': 'Replay from the start', title: 'Replay' }, icon('rotate-ccw'));
-    var speedSeg = A.segmented([{ id: '0.5', label: '0.5×' }, { id: '1', label: '1×' }, { id: '2', label: '2×' }], '1', function (id) { pipe.setSpeed(parseFloat(id)); }, 'Speed');
+    var speedSeg = A.segmented([{ id: '0.5', label: '0.5×' }, { id: '1', label: '1×' }, { id: '2', label: '2×' }], String(speed), function (id) { speed = parseFloat(id); pipe.setSpeed(speed); writeStore(); }, 'Speed');
     speedSeg.classList.add('small');
-    var transport = h('div', { class: 'lg-transport', role: 'group', 'aria-label': 'Playback' }, btnReplay, btnPlay, btnStep, speedSeg);
+    var transport = h('div', { class: 'lg-transport', role: 'group', 'aria-label': 'Playback' }, btnReplay, btnBack, btnPlay, btnStep, speedSeg);
 
     var failSwitch = h('button', { type: 'button', class: 'lg-switch', role: 'switch', 'aria-checked': 'false' }, h('span', { class: 'lg-switch-knob' }), h('span', { class: 'lg-switch-l', text: 'Make it fail' }));
     var stageCard = h('section', { class: 'lg-card lg-stage', 'aria-label': 'Request pipeline' });
-    var top = h('div', { class: 'lg-stage-top' }, h('div', { class: 'lg-cap-wrap' }, capStep, caption), h('div', { class: 'lg-stage-ctl' }, failSwitch, transport));
+    var top = h('div', { class: 'lg-stage-top' }, h('div', { class: 'lg-cap-wrap' }, h('div', { class: 'lg-caprow' }, capStep, capNew), caption), h('div', { class: 'lg-stage-ctl' }, failSwitch, transport));
     stageCard.appendChild(top);
+    var changeBox = h('div', { class: 'lg-change', role: 'group', 'aria-label': 'Last change' });
+    var onNow = h('div', { class: 'lg-onnow', role: 'group', 'aria-label': 'Settings that are on' });
+    stageCard.appendChild(changeBox);
+    stageCard.appendChild(onNow);
     var pipeHost = h('div', { class: 'lg-pipe-host' });
     stageCard.appendChild(pipeHost);
     var legend = h('p', { class: 'lg-legend' }, h('span', { class: 'lg-legend-i' }, icon('lock'), ' encrypted on this leg'), h('span', { class: 'lg-legend-i' }, h('i', { class: 'lg-chip-sample' }), ' setting attached to this object'),
-      h('span', { class: 'lg-legend-i' }, h('i', { class: 'lg-chip-sample impl' }), ' implementation-specific'));
+      h('span', { class: 'lg-legend-i' }, h('i', { class: 'lg-chip-sample impl' }), ' implementation-specific'), h('span', { class: 'lg-legend-i' }, h('i', { class: 'lg-chip-sample just' }), ' just changed'));
     stageCard.appendChild(legend);
     ui.appendChild(stageCard);
 
@@ -357,33 +414,39 @@
     ui.appendChild(yamlHost);
 
     /* ------------------------------------------------------------ pipeline */
-    var lastManual = false;
+    function newLabel(s) {
+      if (!CH || !CH.feature || s.ping !== CH.feature || !FEAT[CH.feature]) return '';
+      return (CH.kind === 'feature' && CH.on && CH.verb !== 'Showing' ? 'New: ' : '') + FEAT[CH.feature].label + ' acts here';
+    }
     var pipe = GL.Pipeline.create(pipeHost, {
       A: A, label: 'Request pipeline: client, gateway, listener, route, backend, pod',
-      onStep: function (s, i, n) {
-        caption.textContent = s.text || caption.textContent;
+      onStep: function (s, i, n, info) {
+        var inst = info && info.instant;
+        if (s.text) caption.textContent = s.text;
         capStep.textContent = 'Step ' + (i + 1) + ' / ' + n;
         if (s.log) s.log.forEach(function (l) { addLog(l.n, l.t, s.tone); });
-        if (lastManual && s.text) A.announce(s.text);
+        var nl = newLabel(s); capNew.hidden = !nl; capNew.textContent = nl;
+        if (!inst && lastManual && s.text) A.announce(s.text);
       },
-      onEnd: function () { showResult(true); A.announce(resultSummary()); },
+      onEnd: function (info) { showResult(true); if (!(info && info.instant)) A.announce(resultSummary()); },
       onState: function (st) {
         var on = st.playing;
         btnPlay.replaceChildren(icon(on ? 'pause' : (st.finished ? 'rotate-ccw' : 'play')));
         btnPlay.setAttribute('aria-label', on ? 'Pause' : (st.finished ? 'Play again' : 'Play'));
         btnPlay.title = on ? 'Pause' : (st.finished ? 'Play again' : 'Play');
+        btnBack.disabled = st.idx < 0;
       }
     });
+    pipe.setSpeed(speed);
 
     function addLog(n, t, tone) {
+      if (logBody._empty) { A.clear(logBody); logBody._empty = false; }
       var row = h('div', { class: 'lg-log-row' + (tone === 'fail' ? ' fail' : tone === 'ok' ? ' ok' : '') },
         h('span', { class: 'lg-log-n mono', text: STAGE[n] }), h('span', { class: 'lg-log-t', text: t }));
       logBody.appendChild(row);
       logBody.scrollTop = logBody.scrollHeight;
     }
     function clearLog() { A.clear(logBody); logBody.appendChild(h('div', { class: 'lg-log-empty', text: 'The trace appears here as the request moves.' })); logBody._empty = true; }
-    var _addLog = addLog;
-    addLog = function (n, t, tone) { if (logBody._empty) { A.clear(logBody); logBody._empty = false; } _addLog(n, t, tone); };
 
     /* ------------------------------------------------------------ result card */
     function resultSummary() {
@@ -435,11 +498,14 @@
         b._tag.className = 'lg-toggle-tag ' + (api.impl ? 'impl' : api.level === 'Core' ? 'core' : 'ext');
       });
       authRow.hidden = !featOn('auth');
+      authSeg.set(S.authKind);
       if (S.proto === 'tls') hint.textContent = 'TLS passthrough: the Gateway cannot read the encrypted stream, so HTTP features are off. Only the SNI name routes it (TLSRoute).';
       else if (S.proto === 'tcp') hint.textContent = 'TCP: the Gateway forwards bytes. There is no host, path or header to work with, so HTTP features are off (TCPRoute).';
       else if (S.proto === 'grpc') hint.textContent = 'gRPC: routes match on service and method (GRPCRoute). Timeout and retry have no GRPCRoute field, so they use an Envoy Gateway policy.';
       else hint.textContent = '';
       hint.hidden = !hint.textContent;
+      protoSeg.set(S.proto);
+      failSwitch.setAttribute('aria-checked', String(S.fail)); failSwitch.classList.toggle('on', S.fail);
     }
 
     function renderFailPicker() {
@@ -452,7 +518,7 @@
         items.push({ id: String(st), label: STAGE_NAME[st] });
       }
       if (!items.some(function (i) { return i.id === String(S.failStage); })) S.failStage = parseInt(items[0].id, 10);
-      var seg = A.segmented(items, String(S.failStage), function (id) { S.failStage = parseInt(id, 10); S.failCause = null; refresh(true); }, 'Hop that fails');
+      var seg = A.segmented(items, String(S.failStage), function (id) { S.failStage = parseInt(id, 10); S.failCause = null; failChanged(); }, 'Hop that fails');
       failStages.appendChild(seg);
       A.clear(failCauses);
       var list = C.forStage(S.failStage, S);
@@ -460,7 +526,7 @@
       list.forEach(function (c) {
         var b = h('button', { type: 'button', class: 'lg-cause', 'aria-pressed': String(c.id === S.failCause), dataset: { id: c.id } },
           h('span', { class: 'lg-cause-t', text: c.title }), h('span', { class: 'lg-cause-s mono', text: clientSees(c).brief || clientSees(c).text }));
-        b.addEventListener('click', function () { S.failCause = c.id; refresh(true); });
+        b.addEventListener('click', function () { S.failCause = c.id; failChanged(); });
         failCauses.appendChild(b);
       });
     }
@@ -471,15 +537,16 @@
       pipe.setEnc(encState());
       pipe.clearAttachments();
       var p = P();
-      if (featOn('tls')) pipe.attach(2, 'tls', { text: 'TLS terminate', sub: 'cert from Secret', icon: 'lock', tone: 'std' });
-      if (S.proto === 'tls') pipe.attach(2, 'tls', { text: 'TLS passthrough', sub: 'SNI only', icon: 'lock', tone: 'std' });
-      if (featOn('auth')) pipe.attach(3, 'auth', { text: 'SecurityPolicy', sub: S.authKind, icon: 'key-round', impl: true });
-      if (featOn('ratelimit')) pipe.attach(3, 'ratelimit', { text: 'BackendTrafficPolicy', sub: 'rateLimit 100/min', icon: 'gauge', impl: true });
-      if (featOn('rewrite')) pipe.attach(3, 'rewrite', { text: 'Header filters', sub: 'request + response', icon: 'shuffle', tone: 'std' });
-      if (featOn('mirror')) pipe.attach(3, 'mirror', { text: 'RequestMirror', sub: '→ ' + p.mirror, icon: 'copy-plus', tone: 'std' });
-      if (featOn('timeout')) pipe.attach(3, 'timeout', { text: isGrpc() ? 'BackendTrafficPolicy' : 'timeouts.request', sub: '5s', icon: 'timer', tone: isGrpc() ? 'plain' : 'std', impl: isGrpc() });
-      if (featOn('retry')) pipe.attach(3, 'retry', { text: isGrpc() ? 'BackendTrafficPolicy' : 'retry', sub: isGrpc() ? 'numRetries 3' : '3 attempts', icon: 'rotate-cw', tone: isGrpc() ? 'plain' : 'std', impl: isGrpc() });
-      if (featOn('btls')) pipe.attach(4, 'btls', { text: 'BackendTLSPolicy', sub: 'CA + hostname', icon: 'shield-check', tone: 'std' });
+      function att(id, n, o) { o.quiet = !(CH && CH.feature === id && CH.on && CH.kind === 'feature'); pipe.attach(n, id, o); }
+      if (featOn('tls')) att('tls', 2, { text: 'TLS terminate', sub: 'cert from Secret', icon: 'lock', tone: 'std' });
+      if (S.proto === 'tls') att('tls', 2, { text: 'TLS passthrough', sub: 'SNI only', icon: 'lock', tone: 'std' });
+      if (featOn('auth')) att('auth', 3, { text: 'SecurityPolicy', sub: S.authKind, icon: 'key-round', impl: true });
+      if (featOn('ratelimit')) att('ratelimit', 3, { text: 'BackendTrafficPolicy', sub: 'rateLimit 100/min', icon: 'gauge', impl: true });
+      if (featOn('rewrite')) att('rewrite', 3, { text: 'Header filters', sub: 'request + response', icon: 'shuffle', tone: 'std' });
+      if (featOn('mirror')) att('mirror', 3, { text: 'RequestMirror', sub: '→ ' + p.mirror, icon: 'copy-plus', tone: 'std' });
+      if (featOn('timeout')) att('timeout', 3, { text: isGrpc() ? 'BackendTrafficPolicy' : 'timeouts.request', sub: '5s', icon: 'timer', tone: isGrpc() ? 'plain' : 'std', impl: isGrpc() });
+      if (featOn('retry')) att('retry', 3, { text: isGrpc() ? 'BackendTrafficPolicy' : 'retry', sub: isGrpc() ? 'numRetries 3' : '3 attempts', icon: 'rotate-cw', tone: isGrpc() ? 'plain' : 'std', impl: isGrpc() });
+      if (featOn('btls')) att('btls', 4, { text: 'BackendTLSPolicy', sub: 'CA + hostname', icon: 'shield-check', tone: 'std' });
       pipe.setMirror(featOn('mirror'), p.mirror + ':' + p.svcPort);
     }
 
@@ -491,9 +558,10 @@
       var list = h('div', { class: 'lg-feat-list' });
       FEATURES.forEach(function (f) {
         var ok = f.avail(), on = featOn(f.id), api = f.api();
-        var row = h('article', { class: 'lg-feat' + (on ? ' on' : '') + (ok ? '' : ' na'), dataset: { f: f.id } },
+        var justNow = CH && CH.kind === 'feature' && CH.feature === f.id;
+        var row = h('article', { class: 'lg-feat' + (on ? ' on' : '') + (ok ? '' : ' na') + (justNow ? ' just' : ''), dataset: { f: f.id } },
           h('div', { class: 'lg-feat-h' }, h('span', { class: 'lg-feat-ico' }, icon(f.icon)), h('b', { text: f.label }), h('span', { class: 'lg-feat-badges' }, ok ? A.apiBadges(api) : A.badge('plain', 'not available here')),
-            on ? h('span', { class: 'lg-feat-on', text: 'on' }) : null),
+            justNow ? h('span', { class: 'lg-feat-just', text: CH.on ? 'just added' : 'just removed' }) : (on ? h('span', { class: 'lg-feat-on', text: 'on' }) : null)),
           h('p', { class: 'lg-feat-t', text: ok ? val(f.text) : val(f.why) }),
           ok ? h('p', { class: 'lg-feat-w mono' }, h('span', { text: 'Configured on ' }), h('b', { text: val(f.where_) || ('the ' + STAGE_NAME[f.where].toLowerCase()) }), h('span', { text: '  ·  ' + val(f.field) })) : null,
           ok && api.note ? h('p', { class: 'lg-feat-n', text: api.note }) : null);
@@ -504,21 +572,11 @@
     }
 
     var cards = {};
-    function yamlCard(key, title, lines, badgeEl, f) {
-      var c = cards[key];
-      var plain = lines.map(function (l) { return l.t; }).join('\n');
-      var acts = null;
-      if (A.ctx && A.ctx.canWrite && A.ctx.openEditor) {
-        acts = h('button', { class: 'lg-copy', type: 'button', onclick: function () { A.ctx.openEditor(plain); } }, icon('file-code'), h('span', { text: 'Open in editor' }));
-      }
-      var node = A.code(lines, { title: title, badge: badgeEl, actions: acts });
-      return node;
-    }
     function renderYaml() {
       A.clear(yamlHost); cards = {};
       var p = P();
       yamlHost.appendChild(h('h3', { id: 'lg-yamls-h', text: 'The YAML behind this' }));
-      yamlHost.appendChild(h('p', { class: 'lg-muted', text: 'Lines added by the last setting you changed flash once. Names match a dev setup: Gateway edge in gateway-system, routes in shop.' }));
+      yamlHost.appendChild(h('p', { class: 'lg-muted', text: 'Lines added by the last setting you changed stay marked until the next change. Names match a dev setup: Gateway edge in gateway-system, routes in shop.' }));
       var grid = h('div', { class: 'lg-yaml-grid' });
       var gw = Y.gateway(S), rt = Y.route(S);
       var blocks = [];
@@ -530,78 +588,250 @@
       if (isGrpc() && (featOn('timeout') || featOn('retry'))) blocks.push({ k: 'grpcpolicy', t: 'BackendTrafficPolicy · ' + [featOn('timeout') ? 'timeout' : null, featOn('retry') ? 'retry' : null].filter(Boolean).join(' + '), lines: Y.grpcTrafficPolicy(S), b: A.badge('impl', 'Envoy Gateway') });
       if (featOn('tls')) blocks.push({ k: 'ctp', t: 'ClientTrafficPolicy · optional', lines: Y.clientTrafficPolicy(), b: A.badge('impl', 'Envoy Gateway') });
       blocks.forEach(function (b) {
-        var node = yamlCard(b.k, b.t, b.lines, b.b);
+        var acts = null, plain = b.lines.map(function (l) { return l.t; }).join('\n');
+        if (A.ctx && A.ctx.canWrite && A.ctx.openEditor) acts = h('button', { class: 'lg-copy', type: 'button', onclick: function () { A.ctx.openEditor(plain); } }, icon('file-code'), h('span', { text: 'Open in editor' }));
+        var node = A.code(b.lines, { title: b.t, badge: b.b, actions: acts });
+        node.dataset.card = b.k;
         grid.appendChild(node); cards[b.k] = node;
       });
       yamlHost.appendChild(grid);
-      var hot = S.lastToggled;
-      if (hot) Object.keys(cards).forEach(function (k) { cards[k].hot(hot); });
+      /* lines added by the last change stay marked, not only flash */
+      if (CH && CH.feature && CH.on) Object.keys(cards).forEach(function (k) { cards[k].hot(CH.feature, true); });
     }
+    function yamlCardFor(id) {
+      var key = META[id] ? META[id].card() : 'route';
+      if (id === 'tls' && !(CH && CH.on) ) key = 'gateway';
+      return cards[key] || cards.route;
+    }
+    function yamlInView() { var r = yamlHost.getBoundingClientRect(); return r.bottom > window.innerHeight * 0.1 && r.top < window.innerHeight * 0.9; }
 
-    /* ------------------------------------------------------------ actions */
-    var restartTimer = null;
-    function refresh(replay) {
-      renderToggles(); renderFailPicker(); renderStage(); renderFeats(); renderYaml();
-      pipe.load(buildTimeline());
-      clearLog(); showResult(false);
-      caption.textContent = S.fail ? 'The request will stop at a hop you chose. Press Play.' : 'Press Play to follow a request.';
-      capStep.textContent = '';
-      if (replay) {
-        clearTimeout(restartTimer);
-        restartTimer = setTimeout(function () {
-          lastManual = false;
-          if (A.reduced()) { pipe.showEnd(); renderEndState(); } else pipe.replay();
-        }, 260);
+    /* ------------------------------------------------------------ change summary + what is on */
+    function describe(id, verb, on) {
+      var f = FEAT[id], m = META[id], res = typeof m.res === 'function' ? m.res() : m.res;
+      return {
+        head: verb + ' ' + f.label,
+        tail: (on ? '→ on ' : '→ from ') + m.obj() + ' (' + res + ' · ' + val(f.field) + ')',
+        api: f.api()
+      };
+    }
+    function changeText() {
+      if (!CH) return '';
+      if (!CH.feature) return CH.text;
+      var d = describe(CH.feature, CH.verb || (CH.on ? 'Added' : 'Removed'), CH.on);
+      return d.head + ' ' + d.tail + ' · ' + apiText(d.api);
+    }
+    function renderMini() {
+      A.clear(miniChange);
+      miniChange.hidden = !CH;
+      if (!CH) return;
+      var go = h('button', { type: 'button', class: 'lg-btn small' }, icon('arrow-right'), h('span', { text: 'Show in the pipeline' }));
+      go.addEventListener('click', function () { stageCard.scrollIntoView({ block: 'start', behavior: A.reduced() ? 'auto' : 'smooth' }); });
+      miniChange.appendChild(h('span', { class: 'lg-change-mini-t', text: changeText() }));
+      miniChange.appendChild(go);
+    }
+    function renderChange() {
+      renderMini();
+      A.clear(changeBox);
+      var f = CH && CH.feature ? FEAT[CH.feature] : null;
+      var removed = CH && CH.kind === 'feature' && !CH.on;
+      changeBox.className = 'lg-change' + (!CH ? ' empty' : removed ? ' removed' : CH.feature ? ' added' : ' other');
+      var ico = !CH ? 'info' : removed ? 'minus' : CH.feature ? (CH.verb === 'Showing' ? 'crosshair' : 'plus') : 'info';
+      if (ico === 'crosshair') ico = 'arrow-right';
+      changeBox.appendChild(h('span', { class: 'lg-change-ico' }, icon(ico)));
+      var body = h('div', { class: 'lg-change-body' });
+      if (!CH) {
+        body.appendChild(h('span', { class: 'lg-change-t', text: 'Nothing changed yet. Turn a setting on and this line says what was added, on which object, and which API it is.' }));
+      } else if (!f) {
+        body.appendChild(h('span', { class: 'lg-change-t', text: CH.text }));
+      } else {
+        var d = describe(CH.feature, CH.verb || (CH.on ? 'Added' : 'Removed'), CH.on);
+        body.appendChild(h('b', { class: 'lg-change-h', text: d.head }));
+        body.appendChild(h('span', { class: 'lg-change-t', text: ' ' + d.tail }));
+        body.appendChild(h('span', { class: 'lg-change-api' }, A.apiBadges(d.api)));
+      }
+      changeBox.appendChild(body);
+      if (f) {
+        var acts = h('div', { class: 'lg-change-acts' });
+        var bStep = h('button', { type: 'button', class: 'lg-btn small text', dataset: { fk: 'chg-step' } }, icon('arrow-right'), h('span', { text: 'Show the step' }));
+        bStep.addEventListener('click', function () { gotoFeature(CH.feature, false); });
+        var bYaml = h('button', { type: 'button', class: 'lg-btn small text', dataset: { fk: 'chg-yaml' } }, icon('file-code'), h('span', { text: 'Show YAML' }));
+        bYaml.addEventListener('click', function () {
+          var c = yamlCardFor(CH.feature); if (!c) return;
+          c.scrollIntoView({ block: 'center', behavior: A.reduced() ? 'auto' : 'smooth' });
+          var pre = c.querySelector('.lg-code-pre'); if (pre) pre.focus({ preventScroll: true });
+        });
+        acts.appendChild(bStep); acts.appendChild(bYaml);
+        changeBox.appendChild(acts);
       }
     }
-    function renderEndState() {
-      /* Reduced motion: no autoplay. The run starts when the person presses Play or Step. */
-      caption.textContent = 'Reduced motion is on. Press Play or Step to go through the request one step at a time.';
+    function activeList() {
+      var list = ACT_ORDER.filter(function (id) { return featOn(id); });
+      if (S.proto === 'tls') list.unshift('tls');
+      return list;
     }
+    function renderOnNow() {
+      A.clear(onNow);
+      onNow.appendChild(h('span', { class: 'lg-lbl lg-onnow-l', text: 'On now' }));
+      var ul = h('ul', { class: 'lg-onnow-list' });
+      var list = activeList();
+      if (!list.length) ul.appendChild(h('li', { class: 'lg-onnow-none', text: isWeb() ? 'Nothing yet. The request runs through plain routing.' : 'None: this traffic has no HTTP-level settings.' }));
+      list.forEach(function (id) {
+        var f = FEAT[id], m = META[id];
+        var label = id === 'tls' && S.proto === 'tls' ? 'TLS passthrough' : f.label;
+        var b = h('button', { type: 'button', class: 'lg-onchip' + (CH && CH.feature === id && CH.on ? ' just' : ''), dataset: { f: id, fk: 'chip:' + id }, title: 'Go to the step where this acts' },
+          icon(f.icon), h('b', { text: label }), h('small', { class: 'mono', text: 'on ' + m.obj() }));
+        b.addEventListener('click', function () { gotoFeature(id, true); });
+        ul.appendChild(h('li', null, b));
+      });
+      onNow.appendChild(ul);
+      var rs = h('button', { type: 'button', class: 'lg-btn small text lg-reset', dataset: { fk: 'reset' } }, icon('rotate-ccw'), h('span', { text: 'Reset' }));
+      rs.title = 'Back to HTTPS, nothing turned on, playing at 1×';
+      rs.addEventListener('click', doReset);
+      onNow.appendChild(rs);
+    }
+
+    /* ------------------------------------------------------------ steps and emphasis */
+    function stepFor(id) {
+      for (var i = 0; i < TL.length; i++) if (TL[i].ping === id) return i;
+      var st = FEAT[id].where;
+      for (var j = 0; j < TL.length; j++) if (TL[j].k === 'at' && TL[j].n === st) return j;
+      return Math.max(0, TL.length - 1);
+    }
+    function failStep() {
+      for (var i = 0; i < TL.length; i++) if (TL[i].tone === 'fail' && TL[i].k === 'at') return i;
+      return -1;
+    }
+    function applyEmphasis(pulse) {
+      if (!CH || !CH.feature) { pipe.clearEmphasis(); return; }
+      var id = CH.feature, f = FEAT[id], rem = CH.kind === 'feature' && !CH.on;
+      pipe.emphasize({ n: f.where, att: rem ? null : id, removed: rem, pulse: !!pulse, mirror: id === 'mirror' && !rem });
+    }
+    function seekTo(i) { clearLog(); showResult(false); pipe.seek(i); }
+
+    /* Parts of the page are rebuilt on every change; keep keyboard focus on the same control. */
+    function keepFocus(fn) {
+      var a = document.activeElement, key = a && a.dataset && a.dataset.fk;
+      fn();
+      if (key) { var el = root.querySelector('[data-fk="' + key + '"]'); if (el && el !== document.activeElement) el.focus({ preventScroll: true }); }
+    }
+
+    /* One place applies every change: it rebuilds the views, keeps the person's play or pause choice, and either
+       replays (playing) or moves to the relevant step and stays there (paused or reduced motion). */
+    function refresh(ch, opt) { keepFocus(function () { refreshNow(ch, opt); }); }
+    function refreshNow(ch, opt) {
+      opt = opt || {};
+      var keepIdx = pipe.index;
+      clearTimeout(restartTimer);
+      if (ch !== undefined) CH = ch;
+      renderToggles(); renderFailPicker(); renderStage(); renderFeats(); renderYaml(); renderOnNow(); renderChange();
+      TL = buildTimeline();
+      pipe.load(TL); clearLog(); showResult(false);
+      capNew.hidden = true; capStep.textContent = '';
+      applyEmphasis(!!opt.pulse);
+      writeStore();
+      if (opt.initial) { caption.textContent = A.reduced() ? 'Reduced motion is on. Press Play or Step to go through the request one step at a time.' : (U.paused ? PAUSED_TXT : 'Press Play to follow a request.'); return; }
+      if (ch !== undefined && CH) A.announce(changeText());
+      if (!U.paused && !A.reduced() && !opt.stay) {
+        caption.textContent = S.fail ? 'The request will stop at a hop you chose.' : 'Restarting with your change.';
+        restartTimer = setTimeout(function () { lastManual = false; pipe.replay(); }, 260);
+        return;
+      }
+      /* paused: show the step where the change acts and stay there */
+      var t = -1;
+      if (CH && CH.feature && ch !== undefined) t = stepFor(CH.feature);
+      else if (CH && CH.seekFail && S.fail) t = failStep();
+      else if (keepIdx >= 0) t = Math.min(keepIdx, TL.length - 1);
+      if (t >= 0) seekTo(t);
+      else caption.textContent = A.reduced() ? 'Reduced motion is on. Press Play or Step to go through the request one step at a time.' : PAUSED_TXT;
+      /* never move the page: only bring the YAML block into view if the person is already looking at the YAML */
+      if (CH && CH.feature && ch !== undefined && yamlInView()) { var c = yamlCardFor(CH.feature); if (c) c.scrollIntoView({ block: 'nearest', behavior: A.reduced() ? 'auto' : 'smooth' }); }
+    }
+
     function setProto(id) {
+      var before = S.proto, wasOn = FEATURES.filter(function (f) { return featOn(f.id); }).map(function (f) { return f.label; });
+      var routeBefore = P().route;
       S.proto = id;
       if (id === 'http') S.tls = false; else if (id === 'https') S.tls = true; else if (id === 'grpc') S.tls = true;
       if (!isWeb()) Object.keys(S.features).forEach(function (k) { S.features[k] = false; });
-      S.lastToggled = null;
-      protoSeg.set(id);
-      refresh(true);
+      var off = FEATURES.filter(function (f) { return wasOn.indexOf(f.label) >= 0 && !featOn(f.id); }).map(function (f) { return f.label; });
+      var names = { http: 'HTTP', https: 'HTTPS', grpc: 'gRPC', tls: 'TLS passthrough', tcp: 'TCP' };
+      var text = 'Traffic: ' + names[before] + ' → ' + names[id] + '. Route kind ' + routeBefore + ' → ' + P().route + '.' + (off.length ? ' Turned off, not available here: ' + off.join(', ') + '.' : '');
+      refresh({ kind: 'other', text: text });
+    }
+    function setAuthKind(id) {
+      S.authKind = id;
+      refresh({ kind: 'feature', feature: 'auth', on: true, verb: 'Changed method to ' + (id === 'oidc' ? 'OIDC' : 'JWT') + ' for' }, { pulse: true });
     }
     function toggle(id) {
       var f = FEAT[id]; if (!f.avail()) return;
       if (id === 'tls') {
         S.tls = !S.tls;
-        if (S.proto === 'http' && S.tls) { S.proto = 'https'; protoSeg.set('https'); } else if (S.proto === 'https' && !S.tls) { S.proto = 'http'; protoSeg.set('http'); }
+        if (S.proto === 'http' && S.tls) S.proto = 'https'; else if (S.proto === 'https' && !S.tls) S.proto = 'http';
       } else S.features[id] = !S.features[id];
-      S.lastToggled = id;
-      A.announce(f.label + (featOn(id) ? ' on' : ' off'));
-      refresh(true);
+      refresh({ kind: 'feature', feature: id, on: featOn(id) }, { pulse: true });
+    }
+    function failChanged() {
+      var c = currentCause();
+      refresh({ kind: 'other', seekFail: true, text: c ? 'Make it fail: the request stops at the ' + STAGE_NAME[c.stage].toLowerCase() + ' (' + c.title + ').' : 'Make it fail is on.' });
+    }
+    /* Clicking an entry in "On now" (or "Show the step") moves to the step where a setting acts. It pauses, because
+       a run would move on at once and the person asked to look at this step. */
+    function gotoFeature(id, fromList) {
+      clearTimeout(restartTimer);
+      U.paused = true; writeStore();
+      CH = { kind: 'feature', feature: id, on: true, verb: 'Showing' };
+      keepFocus(function () { renderFeats(); renderYaml(); renderOnNow(); renderChange(); });
+      applyEmphasis(true);
+      seekTo(stepFor(id));
+      A.announce(changeText());
+    }
+    function doReset() {
+      clearTimeout(restartTimer); clearStore(); defaults();
+      speedSeg.set('1'); pipe.setSpeed(1);
+      refresh({ kind: 'other', text: 'Reset to the defaults: HTTPS, nothing turned on, playing at 1×.' });
     }
 
-    btnPlay.addEventListener('click', function () { lastManual = false; if (pipe.finished) pipe.replay(); else pipe.toggle(); clearTimeout(restartTimer); });
-    btnStep.addEventListener('click', function () { lastManual = true; clearTimeout(restartTimer); if (pipe.finished || pipe.index < 0) { if (pipe.finished) pipe.replay(); } pipe.step(); });
-    btnReplay.addEventListener('click', function () { lastManual = false; clearTimeout(restartTimer); clearLog(); showResult(false); pipe.replay(); });
+    /* ---------- playback controls: they are the only thing that changes play or pause ---------- */
+    function userPlay() {
+      clearTimeout(restartTimer); U.paused = false; writeStore(); lastManual = false;
+      if (pipe.finished) { clearLog(); showResult(false); pipe.replay(); } else pipe.play();
+    }
+    function userPause() { clearTimeout(restartTimer); U.paused = true; writeStore(); pipe.pause(); }
+    btnPlay.addEventListener('click', function () { if (pipe.playing) userPause(); else userPlay(); });
+    btnStep.addEventListener('click', function () {
+      clearTimeout(restartTimer); U.paused = true; writeStore(); lastManual = true;
+      if (pipe.finished) { clearLog(); showResult(false); pipe.seek(-1); }
+      pipe.step();
+    });
+    btnBack.addEventListener('click', function () {
+      clearTimeout(restartTimer); U.paused = true; writeStore(); lastManual = true;
+      var i = pipe.index; if (i < 0) return;
+      seekTo(i - 1);
+      if (i - 1 < 0) caption.textContent = PAUSED_TXT;
+      A.announce(i - 1 < 0 ? 'Back at the start' : 'Step ' + i + ' of ' + TL.length);
+    });
+    btnReplay.addEventListener('click', function () { clearTimeout(restartTimer); U.paused = false; writeStore(); lastManual = false; clearLog(); showResult(false); pipe.replay(); });
     failSwitch.addEventListener('click', function () {
-      S.fail = !S.fail; failSwitch.setAttribute('aria-checked', String(S.fail)); failSwitch.classList.toggle('on', S.fail);
-      S.lastToggled = null; S.failCause = null;
+      S.fail = !S.fail; S.failCause = null;
       A.announce(S.fail ? 'Make it fail is on. Choose where it breaks.' : 'Make it fail is off.');
-      refresh(true);
+      refresh({ kind: 'other', seekFail: true, text: S.fail ? 'Make it fail is on: choose the hop and the cause.' : 'Make it fail is off: the request succeeds.' });
     });
     /* Clicking a node in failure mode picks that hop. */
     pipe.el.addEventListener('click', function (e) {
       if (!S.fail) return;
       var n = e.target.closest && e.target.closest('.lg-node[data-stage]'); if (!n) return;
       var i = STAGE.indexOf(n.dataset.stage); if (i < 1 || !C.forStage(i, S).length) return;
-      S.failStage = i; S.failCause = null; refresh(true);
+      S.failStage = i; S.failCause = null; failChanged();
     });
     pipe.el.classList.add('is-picker-capable');
 
-    refresh(false);
+    refresh(undefined, { initial: true });
 
-    /* Start playing when the pipeline scrolls into view; never when reduced motion is on. */
+    /* Start playing when the pipeline scrolls into view, unless the person left it paused or reduced motion is on. */
     var io = null, started = false;
     function maybeStart() {
       if (started) return; started = true;
-      if (A.reduced()) { caption.textContent = 'Reduced motion is on. Press Play or Step to go through the request one step at a time.'; return; }
+      if (U.paused || A.reduced()) return;
       lastManual = false; pipe.replay();
     }
     if ('IntersectionObserver' in window) {
