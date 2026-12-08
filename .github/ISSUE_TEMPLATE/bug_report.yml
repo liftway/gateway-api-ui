@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Gateway API UI version
-      placeholder: "2.1.0 (image tag or chart version)"
+      placeholder: "2.2.0 (image tag or chart version)"
     validations:
       required: true
   - type: input
