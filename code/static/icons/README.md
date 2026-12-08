@@ -1,0 +1,5 @@
+# Icons
+
+Individual, unmodified Lucide SVG files (icons already shipped by the Liftway product were copied from its icons folder; the rest come straight from the package) (https://lucide.dev), taken from the official `lucide-static` npm package, version 1.80.0, downloaded 2026-12-08. Licence: ISC (see LICENSE). They are drawn with a CSS mask (`.icon`, `--icon:url(/icons/<name>.svg)`), so they take the text colour; nothing is generated at runtime.
+
+Names: activity, arrow-down, arrow-right, arrow-up, arrow-up-down, book-open, box, check, chevron-down, chevron-right, chevron-up, circle-alert, circle-check, circle-dashed, circle-help, circle-x, clock, copy, corner-down-left, door-open, ellipsis, external-link, eye, file-code, funnel, funnel-x, git-fork, globe, info, inbox, keyboard, layers, layout-dashboard, lightbulb, lock, log-out, loader-circle, maximize, menu, minus, moon, pencil, plug-zap, plus, refresh-cw, route, search, search-x, shield-check, shield-x, sparkles, sun, terminal, timer, triangle-alert, trash-2, x, zoom-in, zoom-out, flask-conical, rocket, server, user-round.
