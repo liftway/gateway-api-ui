@@ -1,0 +1,3 @@
+name: gateway-api-ui CodeQL config
+paths-ignore:
+  - code/static/vendor   # minified third-party bundles (Alpine.js, Lucide)
