@@ -8,6 +8,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `AUTH_JWT_JWKS_CA_FILE` (chart value `auth.jwt.jwksCaFile`): PEM CA bundle used to verify an identity
+  provider behind a private CA. The app refuses to start if the file is missing or not a CA bundle.
+  Verification stays mandatory and cannot be disabled.
+- Chart: `image.digest` pins the image as `repository@digest` (the tag is then ignored); a malformed
+  digest fails the render.
+- Chart: `podDisruptionBudget.*` renders a PodDisruptionBudget (off by default).
+- Chart: `topologySpreadConstraints` and `priorityClassName` for the pod spec.
+- Chart: `metrics.prometheusRule.*` renders a PrometheusRule with alerts for a failing scrape and for
+  Gateways or routes in error (off by default).
+- The audit line now also records `time` (UTC), `subject` (the token's `sub` in jwt mode, null in headers
+  mode), `groups`, `client` (the connection's peer address and the unverified `X-Forwarded-For` entries)
+  and `requestId`. Existing keys are unchanged.
+- `X-Request-Id`: accepted when it is a short safe token, generated otherwise, returned on every
+  response and used in the audit line and in related server log lines.
 - Stale status: an object whose conditions have an `observedGeneration` lower than `metadata.generation`
   is no longer shown as healthy. An `ok` becomes `unknown` with a "Stale status" reason (a Learn case
   and explanation are included); `error` and `warn` keep their level. A route whose `parentRefs` include
@@ -15,6 +29,21 @@ All notable changes to this project are documented here. The format follows
   shows both next to the conditions. The API adds
   `generation`, `observedGeneration`, `stale` (all list and object views) and `unreportedParents`
   (routes). Existing fields are unchanged. The Troubleshooting guide now has 23 cases.
+
+### Changed
+
+- The sidebar brand mark and the favicon use the new Liftway logo. The README screenshots show it.
+- Read LISTs (gateway and policy objects, namespaces, Services, EndpointSlices) are served from the
+  apiserver watch cache (`resourceVersion=0`) instead of a quorum read from etcd, which is cheaper on
+  large clusters. Shown data can trail the cluster by a moment in addition to `CACHE_TTL_SECONDS`.
+  Writes and the read before a replace are unchanged, and for 10 seconds after a write made through
+  the dashboard or a requested refresh the reads are exact, so a change is visible at once.
+
+### Security
+
+- A start-up warning is logged in `AUTH_MODE=jwt` when `AUTH_JWT_AUDIENCE` is empty, because any token
+  of the issuer is then accepted, including tokens issued to other applications.
+- `/api/me` no longer returns `allowedGroups` to callers who are not signed in.
 
 ## 2.2.0 - 2026-12-08
 
