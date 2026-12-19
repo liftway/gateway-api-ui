@@ -45,6 +45,18 @@ All notable changes to this project are documented here. The format follows
   of the issuer is then accepted, including tokens issued to other applications.
 - `/api/me` no longer returns `allowedGroups` to callers who are not signed in.
 
+### Security
+
+- Chart: `networkPolicy.strict=true` (opt-in) makes header mode trust only `networkPolicy.from`: the
+  same-namespace peer is dropped, and the render fails when `networkPolicy.from` is empty or the policy
+  is disabled. The default is unchanged and becomes the default in the next major version.
+- `METRICS_PORT` and chart `metrics.separatePort` / `metrics.port` (opt-in) serve `/metrics` and
+  `/healthz` on a second port that the HTTPRoute and Ingress never reference; the main port then
+  answers `404` for `/metrics`. The ServiceMonitor and NetworkPolicy follow the port. The default is
+  unchanged and becomes the default in the next major version.
+- `helm install` notes warn while header mode trusts the whole namespace, and while `/metrics` is on
+  the public port behind a route or Ingress.
+
 ## 2.2.0 - 2026-12-08
 
 Official logos for four more gateway controllers, and a single release workflow. No breaking changes

@@ -251,6 +251,7 @@ as values (right-hand column of each table).
 | `API_DOCS_ENABLED` | `false` | `config.apiDocsEnabled` | serve OpenAPI and Swagger UI at `/api/docs` (Swagger UI loads scripts from a CDN, which the default CSP blocks) |
 | `CONTENT_SECURITY_POLICY` | strict default, see below | `config.contentSecurityPolicy` | replace the `Content-Security-Policy` header |
 | `ALLOWED_HOSTS` | empty (any) | `config.allowedHosts` | comma-separated Host header values the app accepts (`dash.example.com`, `*.example.com`); other requests get `400`. `/healthz` is exempt so kubelet probes keep working. See [Host header](#host-header-handling) |
+| `METRICS_PORT` | empty (off) | `metrics.separatePort`, `metrics.port` | serve `/metrics` and `/healthz` on a second port (1-65535, not 8000) instead of `/metrics` on the main port, which then answers `404`. See [Metrics](#metrics) |
 | `TRUSTED_ORIGINS` | empty | `config.trustedOrigins` | extra origins allowed to send write requests, see [CSRF](#csrf-and-cross-site-requests) |
 
 ### Authentication and authorization
@@ -297,6 +298,11 @@ as values (right-hand column of each table).
 | `PROMETHEUS_QUERY_RPS`, `PROMETHEUS_QUERY_P95`, `PROMETHEUS_QUERY_ERROR_RATE` | Envoy Gateway defaults | `prometheus.queries.*` | PromQL templates (`{range}` and `{clusters}` are substituted) |
 | `PROMETHEUS_CLUSTER_REGEX` | `^httproute/(?P<ns>[^/]+)/(?P<name>[^/]+)` | `prometheus.clusterRegex` | maps a series label to a route |
 | `PROMETHEUS_TIMEOUT_SECONDS`, `PROMETHEUS_RATE_WINDOW`, `PROMETHEUS_GROUP_LABEL` | `6`, `5m`, `envoy_cluster_name` | | timeouts and query tuning |
+
+Two chart values tighten the exposure and are off by default (the defaults change in the next major
+version, see the [roadmap](ROADMAP.md)): `networkPolicy.strict` (header mode trusts only
+`networkPolicy.from`, see the [security model](#security-model)) and `metrics.separatePort` (`/metrics`
+on its own port, see [Metrics](#metrics)).
 
 The chart additionally has `networkPolicy.*`, `ingress.*`, `httpRoute.*`, `metrics.serviceMonitor.*`,
 `metrics.prometheusRule.*`, `autoscaling.*`, `podDisruptionBudget.*`, `topologySpreadConstraints`,
@@ -356,10 +362,21 @@ gateway. You can opt out of the policy with `networkPolicy.enabled=false` togeth
 `networkPolicy.acknowledgeHeaderModeRisk=true` if you isolate the pod another way. Without the
 acknowledgement the chart renders the policy anyway.
 
+By default the policy also admits every pod in the release namespace (`networkPolicy.allowSameNamespace`),
+so any pod next to the dashboard can present identity headers, including a group from
+`auth.writeGroups`. To trust only the proxy, set `networkPolicy.strict=true` (opt-in; it becomes the
+default in the next major version). It switches the same-namespace peer off, requires
+`networkPolicy.from` to name the proxy (the render fails with a message when it is empty, or when
+`networkPolicy.enabled=false`) and has no effect with `AUTH_MODE=jwt`. Add your Prometheus namespace to
+`networkPolicy.from` too if it scrapes the pod. `helm install` prints a warning in its notes while the
+weaker setting is in effect.
+
 `/healthz`, `/metrics` and the static files stay open (for probes, Prometheus and the single-page app);
 `/api/me` always answers so the UI can show its "access denied" screen (without the allow-list, unless
-the caller is signed in). `/metrics` exposes counts of objects by health, not their names. A failed
-authorization answers `403` without echoing the caller's groups.
+the caller is signed in). `/metrics` exposes counts of objects by health, not their names. By default it
+is served on the same port as the dashboard, so a route or Ingress that sends every path to the Service
+exposes it on the user-facing hostname; set `metrics.separatePort=true` to move it to a second port (see
+[Metrics](#metrics)). A failed authorization answers `403` without echoing the caller's groups.
 
 Example for Envoy Gateway (header mode; adapt it for `forwardAccessToken` and `AUTH_MODE=jwt`):
 
@@ -519,6 +536,15 @@ read from the cached client at scrape time:
 | `gatewayapi_attached_routes_total` | | routes attached across all listeners |
 | `gatewayapi_ui_http_requests_total` | `method`, `path`, `status` | requests; `path` is the route template or `other` |
 | `gatewayapi_ui_http_request_duration_seconds` | `method`, `path` | request latency |
+
+By default `/metrics` is served on the main port, the one the chart's HTTPRoute and Ingress send user
+traffic to. `--set metrics.separatePort=true` (env `METRICS_PORT`, port `metrics.port`, default `8081`)
+serves `/metrics` and `/healthz` on a second container port and Service port that the route and
+Ingress never reference; the main port then answers `404` for `/metrics`. The ServiceMonitor follows
+the port in use and the chart's NetworkPolicy opens it. Probes keep using the main port (which still
+serves `/healthz`); point them at `port: metrics` if you want them off it too. The second listener
+serves nothing else and is not counted in the request metrics. The default changes in the next major
+version.
 
 Example alert: `sum(gatewayapi_routes{health="error"}) > 0`. With the Prometheus Operator, enable the
 ServiceMonitor with `--set metrics.serviceMonitor.enabled=true`.

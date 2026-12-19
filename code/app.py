@@ -15,12 +15,14 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 import auth
 import metrics
+import metrics_server
 import model
 import prom
 import security
@@ -241,7 +243,21 @@ def create_app(settings: Settings | None = None,
         log.warning(warning)
 
     docs = settings.api_docs_enabled
-    app = FastAPI(title="Gateway API UI",
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        server = None
+        if settings.metrics_port:
+            server = metrics_server.MetricsServer(settings.metrics_port)
+            server.start()
+            log.info("serving /metrics and /healthz on port %d; /metrics is not served on the "
+                     "main port", settings.metrics_port)
+        try:
+            yield
+        finally:
+            if server:
+                server.stop()
+
+    app = FastAPI(title="Gateway API UI", lifespan=lifespan,
                   docs_url="/api/docs" if docs else None,
                   redoc_url=None,
                   openapi_url="/api/openapi.json" if docs else None)
@@ -289,10 +305,11 @@ def create_app(settings: Settings | None = None,
         return (settings.write_effective and auth.is_allowed(settings.auth, p)
                 and auth.has_write_group(settings.auth, p))
 
-    @app.get("/metrics")
-    def prometheus_metrics():
-        data, content_type = metrics.render()
-        return Response(content=data, media_type=content_type)
+    if not settings.metrics_port:      # with METRICS_PORT it moves to the second listener
+        @app.get("/metrics")
+        def prometheus_metrics():
+            data, content_type = metrics.render()
+            return Response(content=data, media_type=content_type)
 
     @app.get("/healthz", response_class=PlainTextResponse)
     def healthz():
