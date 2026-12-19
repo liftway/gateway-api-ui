@@ -236,7 +236,7 @@ as values (right-hand column of each table).
 |---|---|---|---|
 | `KUBE_CONTEXT` | current context | | kubeconfig context (local mode only) |
 | `KUBECONFIG` | `~/.kube/config` | | kubeconfig path (local mode only) |
-| `CACHE_TTL_SECONDS` | `5` | `config.cacheTtlSeconds` | server-side cache TTL for apiserver reads |
+| `CACHE_TTL_SECONDS` | `5` | `config.cacheTtlSeconds` | server-side cache TTL for apiserver reads (the LISTs are served from the apiserver watch cache, so data can trail the cluster by a moment on top of this) |
 | `CLUSTER_NAME` | `in-cluster` | `config.clusterName` | label shown in the UI when running in a pod |
 | `LOG_LEVEL` | `INFO` | `config.logLevel` | log verbosity |
 | `API_DOCS_ENABLED` | `false` | `config.apiDocsEnabled` | serve OpenAPI and Swagger UI at `/api/docs` (Swagger UI loads scripts from a CDN, which the default CSP blocks) |
@@ -311,6 +311,11 @@ all of them, including hostnames, backend names and the raw object YAML. It does
 (TLS certificate references are shown by name only). The raw object view drops `managedFields` and
 the `kubectl.kubernetes.io/last-applied-configuration` annotation. If that visibility is too broad
 for your cluster, restrict who can reach the dashboard with `AUTH_ALLOWED_GROUPS`.
+
+Reads are LISTs served from the apiserver's watch cache (`resourceVersion=0`), so what is shown can
+trail the cluster by a moment in addition to the cache TTL. Writes, and the read made before a
+replace, go to the apiserver directly and are exact. For 10 seconds after a write made through the
+dashboard, or after **Refresh**, reads skip the watch cache as well, so the change is visible at once.
 
 ### Authentication modes
 
