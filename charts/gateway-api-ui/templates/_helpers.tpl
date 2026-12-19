@@ -51,6 +51,17 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
+Container image reference: repository@digest when image.digest is set, else repository:tag.
+*/}}
+{{- define "gateway-api-ui.image" -}}
+{{- if .Values.image.digest -}}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Create the name of the service account to use
 */}}
 {{- define "gateway-api-ui.serviceAccountName" -}}
@@ -96,5 +107,11 @@ Fail the render for unsafe or inconsistent combinations.
 {{- if not .Values.auth.jwt.issuer -}}
 {{- fail "auth.mode=jwt requires auth.jwt.issuer" -}}
 {{- end -}}
+{{- end -}}
+{{- if and .Values.image.digest (not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.image.digest)) -}}
+{{- fail (printf "image.digest must look like sha256:<64 lowercase hex characters>, got %q" (toString .Values.image.digest)) -}}
+{{- end -}}
+{{- if and .Values.podDisruptionBudget.enabled (kindIs "invalid" .Values.podDisruptionBudget.minAvailable) (kindIs "invalid" .Values.podDisruptionBudget.maxUnavailable) -}}
+{{- fail "podDisruptionBudget.enabled=true requires podDisruptionBudget.minAvailable or podDisruptionBudget.maxUnavailable" -}}
 {{- end -}}
 {{- end }}

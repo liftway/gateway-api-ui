@@ -193,6 +193,11 @@ root filesystem and a ClusterIP Service, with authentication off. That is fine b
 `kubectl port-forward`. Before exposing the dashboard through an Ingress or HTTPRoute, enable
 authentication ([Security model](#security-model)).
 
+Availability and supply chain, all off by default: `image.digest` pins the image as
+`repository@digest` (take the digest from the release notes or from `cosign verify`; the tag is then
+ignored), `podDisruptionBudget.enabled` renders a PodDisruptionBudget so a node drain cannot take every
+replica, and `topologySpreadConstraints` and `priorityClassName` are passed to the pod spec.
+
 You can also install from a checkout: `helm install gateway-api-ui ./charts/gateway-api-ui -n gateway-api-ui --create-namespace`.
 
 ### Plain manifests
@@ -236,7 +241,7 @@ as values (right-hand column of each table).
 |---|---|---|---|
 | `KUBE_CONTEXT` | current context | | kubeconfig context (local mode only) |
 | `KUBECONFIG` | `~/.kube/config` | | kubeconfig path (local mode only) |
-| `CACHE_TTL_SECONDS` | `5` | `config.cacheTtlSeconds` | server-side cache TTL for apiserver reads |
+| `CACHE_TTL_SECONDS` | `5` | `config.cacheTtlSeconds` | server-side cache TTL for apiserver reads (the LISTs are served from the apiserver watch cache, so data can trail the cluster by a moment on top of this) |
 | `CLUSTER_NAME` | `in-cluster` | `config.clusterName` | label shown in the UI when running in a pod |
 | `LOG_LEVEL` | `INFO` | `config.logLevel` | log verbosity |
 | `API_DOCS_ENABLED` | `false` | `config.apiDocsEnabled` | serve OpenAPI and Swagger UI at `/api/docs` (Swagger UI loads scripts from a CDN, which the default CSP blocks) |
@@ -260,6 +265,7 @@ as values (right-hand column of each table).
 | `AUTH_JWT_JWKS_URL` | none | `auth.jwt.jwksUrl` | jwt mode, required: HTTPS URL of the JWKS document |
 | `AUTH_JWT_ISSUER` | none | `auth.jwt.issuer` | jwt mode, required: expected `iss` |
 | `AUTH_JWT_AUDIENCE` | empty | `auth.jwt.audience` | jwt mode: accepted `aud` values (comma-separated); empty means not checked |
+| `AUTH_JWT_JWKS_CA_FILE` | empty (public CAs) | `auth.jwt.jwksCaFile` | jwt mode: path to a PEM CA bundle for an identity provider behind a private CA; the app refuses to start if the file is missing or invalid. TLS verification cannot be turned off |
 | `AUTH_JWT_HEADER` | `Authorization` | `auth.jwt.header` | jwt mode: header carrying the token (`Bearer <jwt>` or the bare token) |
 | `AUTH_JWT_GROUPS_CLAIM` | `groups` | `auth.jwt.groupsClaim` | jwt mode: claim with the groups (list or comma-separated string; dotted paths such as `realm_access.roles` work) |
 | `AUTH_JWT_NAME_CLAIM` | `name` | `auth.jwt.nameClaim` | jwt mode: display-name claim |
@@ -289,7 +295,8 @@ as values (right-hand column of each table).
 | `PROMETHEUS_TIMEOUT_SECONDS`, `PROMETHEUS_RATE_WINDOW`, `PROMETHEUS_GROUP_LABEL` | `6`, `5m`, `envoy_cluster_name` | | timeouts and query tuning |
 
 The chart additionally has `networkPolicy.*`, `ingress.*`, `httpRoute.*`, `metrics.serviceMonitor.*`,
-`autoscaling.*`, `extraEnv`, `extraVolumes` and `extraVolumeMounts`; see
+`metrics.prometheusRule.*`, `autoscaling.*`, `podDisruptionBudget.*`, `topologySpreadConstraints`,
+`priorityClassName`, `image.digest`, `extraEnv`, `extraVolumes` and `extraVolumeMounts`; see
 [values.yaml](charts/gateway-api-ui/values.yaml).
 
 ## Security model
@@ -311,6 +318,11 @@ all of them, including hostnames, backend names and the raw object YAML. It does
 the `kubectl.kubernetes.io/last-applied-configuration` annotation. If that visibility is too broad
 for your cluster, restrict who can reach the dashboard with `AUTH_ALLOWED_GROUPS`.
 
+Reads are LISTs served from the apiserver's watch cache (`resourceVersion=0`), so what is shown can
+trail the cluster by a moment in addition to the cache TTL. Writes, and the read made before a
+replace, go to the apiserver directly and are exact. For 10 seconds after a write made through the
+dashboard, or after **Refresh**, reads skip the watch cache as well, so the change is visible at once.
+
 ### Authentication modes
 
 Authentication is off by default. Turn it on with `AUTH_ENABLED=true` and choose a mode.
@@ -320,7 +332,10 @@ the signature against the keys in `AUTH_JWT_JWKS_URL`, requires `exp`, checks th
 (optionally) the audience, and accepts only asymmetric algorithms: `none` and the `HS*` family are
 never accepted, which also rules out the "sign with the public key as an HMAC secret" attack. The
 JWKS is fetched over HTTPS with a timeout and cached; a token with an unknown `kid` triggers at most
-one refresh per 30 seconds. If the keys cannot be fetched, requests fail with `503`, never open. Because
+one refresh per 30 seconds. An identity provider behind a private CA is supported with
+`AUTH_JWT_JWKS_CA_FILE`; certificate verification is always on and cannot be disabled. Setting
+`AUTH_JWT_AUDIENCE` is strongly recommended: without it any token of the issuer is accepted, including
+tokens issued to other applications, and the app logs a warning at startup. If the keys cannot be fetched, requests fail with `503`, never open. Because
 the app does its own verification, forged identity headers are ignored and no network isolation is
 required. This works with Envoy Gateway's OIDC `forwardAccessToken` option and with oauth2-proxy
 configured to pass the token on in a header (point `AUTH_JWT_HEADER` at that header). Use this mode
@@ -503,6 +518,16 @@ read from the cached client at scrape time:
 
 Example alert: `sum(gatewayapi_routes{health="error"}) > 0`. With the Prometheus Operator, enable the
 ServiceMonitor with `--set metrics.serviceMonitor.enabled=true`.
+
+`--set metrics.prometheusRule.enabled=true` renders a PrometheusRule with three alerts, scoped to the
+release's Service and namespace and aggregated across replicas. `for`, `severity`, `labels` and
+`extraRules` are configurable under `metrics.prometheusRule`.
+
+| Alert | Fires when |
+|---|---|
+| `GatewayApiUiScrapeFailing` | `gatewayapi_scrape_ok` is 0: the dashboard cannot read the apiserver |
+| `GatewayApiGatewaysInError` | any Gateway has `health="error"` |
+| `GatewayApiRoutesInError` | any route has `health="error"` (one alert per route type) |
 
 ## API
 

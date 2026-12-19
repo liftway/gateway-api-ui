@@ -36,7 +36,7 @@ spec:
       {{- end }}
       containers:
         - name: {{ .Chart.Name }}
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "gateway-api-ui.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
@@ -121,6 +121,10 @@ spec:
               value: {{ .Values.auth.jwt.usernameClaim | quote }}
             - name: AUTH_JWT_EMAIL_CLAIM
               value: {{ .Values.auth.jwt.emailClaim | quote }}
+            {{- with .Values.auth.jwt.jwksCaFile }}
+            - name: AUTH_JWT_JWKS_CA_FILE
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.auth.jwt.algorithms }}
             - name: AUTH_JWT_ALGORITHMS
               value: {{ join "," . | quote }}
@@ -174,4 +178,11 @@ spec:
       {{- with .Values.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
       {{- end }}
