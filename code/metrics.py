@@ -21,7 +21,7 @@ import model
 from fastapi.routing import APIRoute
 from k8s import POLICY_KINDS
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
-from prometheus_client.core import REGISTRY, GaugeMetricFamily
+from prometheus_client.core import REGISTRY, CounterMetricFamily, GaugeMetricFamily
 
 HTTP_REQUESTS = Counter(
     "gatewayapi_ui_http_requests_total",
@@ -127,6 +127,7 @@ class GatewayApiCollector:
             for pk in POLICY_KINDS:
                 policies.extend(model.policy_view(o, pk) for o in k.list_kind(pk))
         except Exception:
+            yield from self._access_families(k)   # what failed is what the operator wants to see
             return  # transient apiserver issue — skip domain series this scrape
 
         g_classes = GaugeMetricFamily(
@@ -160,6 +161,29 @@ class GatewayApiCollector:
         g_attached.add_metric([], sum(g["attachedRoutes"] for g in gateways))
 
         yield from (g_classes, g_gw, g_routes, g_pol, g_listeners, g_attached)
+        yield from self._access_families(k)
+
+    @staticmethod
+    def _access_families(k):
+        """How each LIST fared (from the client's access ledger): whether the resource is
+        readable now, and the failures by class since start. Class and resource only."""
+        ledger = getattr(k, "access", None)
+        if ledger is None:
+            return
+        readable = GaugeMetricFamily(
+            "gatewayapi_resource_readable",
+            "1 if the latest LIST of the resource succeeded (or the CRD is absent), 0 if it failed.",
+            labels=["resource"])
+        failures = CounterMetricFamily(
+            "gatewayapi_list_failures",
+            "Failed LIST calls by resource and error class (forbidden, server_error, timeout, ...).",
+            labels=["resource", "class"])
+        for rid, ok_now, by_class in ledger.snapshot():
+            readable.add_metric([rid], 1.0 if ok_now else 0.0)
+            for cls, n in sorted(by_class.items()):
+                failures.add_metric([rid, cls], float(n))
+        yield readable
+        yield failures
 
 
 _collector: GatewayApiCollector | None = None

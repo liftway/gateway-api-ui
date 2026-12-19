@@ -6,7 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- Diagnostics view (`#/diagnostics`, `g` then `d`) and `GET /api/diagnostics`: for each resource the
+  dashboard lists, whether the CRD is installed and the served version, whether LIST is allowed, the last
+  success and the last error class (class and HTTP status only, never an error body). For a resource the
+  ServiceAccount cannot read it prints the missing ClusterRole rule, ready to paste, built from the
+  chart's ClusterRole. Open to anyone who may use the dashboard, like the other reads.
+- Views whose data is incomplete carry `incomplete: [...]` and show a banner naming what could not be read,
+  with a link to Diagnostics. A forbidden or failing LIST no longer looks like "no routes" or "zero
+  endpoints".
+- Metrics `gatewayapi_resource_readable{resource}` and `gatewayapi_list_failures_total{resource,class}`.
+
 ### Changed
+
+- Topology and the Related tab tell "Service not found" (an error on the route) from "Services could not
+  be listed" (unknown); the same for EndpointSlices. A backend whose Service is not in the listed
+  namespace filter is no longer called missing. A backend with a Service that is not found is now `error`
+  in the graph (it was `unknown`), as it already was in Related.
+- `GET /api/object` answers "object not found; <kind> objects could not be listed" with `incomplete`
+  when the kind could not be read, instead of a plain "object not found".
 
 - Read LISTs (gateway and policy objects, namespaces, Services, EndpointSlices) are served from the
   apiserver watch cache (`resourceVersion=0`) instead of a quorum read from etcd, which is cheaper on

@@ -54,6 +54,14 @@ class FakeKube:
         self.invalidations = 0
         self.apply_error: Exception | None = None
         self._resolved_version: dict = {}
+        self.gaps: list[dict] = []          # what incomplete() reports, set by a test
+        self.diag: dict = {"items": [], "summary": {}, "missingRulesYaml": None}
+
+    def incomplete(self, resources, namespace=None):
+        return [g for g in self.gaps if g["resource"] in resources]
+
+    def diagnostics(self):
+        return self.diag
 
     def server_version(self):
         return "1.31"

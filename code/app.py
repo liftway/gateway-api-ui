@@ -28,7 +28,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from k8s import KIND_REGISTRY, POLICY_KINDS, KubeClient
+from k8s import GROUP, KIND_REGISTRY, POLICY_KINDS, KubeClient, resource_id
 from model import ROUTE_KINDS
 from settings import Settings
 from starlette.datastructures import Headers
@@ -128,6 +128,16 @@ def _scan_manifest(raw: str, max_docs: int) -> None:
     except yaml.YAMLError as exc:
         raise ApiError(400, "invalid YAML", "invalid_manifest") from exc
 
+
+# Resource ids (see k8s.resource_id) of what each view reads, to report what could not be listed.
+RID_CLASSES = resource_id(GROUP, "gatewayclasses")
+RID_GATEWAYS = resource_id(GROUP, "gateways")
+RID_ROUTES = [resource_id(GROUP, plural) for plural in ROUTE_KINDS.values()]
+RID_POLICIES = [resource_id(KIND_REGISTRY[pk][0], KIND_REGISTRY[pk][2]) for pk in POLICY_KINDS]
+RID_AI_ROUTES = resource_id("aigateway.envoyproxy.io", "aigatewayroutes")
+RID_NAMESPACES = resource_id("", "namespaces")
+RID_SERVICES = resource_id("", "services")
+RID_SLICES = resource_id("discovery.k8s.io", "endpointslices")
 
 HEALTHS = ("error", "warn", "unknown", "ok")
 _HEALTH_RANK = {h: i for i, h in enumerate(HEALTHS)}
@@ -337,12 +347,15 @@ def create_app(settings: Settings | None = None,
         for pk in POLICY_KINDS:
             collect(k.list_kind(pk))
         collect(k.list_ai("aigatewayroutes"))
-        return {"namespaces": sorted(derived)}
+        rids = [RID_GATEWAYS, *RID_ROUTES, resource_id(GROUP, "udproutes"), *RID_POLICIES, RID_AI_ROUTES]
+        return {"namespaces": sorted(derived), "incomplete": k.incomplete(rids)}
 
     @app.get("/api/namespaces/all")
     def namespaces_all():
         """Every namespace (for the create form's namespace picker)."""
-        return {"namespaces": kube().list_namespaces()}
+        k = kube()
+        items = k.list_namespaces()
+        return {"namespaces": items, "incomplete": k.incomplete([RID_NAMESPACES])}
 
     @app.get("/api/services")
     def services(namespace: str = Query(...)):
@@ -356,7 +369,8 @@ def create_app(settings: Settings | None = None,
                 continue
             ports = [p["port"] for p in (svc.get("ports") or []) if p.get("port")]
             out.append({"name": name, "ports": ports})
-        return {"items": sorted(out, key=lambda x: x["name"])}
+        return {"items": sorted(out, key=lambda x: x["name"]),
+                "incomplete": k.incomplete([RID_SERVICES], namespace)}
 
     # ---------------------------------------------------------------------
     # resource listings, overview, topology
@@ -369,7 +383,7 @@ def create_app(settings: Settings | None = None,
                        offset: int = Query(default=0, ge=0)):
         k = kube()
         items = [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]
-        return shape_list(items, lq, q, limit, offset)
+        return {**shape_list(items, lq, q, limit, offset), "incomplete": k.incomplete([RID_CLASSES])}
 
 
     @app.get("/api/gateways")
@@ -379,7 +393,8 @@ def create_app(settings: Settings | None = None,
                  offset: int = Query(default=0, ge=0)):
         k = kube()
         items = [model.gateway_view(o) for o in k.list_gateway("gateways", _ns(namespace))]
-        return shape_list(items, lq, q, limit, offset)
+        return {**shape_list(items, lq, q, limit, offset),
+                "incomplete": k.incomplete([RID_GATEWAYS], _ns(namespace))}
 
 
     def _all_routes(k: KubeClient, namespace: str | None,
@@ -423,8 +438,10 @@ def create_app(settings: Settings | None = None,
         if q and q.strip():
             ql = q.strip().lower()
             items = [r for r in items if _route_matches(r, ql)]
-        return shape_list(items, lq, None, limit, offset, default_sort=lambda xs: sorted(
+        shaped = shape_list(items, lq, None, limit, offset, default_sort=lambda xs: sorted(
             xs, key=lambda r: ((r.get("namespace") or ""), r.get("name") or "")))
+        return {**shaped, "incomplete": k.incomplete(
+            [resource_id(GROUP, ROUTE_KINDS[t]) for t in types], ns)}
 
 
     # ---------------------------------------------------------------------------
@@ -474,6 +491,7 @@ def create_app(settings: Settings | None = None,
             "routesByType": route_by_type,
             "health": {"gateways": tally(gws), "routes": tally(rts)},
             "problems": problems[:50],
+            "incomplete": k.incomplete([RID_CLASSES, RID_GATEWAYS, *RID_ROUTES], ns),
         }
 
 
@@ -490,7 +508,14 @@ def create_app(settings: Settings | None = None,
         rts = _all_routes(k, ns)
         services = k.list_services(ns)
         endpoints = k.endpoint_counts(ns)
-        return model.build_graph(classes, gws, rts, services, endpoints)
+        # "Service not found" is an error on the route; "Services could not be listed" is
+        # unknown. The ledger says which of the two this is.
+        gaps = k.incomplete([RID_CLASSES, RID_GATEWAYS, *RID_ROUTES, RID_SERVICES, RID_SLICES], ns)
+        unlisted = {g["resource"] for g in gaps}
+        return {**model.build_graph(classes, gws, rts, services, endpoints,
+                                    services_known=RID_SERVICES not in unlisted,
+                                    endpoints_known=RID_SLICES not in unlisted, scope_ns=ns),
+                "incomplete": gaps}
 
 
     # ---------------------------------------------------------------------
@@ -521,6 +546,11 @@ def create_app(settings: Settings | None = None,
                 view = {**o, "metadata": meta}
                 return {"raw": view, "yaml": yaml.safe_dump(view, sort_keys=False, allow_unicode=True),
                     **model.object_health(kind, o)}
+        reg = KIND_REGISTRY[kind]
+        gaps = k.incomplete([resource_id(reg[0], reg[2])], _ns(namespace))
+        if gaps:  # not found, or not readable: do not claim the object does not exist
+            raise ApiError(404, f"object not found; {gaps[0]['label']} objects could not be listed",
+                           "not_found", incomplete=gaps)
         raise ApiError(404, "object not found", "not_found")
 
 
@@ -724,7 +754,8 @@ def create_app(settings: Settings | None = None,
             available[kind] = k.policy_available(kind)
             items.extend(model.policy_view(o, kind) for o in objs)
         return {**shape_list(items, lq, q, limit, offset), "available": available,
-                "anyAvailable": any(available.values())}
+                "anyAvailable": any(available.values()),
+                "incomplete": k.incomplete(RID_POLICIES, ns)}
 
 
     # ---------------------------------------------------------------------------
@@ -735,14 +766,23 @@ def create_app(settings: Settings | None = None,
     def related(kind: str = Depends(kind_param), name: str = Depends(name_param),
                 namespace: str | None = Depends(ns_param)):
         k = kube()
-        return {"items": _related(k, kind, name, namespace if namespace != "all" else None)}
+        items = _related(k, kind, name, namespace if namespace != "all" else None)
+        rids = [RID_GATEWAYS, *RID_ROUTES, *RID_POLICIES]
+        if kind in ("Gateway", "GatewayClass"):
+            rids.append(RID_CLASSES)
+        if kind in _ROUTE_BACKEND_KINDS:
+            rids += [RID_SERVICES, RID_SLICES]
+        return {"items": items, "incomplete": k.incomplete(rids)}
 
+
+    _ROUTE_BACKEND_KINDS = {"HTTPRoute", "GRPCRoute", "TLSRoute", "TCPRoute"}
 
     def _related(k: KubeClient, kind: str, name: str, namespace: str | None) -> list[dict]:
         out: list[dict] = []
         seen: set[tuple] = set()
 
-        def add(rkind: str, nm: str | None, rns: str | None, health: str, relation: str):
+        def add(rkind: str, nm: str | None, rns: str | None, health: str, relation: str,
+                note: str | None = None):
             if not nm:
                 return
             key = (rkind, rns, nm)
@@ -750,7 +790,8 @@ def create_app(settings: Settings | None = None,
                 return
             seen.add(key)
             out.append({"kind": rkind, "name": nm, "namespace": rns,
-                        "health": health, "relation": relation})
+                        "health": health, "relation": relation,
+                        **({"note": note} if note else {})})
 
         gateways = [model.gateway_view(o) for o in k.list_gateway("gateways")]
         gw_by = {(g["namespace"], g["name"]): g for g in gateways}
@@ -781,7 +822,7 @@ def create_app(settings: Settings | None = None,
                         add(r["kind"], r["name"], r["namespace"], r["health"], "route")
             policies_targeting("Gateway", name, namespace)
 
-        elif kind in {"HTTPRoute", "GRPCRoute", "TLSRoute", "TCPRoute"}:
+        elif kind in _ROUTE_BACKEND_KINDS:
             r = next((x for x in routes if x["kind"] == kind and x["name"] == name
                       and x["namespace"] == namespace), None)
             if r:
@@ -791,19 +832,25 @@ def create_app(settings: Settings | None = None,
                         g["health"] if g else "unknown", "parent")
                 services = k.list_services()
                 endpoints = k.endpoint_counts()
+                unlisted = {g["resource"] for g in k.incomplete([RID_SERVICES, RID_SLICES])}
                 for rule in r["rules"]:
                     for b in rule["backendRefs"]:
                         bkey = f"{b['namespace']}/{b['name']}"
                         ready = endpoints.get(bkey)
-                        if services.get(bkey) is None:
-                            bh = "error"
+                        note = None
+                        if RID_SERVICES in unlisted:
+                            bh, note = "unknown", "Services could not be listed"
+                        elif services.get(bkey) is None:
+                            bh, note = "error", "Service not found"
+                        elif RID_SLICES in unlisted:
+                            bh, note = "unknown", "EndpointSlices could not be listed"
                         elif ready == 0:
                             bh = "error"
                         elif ready is None:
                             bh = "warn"
                         else:
                             bh = "ok"
-                        add(b.get("kind", "Service"), b["name"], b["namespace"], bh, "backend")
+                        add(b.get("kind", "Service"), b["name"], b["namespace"], bh, "backend", note)
             policies_targeting(kind, name, namespace)
 
         elif kind == "GatewayClass":
@@ -840,7 +887,8 @@ def create_app(settings: Settings | None = None,
         k = kube()
         items = [model.ai_route_view(o) for o in k.list_ai("aigatewayroutes", _ns(namespace))]
         return {"items": items, "available": bool(items) or
-                k._resolved_version.get("aigatewayroutes") is not None}
+                k._resolved_version.get("aigatewayroutes") is not None,
+                "incomplete": k.incomplete([RID_AI_ROUTES], _ns(namespace))}
 
 
     @app.get("/api/providers")
@@ -884,7 +932,7 @@ def create_app(settings: Settings | None = None,
             e["health"] = model.worst_health(members[key])
             out.append(e)
         out.sort(key=lambda x: (-x["gateways"], x["name"]))
-        return {"items": out}
+        return {"items": out, "incomplete": k.incomplete([RID_CLASSES, RID_GATEWAYS])}
 
 
     @app.get("/api/index")
@@ -907,7 +955,8 @@ def create_app(settings: Settings | None = None,
             for o in k.list_kind(pk, ns):
                 v = model.policy_view(o, pk)
                 out.append({"kind": pk, "name": v["name"], "namespace": v["namespace"], "health": v["health"]})
-        return {"items": out}
+        return {"items": out, "incomplete": k.incomplete(
+            [RID_CLASSES, RID_GATEWAYS, *RID_ROUTES, *RID_POLICIES], ns)}
 
 
     # ---------------------------------------------------------------------
@@ -923,6 +972,18 @@ def create_app(settings: Settings | None = None,
                     "supportedFeatures": model.supported_features(o)}
                    for o in k.list_gateway("gatewayclasses")]
         return {**k.capabilities(), "classes": classes}
+
+    # ---------------------------------------------------------------------
+    # diagnostics: what each LIST the dashboard makes returned
+    # ---------------------------------------------------------------------
+
+    @app.get("/api/diagnostics")
+    def diagnostics():
+        """Per resource the dashboard reads: served version, whether LIST is allowed, the
+        last success and the last error class, plus the ClusterRole rule that is missing for
+        a forbidden one. No error bodies. Same access as every other read endpoint: anyone
+        allowed to use the dashboard may see it (it names permissions, not cluster data)."""
+        return kube().diagnostics()
 
     # ---------------------------------------------------------------------
     # cache refresh (rate limited: one effective invalidation per interval)

@@ -37,6 +37,11 @@
       <a class="nav" href="#/topology" :class="view==='topology' && 'active'" :aria-current="view==='topology' ? 'page' : null" @click="sidebarOpen=false">
         <span class="icon" style="--icon:url(/icons/git-fork.svg)" aria-hidden="true"></span><span class="nav-label">Topology</span>
       </a>
+      <a class="nav" href="#/diagnostics" :class="view==='diagnostics' && 'active'" :aria-current="view==='diagnostics' ? 'page' : null" @click="sidebarOpen=false">
+        <span class="icon" style="--icon:url(/icons/activity.svg)" aria-hidden="true"></span><span class="nav-label">Diagnostics</span>
+        <span class="nav-flag" data-h="warn" x-show="sideIncomplete.length" x-cloak title="Some data could not be read: open Diagnostics"><span class="hs" data-h="warn" aria-hidden="true"></span></span>
+        <span class="sr-only" x-show="sideIncomplete.length" x-text="sideIncomplete.length + ' resources could not be read'"></span>
+      </a>
     </section>
     <section class="nav-group" aria-labelledby="g-res">
       <h2 class="nav-group-title" id="g-res">Resources</h2>
@@ -208,6 +213,12 @@
       <span class="hs" :data-h="'error'" aria-hidden="true"></span>
       <span x-text="'Load failed: ' + loadError"></span>
       <button class="btn btn-secondary btn-sm" type="button" @click="reload(true)">Retry</button>
+    </div>
+
+    <div class="banner warn" id="incomplete-banner" x-show="incompleteShown()" x-cloak role="status">
+      <span class="hs" :data-h="'warn'" aria-hidden="true"></span>
+      <span><strong>Some data could not be read.</strong> <span x-text="incompleteText()"></span></span>
+      <a class="btn btn-secondary btn-sm" href="#/diagnostics">Open Diagnostics</a>
     </div>
 
     <!-- Learn guide: filled by window.GatewayLearn (code/static/learn/) -->
@@ -598,9 +609,61 @@
         </div>
       </div>
 
+      <!-- ============ DIAGNOSTICS ============ -->
+      <div x-show="view==='diagnostics' && viewReady()">
+        <div class="banner" :class="diagProblems() ? '' : 'ok'" role="status">
+          <span class="hs" :data-h="diagProblems() ? 'error' : 'ok'" aria-hidden="true"></span>
+          <span x-show="diagProblems()"><strong x-text="diagProblems() + (diagProblems() === 1 ? ' resource cannot' : ' resources cannot') + ' be read.'"></strong> A resource that cannot be read looks the same as one with nothing in it, so views that depend on it can be incomplete.</span>
+          <span x-show="!diagProblems()"><strong>Everything the dashboard lists can be read.</strong> A resource marked Not installed is an optional CRD that this cluster does not have.</span>
+        </div>
+
+        <section class="panel" aria-labelledby="diag-h">
+          <div class="panel-head"><h2 id="diag-h">Resources</h2>
+            <span class="hint grow">Checked by listing one item of each resource, cluster-wide.</span>
+          </div>
+          <table class="data-table" aria-label="Resources the dashboard reads">
+              <thead><tr><th scope="col">Resource</th><th scope="col">State</th><th scope="col">Version</th><th scope="col" class="hide-md">Last success</th><th scope="col">Last error</th></tr></thead>
+              <tbody>
+                <template x-for="i in diagItems()" :key="i.resource">
+                  <tr>
+                    <td><span class="cell-title" x-text="i.kind"></span><span class="cell-sub" x-text="(i.group || 'core') + ' / ' + i.plural"></span></td>
+                    <td>
+                      <span class="badge" :class="diagBadge(i)"><span class="hs" :data-h="diagHealth(i)" aria-hidden="true"></span><span x-text="diagState(i)"></span></span>
+                      <span class="cell-sub" x-show="i.failingScopes.length > 1 || (i.failingScopes.length === 1 && i.failingScopes[0] !== '*')" x-text="'failing in: ' + i.failingScopes.map(s => s === '*' ? 'cluster-wide' : s).join(', ')"></span>
+                    </td>
+                    <td class="cell-mono nowrap" x-text="i.version || '—'"></td>
+                    <td class="hide-md nowrap cell-mono"><span :title="fullDate(i.lastSuccess)" x-text="i.lastSuccess ? timeAgo(i.lastSuccess) : 'never'"></span></td>
+                    <td>
+                      <span x-show="!i.lastError" class="dash">—</span>
+                      <span x-show="i.lastError"><span x-text="i.lastError ? errorClass(i.lastError.class) : ''"></span><span class="cell-mono" x-show="i.lastError && i.lastError.status" x-text="i.lastError && i.lastError.status ? ' · HTTP ' + i.lastError.status : ''"></span>
+                        <span class="cell-sub" :title="i.lastError ? fullDate(i.lastError.at) : ''" x-text="i.lastError ? timeAgo(i.lastError.at) : ''"></span></span>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+        </section>
+
+        <section class="panel" style="margin-top:1.125rem" aria-labelledby="rules-h" x-show="diagRuleLines().length">
+          <div class="panel-head"><h2 id="rules-h">Missing permissions</h2></div>
+          <div class="panel-body">
+            <p class="hint">The ServiceAccount this dashboard runs as is not allowed to list these resources. Add the rules below to its ClusterRole (they are the read rules of the chart's own ClusterRole), then press Refresh. With the Helm chart, <span class="mono">rbac.create=true</span> already grants them; if you manage RBAC yourself, <span class="mono">rbac.extraRules</span> takes the same entries.</p>
+            <div class="log-panel">
+              <div class="log-heading">
+                <span>ClusterRole rules · <span x-text="diagRuleLines().length / 3"></span> to add</span>
+                <span class="log-actions">
+                  <button class="log-btn" type="button" @click="copy(diag.data.missingRulesYaml, 'ClusterRole rules copied')"><span class="icon icon-sm" style="--icon:url(/icons/copy.svg)" aria-hidden="true"></span>Copy rules</button>
+                </span>
+              </div>
+              <pre class="code" tabindex="0" aria-label="ClusterRole rules to add"><template x-for="(ln,i) in diagRuleLines()" :key="i"><span x-text="ln"></span></template></pre>
+            </div>
+          </div>
+        </section>
+      </div>
+
       <!-- ============ TOPOLOGY ============ -->
       <div x-show="view==='topology' && viewReady()">
-        <div class="empty" x-show="!(graph.nodes||[]).length"><span class="icon icon-lg" style="--icon:url(/icons/git-fork.svg)" aria-hidden="true"></span><h3>No topology to draw</h3><p>There are no Gateway API resources in this scope yet.</p><a class="btn btn-secondary" href="#/learn"><span class="icon" style="--icon:url(/icons/book-open.svg)" aria-hidden="true"></span>Read the guide</a></div>
+        <div class="empty" x-show="!(graph.nodes||[]).length"><span class="icon icon-lg" style="--icon:url(/icons/git-fork.svg)" aria-hidden="true"></span><h3>No topology to draw</h3><p x-show="!incomplete.length">There are no Gateway API resources in this scope yet.</p><p x-show="incomplete.length">Some resources could not be read (see the notice above), so there is nothing to draw yet.</p><a class="btn btn-secondary" href="#/learn"><span class="icon" style="--icon:url(/icons/book-open.svg)" aria-hidden="true"></span>Read the guide</a></div>
         <div x-show="(graph.nodes||[]).length">
           <div class="toolbar">
             <label class="switch"><input type="checkbox" x-model="graphOpts.onlyProblems" @change="afterGraphChange()" /><span>Only problems</span></label>
@@ -641,6 +704,8 @@
                           <div class="nt"><span class="icon icon-sm" :style="'--icon:url(/icons/'+(nodeIcon(n.type))+'.svg)'" aria-hidden="true"></span><span x-text="n.type"></span><span class="hs" :data-h="n.health" aria-hidden="true"></span></div>
                           <div class="nl" x-text="n.label"></div>
                           <div class="ns" x-text="n.sub"></div>
+                          <div class="ns node-note" x-show="n.type==='backend' && n.serviceState==='missing'">Service not found</div>
+                          <div class="ns node-note" x-show="n.type==='backend' && n.serviceState==='unknown'">Service state unknown: could not be listed</div>
                         </div>
                       </template>
                       <div class="graph-empty" x-show="!col.nodes.length">None</div>
@@ -798,6 +863,7 @@
               <span style="min-width:0">
                 <span class="tag" x-text="r.kind"></span> <strong x-text="r.name"></strong>
                 <span class="cell-sub" x-text="r.namespace || 'cluster-scoped'"></span>
+                <span class="cell-sub" x-show="r.note" x-text="r.note"></span>
               </span>
               <span class="badge" :class="r.health"><span class="hs" :data-h="r.health" aria-hidden="true"></span><span x-text="healthLabel(r.health)"></span></span>
             </a>
@@ -806,11 +872,16 @@
               <span style="min-width:0">
                 <span class="tag" x-text="r.kind"></span> <strong x-text="r.name"></strong>
                 <span class="cell-sub" x-text="r.namespace || 'cluster-scoped'"></span>
+                <span class="cell-sub" x-show="r.note" x-text="r.note"></span>
               </span>
               <span class="badge" :class="r.health"><span class="hs" :data-h="r.health" aria-hidden="true"></span><span x-text="healthLabel(r.health)"></span></span>
             </div>
           </div>
         </template>
+        <p class="hint" x-show="drawer.relatedIncomplete.length && !drawer.relatedLoading">
+          Some related objects could not be read, so this list can be incomplete: <span x-text="drawer.relatedIncomplete.map(g => g.label + ' (' + errorClass(g.class) + ')').join(', ')"></span>.
+          <a href="#/diagnostics">Open Diagnostics</a>
+        </p>
         <p class="hint" x-show="!drawer.relatedLoading && !drawer.related.length">No related resources found.</p>
       </div>
 

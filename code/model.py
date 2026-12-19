@@ -440,10 +440,16 @@ def policy_view(obj: dict, kind: str) -> dict:
 
 def build_graph(gatewayclasses: list[dict], gateways: list[dict],
                 routes: list[dict], services: dict[str, dict],
-                endpoints: dict[str, int]) -> dict:
+                endpoints: dict[str, int], services_known: bool = True,
+                endpoints_known: bool = True, scope_ns: str | None = None) -> dict:
     """Produce {nodes, edges} for the topology view.
 
     Columns: gatewayclass -> gateway -> route -> backend.
+
+    A backend whose Service is not in `services` is "not found" (an error) only when the
+    Services were listed (`services_known`) and cover the backend's namespace (`scope_ns` is
+    the namespace filter, if any). Otherwise its state is unknown. The same holds for
+    `endpoints_known`.
     """
     nodes: list[dict] = []
     edges: list[dict] = []
@@ -494,9 +500,20 @@ def build_graph(gatewayclasses: list[dict], gateways: list[dict],
                 key = f"{b['namespace']}/{b['name']}"
                 bid = f"backend/{key}:{b.get('port')}"
                 svc = services.get(key)
-                ready = endpoints.get(key)
-                if ready is None:
-                    bhealth = "unknown" if svc is None else "warn"
+                ready = endpoints.get(key) if endpoints_known else None
+                in_scope = scope_ns is None or b["namespace"] == scope_ns
+                if not services_known or not in_scope:
+                    state = "unknown"      # could not be listed (or not covered by the filter)
+                elif svc is None:
+                    state = "missing"      # listed, and not there
+                else:
+                    state = "found"
+                if state == "missing":
+                    bhealth = "error"
+                elif state == "unknown" or not endpoints_known:
+                    bhealth = "unknown"
+                elif ready is None:
+                    bhealth = "warn"
                 elif ready == 0:
                     bhealth = "error"
                 else:
@@ -505,7 +522,8 @@ def build_graph(gatewayclasses: list[dict], gateways: list[dict],
                           "sub": f"{b['namespace']}:{b.get('port')} · "
                                  f"{'?' if ready is None else ready} eps",
                           "health": bhealth,
-                          "missing": svc is None,
+                          "missing": state == "missing",
+                          "serviceState": state,
                           "ref": {"kind": b.get("kind", "Service"), "name": b["name"],
                                   "namespace": b["namespace"]}})
                 edges.append({"source": rid, "target": bid,

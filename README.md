@@ -76,6 +76,14 @@ use built-in sample data.
   status. `AIGatewayRoute` objects have their own view.
 - Optional CRDs (policies, AI Gateway, TLSRoute/TCPRoute) are detected; a missing CRD hides the
   section instead of producing an error.
+- **Diagnostics**: tells "the dashboard is not allowed to read this" from "there is nothing there". For
+  each resource it lists (GatewayClass, Gateway, the route kinds, the policy kinds, Namespace, Service,
+  EndpointSlice) it shows whether the CRD is installed and which version is served, whether LIST is
+  allowed, when it last succeeded and the class of the last error. For a resource it may not read it
+  prints the missing ClusterRole rule, ready to paste. A view built from something that could not be
+  read shows a banner naming it, with a link to Diagnostics; Topology and the Related tab say "Service
+  not found" (an error) apart from "Services could not be listed" (unknown). See
+  [Troubleshooting](#troubleshooting).
 - **Providers**: the controller behind each GatewayClass is detected and shown with the project's
   official logo where one is shipped (Envoy, Cilium, Istio, Contour, Traefik, NGINX, Kong, HAProxy).
   Other controllers (GKE Gateway, AWS Gateway, unknown ones) show a neutral icon. See [Third-party assets](#third-party-assets).
@@ -316,6 +324,12 @@ trail the cluster by a moment in addition to the cache TTL. Writes, and the read
 replace, go to the apiserver directly and are exact. For 10 seconds after a write made through the
 dashboard, or after **Refresh**, reads skip the watch cache as well, so the change is visible at once.
 
+Diagnostics is read-only and follows the same rule as every other read: anyone who may use the dashboard
+may open it, including a user without write rights. It shows which API groups and resources the
+dashboard's ServiceAccount can list, the HTTP status and a short error class of a failed LIST (for example
+`forbidden`, `server_error`, `timeout`), and the RBAC rule to add. It never shows an apiserver error body,
+object names or other cluster data.
+
 ### Authentication modes
 
 Authentication is off by default. Turn it on with `AUTH_ENABLED=true` and choose a mode.
@@ -491,10 +505,13 @@ read from the cached client at scrape time:
 | `gatewayapi_policies` | `kind`, `health` | policies by kind and health |
 | `gatewayapi_listeners_total` | | Gateway listeners |
 | `gatewayapi_attached_routes_total` | | routes attached across all listeners |
+| `gatewayapi_resource_readable` | `resource` | 1 if the latest LIST of the resource succeeded (or its CRD is absent), 0 if it failed. `resource` is `<api group>/<plural>`, with `core` for the core group |
+| `gatewayapi_list_failures_total` | `resource`, `class` | failed LISTs since the process started, by error class: `forbidden`, `unauthorized`, `server_error`, `timeout`, `rate_limited`, `connection`, `tls`, `client_error`, `other` |
 | `gatewayapi_ui_http_requests_total` | `method`, `path`, `status` | requests; `path` is the route template or `other` |
 | `gatewayapi_ui_http_request_duration_seconds` | `method`, `path` | request latency |
 
-Example alert: `sum(gatewayapi_routes{health="error"}) > 0`. With the Prometheus Operator, enable the
+Example alerts: `sum(gatewayapi_routes{health="error"}) > 0`, and
+`gatewayapi_resource_readable == 0` for a dashboard that has lost a permission. With the Prometheus Operator, enable the
 ServiceMonitor with `--set metrics.serviceMonitor.enabled=true`.
 
 ## API
@@ -509,10 +526,17 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 | `GET /api/routes`, `/api/gateways`, `/api/gatewayclasses`, `/api/policies` | filterable, sortable lists, see below |
 | `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health` (and `listenerConditions` for Gateways) |
 | `GET /api/capabilities` | what the cluster serves: `bundle` (installed Gateway API version and channel, read from the CRD annotations; `null` when the CRDs cannot be read), `upstreamRelease` (the release the `channel` field refers to, currently v1.7.0), and per kind `version` (first served version found by probing, `null` when the CRD is missing or unreadable), `servedVersions` and `installedChannel` (from the CRD; `null` when unreadable), `channel` (`standard` for Gateway API kinds in the upstream release, `implementation` for Envoy Gateway / AI Gateway kinds); plus each GatewayClass's `supportedFeatures` |
-| `GET /api/related?kind=&name=&namespace=` | neighbours with health |
+| `GET /api/related?kind=&name=&namespace=` | neighbours with health. A backend carries a `note` when its state is "Service not found" (health `error`) or "Services could not be listed" (health `unknown`) |
+| `GET /api/diagnostics` | per resource the dashboard lists: `state` (`ok`, `absent`, `forbidden`, `error`, `unknown`), `version` (served version, `null` if absent), `listAllowed` (`true`, `false`, or `null` when unknown), `lastSuccess`, `lastError` (`class`, HTTP `status`, time), `failingScopes`, and for a forbidden resource `rule` / `ruleYaml`; plus `summary` and `missingRulesYaml`, the rules to add to the ClusterRole. Probes with a one-item read, cached for `CACHE_TTL_SECONDS`. Same access as the other read endpoints |
 | `GET /api/metrics/routes`, `/api/metrics/route`, `/api/metrics/check` | Prometheus-backed route metrics and diagnostics |
 | `POST /api/apply`, `DELETE /api/object` | write mode only. `POST /api/apply?dryRun=true` has the apiserver validate the manifest (server-side dry run) and changes nothing; it needs the same authorization and is audit-logged with a `(dry-run)` verb suffix |
 | `POST /api/refresh` | drop the server-side cache (rate limited) |
+
+Views built from lists carry `incomplete`: a list of `{resource, label, class, status}` for everything they
+read whose latest LIST failed (empty when all is well). `/api/overview`, `/api/graph`, the list endpoints,
+`/api/index`, `/api/related`, `/api/providers`, `/api/namespaces`, `/api/services` and `/api/ai/routes` have
+it. `/api/object` answers `404` with `incomplete` instead of "object not found" when the kind could not be
+listed. A missing CRD is not a gap; only a failed read is.
 
 ### List endpoints: status filter, sort, counts
 
@@ -533,6 +557,26 @@ Every list response carries `counts: {all, error, warn, unknown, ok}`, computed 
 and `q` scope **before** the status filter (so filter chips can show how many of each exist), and `total`,
 the number of items after all filters. Items carry `health` and `createdAt` (RFC 3339, from
 `metadata.creationTimestamp`). Pagination applies after filtering and sorting.
+
+## Troubleshooting
+
+**A view is empty, or every backend shows zero endpoints, but the objects exist.** Open **Diagnostics**
+(`#/diagnostics`, `g` then `d`). A resource marked **Not allowed** is one the dashboard's ServiceAccount cannot
+list: it looks like an empty list unless you check here. Views that depend on it show a banner naming it.
+Copy the rules from "Missing permissions" into the ClusterRole the dashboard uses, press **Refresh**, and
+Diagnostics turns green. With the Helm chart the ClusterRole already has them (`rbac.create=true`); if you
+use your own, or `rbac.create=false`, the rules are the read rules from `deploy/rbac.yaml`.
+
+| Diagnostics says | Meaning | What to do |
+|---|---|---|
+| Readable | the LIST works | nothing; if a view is still empty, there really is nothing there |
+| Not allowed (HTTP 403) | RBAC refuses the LIST | add the printed rule; for a namespace-scoped install, the cluster-wide LIST will stay forbidden, which is expected, and the per-namespace views still work |
+| Not installed | the CRD is absent | fine for optional kinds (policies, AI Gateway, TLS/TCP/UDP routes); install the CRDs for a required one |
+| Missing (a required resource) | GatewayClass, Gateway or HTTPRoute CRD is absent | install the Gateway API CRDs |
+| Error (`server_error`, `timeout`, `connection`) | the apiserver or the network failed | transient errors recover by themselves on the next read; if it persists check the apiserver and the NetworkPolicy |
+
+In Topology a backend whose Service is **not found** is an error, and one whose Service state is **unknown**
+means the Services (or EndpointSlices) could not be listed, which says nothing about the route itself.
 
 ## Development
 

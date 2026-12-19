@@ -49,6 +49,7 @@ def make_client(custom=None, core=None):
     k._keylocks = {}
     k._resolved_version = {}
     k._exact_until = 0.0
+    k.access = k8s.AccessLedger()
     k.in_cluster = False
     k.context_name = "fake"
     k.core = core or Recorder()

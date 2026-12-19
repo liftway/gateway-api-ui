@@ -31,7 +31,7 @@ function gatewayUI() {
     SHORTCUTS: [
       { title: 'Go to', items: [
         { k: ['g', 'o'], d: 'Overview' }, { k: ['g', 't'], d: 'Topology' }, { k: ['g', 'c'], d: 'Gateway Classes' }, { k: ['g', 'g'], d: 'Gateways' },
-        { k: ['g', 'r'], d: 'Routes' }, { k: ['g', 'p'], d: 'Policies' }, { k: ['g', 'l'], d: 'Gateway API guide' } ] },
+        { k: ['g', 'r'], d: 'Routes' }, { k: ['g', 'p'], d: 'Policies' }, { k: ['g', 'd'], d: 'Diagnostics' }, { k: ['g', 'l'], d: 'Gateway API guide' } ] },
       { title: 'Lists', items: [
         { k: ['/'], d: 'Focus the list filter' }, { k: ['↑'], d: 'Previous row (table focused)' },
         { k: ['↓'], d: 'Next row (table focused)' }, { k: ['Enter'], d: 'Open the selected row' }, { k: ['Esc'], d: 'Close the detail panel' } ] },
@@ -96,10 +96,13 @@ function gatewayUI() {
     graphOpts: { onlyProblems: false, gw: '', zoom: 1, showAllBackends: false },
     graphDims: { w: 0, h: 0 },
     namespaces: [],
+    incomplete: [],        // what the current view could not read (from the API's `incomplete`)
+    sideIncomplete: [],    // the same, from the overview that keeps the sidebar fresh
+    diag: { data: null },
 
     hoverId: null,
     related: new Set(),
-    drawer: { open: false, tab: 'summary', kind: '', name: '', namespace: '', yaml: '', raw: null, loading: false, error: '', health: '', related: [], relatedLoading: false,
+    drawer: { open: false, tab: 'summary', kind: '', name: '', namespace: '', yaml: '', raw: null, loading: false, error: '', health: '', related: [], relatedIncomplete: [], relatedLoading: false,
               charts: { loading: false, window: 30, loaded: false, rps: [], p95Ms: [], errorRate: [], hover: {} } },
     routeMetrics: {},
     routeMetricsLoaded: false,
@@ -163,7 +166,7 @@ function gatewayUI() {
     countText(k) { return this.countsReady ? (this.counts[k] ?? 0) : ''; },
 
     // ---- hash routing: #/<view>[/<namespace>/<name>][?kind=&tab=&status=&q=&sort=&type=] ----
-    VIEWS: ['overview', 'topology', 'gatewayclasses', 'gateways', 'routes', 'policies', 'ai', 'learn'],
+    VIEWS: ['overview', 'topology', 'gatewayclasses', 'gateways', 'routes', 'policies', 'ai', 'diagnostics', 'learn'],
     VIEW_OF_KIND: { GatewayClass: 'gatewayclasses', Gateway: 'gateways', HTTPRoute: 'routes', GRPCRoute: 'routes', TLSRoute: 'routes', TCPRoute: 'routes',
       AIGatewayRoute: 'ai', SecurityPolicy: 'policies', ClientTrafficPolicy: 'policies', BackendTrafficPolicy: 'policies', BackendSecurityPolicy: 'policies' },
     parseHash() {
@@ -240,6 +243,7 @@ function gatewayUI() {
       this.renderLimit = 100;
       if (!r.obj && this.drawer.open) this.hideDrawer();
       if (!r.obj) this.lastListHash = location.hash || '#/' + r.view;
+      if (changed) this.incomplete = [];
       if (changed && this.ctx.connected) { this.selKey = ''; await this.reload(); }
       this.afterRoute(r, focusIt);
       if (changed && !r.obj) window.scrollTo(0, 0);
@@ -265,6 +269,7 @@ function gatewayUI() {
       const m = {
         overview: ['Dashboard', 'Overview', 'Health of your gateways and routes at a glance.', null],
         topology: ['Dashboard', 'Topology', 'How classes, gateways, routes and backends connect.', null],
+        diagnostics: ['Dashboard', 'Diagnostics', 'What this dashboard is allowed to read in the cluster, resource by resource.', null],
         gatewayclasses: ['Resources', 'Gateway Classes', 'Controllers registered in the cluster.', this.viewLoaded.gatewayclasses ? (this.listAll('gatewayclasses') ?? this.counts.gatewayClasses) : null],
         gateways: ['Resources', 'Gateways', 'Listeners, addresses and their attached routes.', this.viewLoaded.gateways ? (this.listAll('gateways') ?? this.counts.gateways) : null],
         routes: ['Resources', 'Routes', 'HTTP, gRPC, TLS and TCP routes and where they point.', this.viewLoaded.routes ? (this.listAll('routes') ?? this.counts.routes) : null],
@@ -299,6 +304,27 @@ function gatewayUI() {
       return p ? p.key : 'generic';
     },
     healthLabel(h) { return HEALTH_LABEL[h] || 'Unknown'; },
+
+    // ---- access gaps: what could not be read (see /api/diagnostics) ----
+    ERROR_CLASS: { forbidden: 'not allowed', unauthorized: 'not authenticated', not_found: 'not found', timeout: 'timed out',
+      rate_limited: 'rate limited', server_error: 'server error', connection: 'connection failed', tls: 'TLS error', client_error: 'rejected', other: 'error' },
+    errorClass(c) { return this.ERROR_CLASS[c] || 'error'; },
+    incompleteShown() { return this.incomplete.length > 0 && !this.clusterDown() && !['diagnostics', 'learn'].includes(this.view); },
+    incompleteText() {
+      const seen = new Set();
+      const parts = this.incomplete.filter(g => !seen.has(g.resource) && seen.add(g.resource)).map(g => g.label + ' (' + this.errorClass(g.class) + ')');
+      return parts.join(', ') + (parts.length === 1 ? ' was' : ' were') + ' not read, so this view can be missing items. It is not the same as nothing being there.';
+    },
+    diagState(i) {
+      return { ok: 'Readable', forbidden: 'Not allowed', error: 'Error', absent: i.required ? 'Missing' : 'Not installed', unknown: 'Not checked' }[i.state] || 'Unknown';
+    },
+    diagBadge(i) {
+      return { ok: 'ok', forbidden: 'error', error: 'error', absent: i.required ? 'warn' : '', unknown: '' }[i.state] || '';
+    },
+    diagHealth(i) { return { ok: 'ok', forbidden: 'error', error: 'error', absent: i.required ? 'warn' : 'unknown', unknown: 'unknown' }[i.state] || 'unknown'; },
+    diagItems() { return (this.diag.data && this.diag.data.items) || []; },
+    diagRuleLines() { const y = this.diag.data && this.diag.data.missingRulesYaml; return y ? y.replace(/\n$/, '').split('\n') : []; },
+    diagProblems() { return this.diagItems().filter(i => i.state === 'forbidden' || i.state === 'error').length; },
     condHealth(c) { return c.status === 'True' ? 'ok' : (c.status === 'False' ? 'error' : 'unknown'); },
     openSidebar() {
       this.sidebarOpen = true;
@@ -378,6 +404,7 @@ function gatewayUI() {
         const q = this.qs();
         if (v === 'overview') {
           this.overview = await this.api('/api/overview' + q);
+          this.incomplete = this.overview.incomplete || [];
           this.counts = { ...this.counts, ...this.overview.counts };
           this.health = this.overview.health || { gateways: {}, routes: {} };
         } else if (v === 'gatewayclasses' || v === 'gateways' || v === 'policies') {
@@ -385,9 +412,14 @@ function gatewayUI() {
         } else if (v === 'routes') {
           await this.loadRoutes(true);
         } else if (v === 'ai') {
-          this.aiRoutes = (await this.api('/api/ai/routes' + q)).items;
+          const ai = await this.api('/api/ai/routes' + q);
+          this.aiRoutes = ai.items; this.incomplete = ai.incomplete || [];
         } else if (v === 'topology') {
           this.graph = await this.api('/api/graph' + q);
+          this.incomplete = this.graph.incomplete || [];
+        } else if (v === 'diagnostics') {
+          this.diag.data = await this.api('/api/diagnostics');
+          this.incomplete = [];
         }
         this.viewLoaded = { ...this.viewLoaded, [v]: true };
         this.lastUpdated = Date.now();
@@ -412,6 +444,7 @@ function gatewayUI() {
         this.counts = { ...this.counts, ...o.counts };
         this.health = o.health || { gateways: {}, routes: {} };
         if (this.view !== 'overview') this.overview = o;
+        this.sideIncomplete = o.incomplete || [];
         const ai = await this.api('/api/ai/routes' + this.qs());
         if (this.view !== 'ai') this.aiRoutes = ai.items;
         this.aiAvailable = ai.available;
@@ -435,6 +468,7 @@ function gatewayUI() {
       if (this.search.trim()) q.set('q', this.search.trim());
       q.set('sort', this.sort.key); q.set('order', this.sort.dir);
       const d = await this.api(path + '?' + q);
+      this.incomplete = d.incomplete || [];
       const server = !!d.counts;
       this.smallServer = { ...this.smallServer, [v]: server };
       this.smallCounts = { ...this.smallCounts, [v]: d.counts || null };
@@ -464,6 +498,7 @@ function gatewayUI() {
         const offset = reset ? 0 : this.routesAll.length;
         const d = await this.api('/api/routes?' + this.routeParams(offset, 100));
         if (token !== this._routesToken) return;
+        this.incomplete = d.incomplete || [];
         if (d.counts) {
           this.routesMode = 'server';
           this.routesAll = reset ? d.items : this.routesAll.concat(d.items);
@@ -608,9 +643,11 @@ function gatewayUI() {
     ariaSort(k) { return this.sort.key === k ? (this.sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'; },
     sortIcon(k) { return this.sort.key === k ? (this.sort.dir === 'asc' ? 'arrow-up' : 'arrow-down') : 'arrow-up-down'; },
     emptyTitle() {
+      if (this.incomplete.length) return 'Nothing could be shown';
       return { gatewayclasses: 'No Gateway Classes', gateways: 'No Gateways', routes: 'No Routes', policies: 'No Policies', ai: 'No AI Gateway routes' }[this.view] || 'Nothing here';
     },
     emptyBody() {
+      if (this.incomplete.length) return 'Some resources could not be read (see the notice above), so an empty list does not mean there are none.';
       return {
         gatewayclasses: 'No Gateway API controller is registered. Install a controller (for example Envoy Gateway) and it will create its GatewayClass.',
         gateways: this.namespace !== 'all' ? 'There are no Gateways in this namespace. Try All namespaces, or create one with kubectl.' : 'The cluster has no Gateways yet. A Gateway opens listeners and is what Routes attach to.',
@@ -621,7 +658,7 @@ function gatewayUI() {
     },
     isEmptyCluster() {
       const c = this.overview.counts;
-      return !!c && !c.gatewayClasses && !c.gateways && !c.routes && !(this.counts.policies);
+      return !!c && !c.gatewayClasses && !c.gateways && !c.routes && !(this.counts.policies) && !this.incomplete.length;
     },
     rowClass(row) { return this.selKey === row.key ? 'sel' : ''; },
     ageText(iso) {
@@ -823,7 +860,7 @@ function gatewayUI() {
       if (!['summary', 'metrics', 'related', 'yaml'].includes(keepTab)) keepTab = 'summary';
       const win = this.drawer.charts ? this.drawer.charts.window : 30;
       const sameObj = this.drawer.open && this.drawer.name === o.name && this.drawer.namespace === (o.namespace || '');
-      this.drawer = { open: true, tab: keepTab, kind: o.kind, name: o.name, namespace: o.namespace || '', yaml: '', raw: null, loading: true, error: '', health: sameObj ? this.drawer.health : '', related: [], relatedLoading: true,
+      this.drawer = { open: true, tab: keepTab, kind: o.kind, name: o.name, namespace: o.namespace || '', yaml: '', raw: null, loading: true, error: '', health: sameObj ? this.drawer.health : '', related: [], relatedIncomplete: [], relatedLoading: true,
                       charts: { loading: false, window: win, loaded: false, rps: [], p95Ms: [], errorRate: [], hover: {} } };
       const token = this._drawerToken = (this._drawerToken || 0) + 1;
       if (keepTab === 'metrics') this.loadCharts();
@@ -848,7 +885,7 @@ function gatewayUI() {
       this.drawer.health = found.d.health || this.rowHealth(found.kind, o) || this.drawerHealth();
       this.drawer.loading = false;
       this.api('/api/related?' + found.base)
-        .then(d => { if (this._drawerToken === token) this.drawer.related = d.items; })
+        .then(d => { if (this._drawerToken === token) { this.drawer.related = d.items; this.drawer.relatedIncomplete = d.incomplete || []; } })
         .catch(() => { if (this._drawerToken === token) this.drawer.related = []; })
         .finally(() => { if (this._drawerToken === token) this.drawer.relatedLoading = false; });
     },
@@ -1559,7 +1596,7 @@ function gatewayUI() {
       if (this.dialogOpen()) return;
       if (this.chord) {
         this.chord = false; clearTimeout(this._chordT);
-        const go = { o: 'overview', t: 'topology', g: 'gateways', r: 'routes', p: 'policies', l: 'learn', c: 'gatewayclasses' }[e.key.toLowerCase()];
+        const go = { o: 'overview', t: 'topology', g: 'gateways', r: 'routes', p: 'policies', d: 'diagnostics', l: 'learn', c: 'gatewayclasses' }[e.key.toLowerCase()];
         if (go) { e.preventDefault(); location.hash = '#/' + go; }
         return;
       }
