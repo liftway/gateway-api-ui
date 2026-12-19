@@ -49,6 +49,15 @@ All notable changes to this project are documented here. The format follows
 - `GET /api/conflicts?namespace=&type=` (same authentication and validation as the other endpoints). The
   findings are also in `/api/overview` (`problems`, `conflicts`), a `conflicts` count on `/api/routes` items
   and `conflicts` in `/api/object` for routes and Gateways.
+- Diagnostics view (`#/diagnostics`, `g` then `d`) and `GET /api/diagnostics`: for each resource the
+  dashboard lists, whether the CRD is installed and the served version, whether LIST is allowed, the last
+  success and the last error class (class and HTTP status only, never an error body). For a resource the
+  ServiceAccount cannot read it prints the missing ClusterRole rule, ready to paste, built from the
+  chart's ClusterRole. Open to anyone who may use the dashboard, like the other reads.
+- Views whose data is incomplete carry `incomplete: [...]` and show a banner naming what could not be read,
+  with a link to Diagnostics. A forbidden or failing LIST no longer looks like "no routes" or "zero
+  endpoints".
+- Metrics `gatewayapi_resource_readable{resource}` and `gatewayapi_list_failures_total{resource,class}`.
 
 ### Changed
 
@@ -58,6 +67,12 @@ All notable changes to this project are documented here. The format follows
   large clusters. Shown data can trail the cluster by a moment in addition to `CACHE_TTL_SECONDS`.
   Writes and the read before a replace are unchanged, and for 10 seconds after a write made through
   the dashboard or a requested refresh the reads are exact, so a change is visible at once.
+- Topology and the Related tab tell "Service not found" (an error on the route) from "Services could not
+  be listed" (unknown); the same for EndpointSlices. A backend whose Service is not in the listed
+  namespace filter is no longer called missing. A backend with a Service that is not found is now `error`
+  in the graph (it was `unknown`), as it already was in Related.
+- `GET /api/object` answers "object not found; <kind> objects could not be listed" with `incomplete`
+  when the kind could not be read, instead of a plain "object not found".
 
 ### Fixed
 

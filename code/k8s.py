@@ -16,8 +16,10 @@ import os
 import threading
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
+import urllib3
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 
@@ -110,6 +112,240 @@ class _CacheEntry:
     expires: float
 
 
+# ---------------------------------------------------------------------------
+# Access ledger: what each LIST the dashboard makes actually returned
+# ---------------------------------------------------------------------------
+
+CORE_GROUP = "core"  # label of the "" API group in resource ids
+CLUSTER_WIDE = "*"   # scope of a read across all namespaces (or of a cluster-scoped kind)
+
+# Every resource the dashboard lists: (api group, plural, kind, required). `required` ones are
+# expected on every cluster; the others are optional CRDs, so "absent" is normal for them.
+DIAG_RESOURCES: list[tuple[str, str, str, bool]] = [
+    (GROUP, "gatewayclasses", "GatewayClass", True),
+    (GROUP, "gateways", "Gateway", True),
+    (GROUP, "httproutes", "HTTPRoute", True),
+    (GROUP, "grpcroutes", "GRPCRoute", False),
+    (GROUP, "tlsroutes", "TLSRoute", False),
+    (GROUP, "tcproutes", "TCPRoute", False),
+    (GROUP, "udproutes", "UDPRoute", False),
+    (ENVOY_GW_GROUP, "securitypolicies", "SecurityPolicy", False),
+    (ENVOY_GW_GROUP, "clienttrafficpolicies", "ClientTrafficPolicy", False),
+    (ENVOY_GW_GROUP, "backendtrafficpolicies", "BackendTrafficPolicy", False),
+    (AI_GROUP, "backendsecuritypolicies", "BackendSecurityPolicy", False),
+    (AI_GROUP, "aigatewayroutes", "AIGatewayRoute", False),
+    ("", "namespaces", "Namespace", True),
+    ("", "services", "Service", True),
+    ("discovery.k8s.io", "endpointslices", "EndpointSlice", True),
+]
+
+# The read rules of the chart's ClusterRole (charts/gateway-api-ui/templates/rbac.yaml and
+# deploy/rbac.yaml), as (apiGroup, resources). A test keeps this in step with the chart.
+REFERENCE_RBAC: list[tuple[str, list[str]]] = [
+    (GROUP, ["gatewayclasses", "gateways", "httproutes", "grpcroutes", "tlsroutes", "tcproutes",
+             "udproutes", "referencegrants"]),
+    (GROUP, ["backendtlspolicies", "listenersets"]),
+    (ENVOY_GW_GROUP, ["securitypolicies", "clienttrafficpolicies", "backendtrafficpolicies"]),
+    (AI_GROUP, ["aigatewayroutes", "aiservicebackends", "backendsecuritypolicies"]),
+    ("", ["namespaces", "services"]),
+    ("discovery.k8s.io", ["endpointslices"]),
+]
+RBAC_VERBS = ["get", "list", "watch"]
+
+
+def resource_id(group: str, plural: str) -> str:
+    return f"{group or CORE_GROUP}/{plural}"
+
+
+# (group, plural) -> versions to try, for every CRD in DIAG_RESOURCES
+_CRD_VERSIONS: dict[tuple[str, str], list[str]] = {
+    **{(GROUP, p): v for p, v in GATEWAY_RESOURCES.items()},
+    **{(AI_GROUP, p): v for p, v in AI_RESOURCES.items()},
+    **{(g, p): v for g, v, p, _ns in KIND_REGISTRY.values()},
+}
+
+_CLUSTER_SCOPED_IDS = {resource_id(GROUP, p) for p in CLUSTER_SCOPED} | {resource_id("", "namespaces")}
+
+_DIAG_BY_ID = {resource_id(g, p): (g, p, kind, req) for g, p, kind, req in DIAG_RESOURCES}
+
+
+def resource_label(rid: str) -> str:
+    """Display name (the kind) of a resource id; the id itself when unknown."""
+    hit = _DIAG_BY_ID.get(rid)
+    return hit[2] if hit else rid
+
+
+def rbac_rule(group: str, plural: str) -> dict | None:
+    """The ClusterRole rule that grants reading one resource, or None when the chart's
+    ClusterRole does not cover it (so there is no reference to build from)."""
+    for g, resources in REFERENCE_RBAC:
+        if g == group and plural in resources:
+            return {"apiGroups": [group], "resources": [plural], "verbs": list(RBAC_VERBS)}
+    return None
+
+
+def rbac_yaml(rules: list[dict]) -> str:
+    """Paste-ready `rules:` entries, merged per API group, in the chart's flow style."""
+    by_group: dict[str, list[str]] = {}
+    for r in rules:
+        for g in r["apiGroups"]:
+            for res in r["resources"]:
+                if res not in by_group.setdefault(g, []):
+                    by_group[g].append(res)
+    out = []
+    for g, resources in by_group.items():
+        out += [f"- apiGroups: {json.dumps([g])}",
+                f"  resources: {json.dumps(resources)}",
+                f"  verbs: {json.dumps(RBAC_VERBS)}"]
+    return "\n".join(out) + ("\n" if out else "")
+
+
+def classify_error(exc: BaseException) -> tuple[str, int | None]:
+    """(error class, HTTP status) of a failed call. Never the message or body: an apiserver
+    error body can name objects or users, and the class is all the operator needs."""
+    if isinstance(exc, ApiException):
+        status = exc.status
+        if status == 401:
+            return "unauthorized", status
+        if status == 403:
+            return "forbidden", status
+        if status in (404, 405):
+            return "not_found", status
+        if status in (408, 504):
+            return "timeout", status
+        if status == 429:
+            return "rate_limited", status
+        if isinstance(status, int) and status >= 500:
+            return "server_error", status
+        return "client_error", status if isinstance(status, int) else None
+    if isinstance(exc, urllib3.exceptions.TimeoutError):
+        return "timeout", None
+    if isinstance(exc, urllib3.exceptions.SSLError):
+        return "tls", None
+    if isinstance(exc, (urllib3.exceptions.HTTPError, OSError)):
+        return "connection", None
+    return "other", None
+
+
+def _iso(ts: float | None) -> str | None:
+    return None if ts is None else datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class _Access:
+    """What is known about reading one resource."""
+
+    MAX_SCOPES = 64
+
+    def __init__(self) -> None:
+        self.version: str | None = None
+        self.last_success: float | None = None
+        self.last_error: dict | None = None            # {"class", "status", "at"}
+        self.failures: dict[str, int] = {}             # error class -> count since start
+        self.scopes: dict[str, tuple] = {}             # scope -> ("ok"|"absent"|"error", class, status)
+
+    def put(self, scope: str, entry: tuple) -> None:
+        self.scopes.pop(scope, None)
+        self.scopes[scope] = entry
+        while len(self.scopes) > self.MAX_SCOPES:   # a namespace filter is caller input: bound it
+            oldest = next((s for s in self.scopes if s != CLUSTER_WIDE), None)
+            if oldest is None:
+                break
+            del self.scopes[oldest]
+
+    def failing(self) -> list[tuple[str, str, int | None]]:
+        return [(s, e[1], e[2]) for s, e in self.scopes.items() if e[0] == "error"]
+
+    def state(self) -> str:
+        failing = self.failing()
+        if failing:
+            return "forbidden" if any(c == "forbidden" for _, c, _ in failing) else "error"
+        kinds = {e[0] for e in self.scopes.values()}
+        if "ok" in kinds:
+            return "ok"
+        return "absent" if "absent" in kinds else "unknown"
+
+
+class AccessLedger:
+    """Outcome of every LIST per resource and scope, kept next to the cache. Holds classes and
+    status codes only, never an error body."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._res: dict[str, _Access] = {}
+
+    def _get(self, rid: str) -> _Access:
+        return self._res.setdefault(rid, _Access())
+
+    def ok(self, rid: str, scope: str, version: str | None = None) -> None:
+        with self._lock:
+            a = self._get(rid)
+            a.last_success = time.time()
+            if version:
+                a.version = version
+            a.put(scope, ("ok", None, None))
+
+    def absent(self, rid: str, scope: str) -> None:
+        with self._lock:
+            a = self._get(rid)
+            a.version = None
+            a.put(scope, ("absent", None, None))
+
+    def fail(self, rid: str, scope: str, cls: str, status: int | None) -> None:
+        with self._lock:
+            a = self._get(rid)
+            a.failures[cls] = a.failures.get(cls, 0) + 1
+            a.last_error = {"class": cls, "status": status, "at": time.time()}
+            a.put(scope, ("error", cls, status))
+
+    def gaps(self, rids: list[str], namespace: str | None = None) -> list[dict]:
+        """The resources among `rids` whose latest read in this scope failed."""
+        out = []
+        with self._lock:
+            for rid in rids:
+                a = self._res.get(rid)
+                # a cluster-scoped kind is always read, and recorded, cluster-wide
+                scope = CLUSTER_WIDE if rid in _CLUSTER_SCOPED_IDS else (namespace or CLUSTER_WIDE)
+                e = a.scopes.get(scope) if a else None
+                if e and e[0] == "error":
+                    out.append({"resource": rid, "label": resource_label(rid),
+                                "class": e[1], "status": e[2]})
+        return out
+
+    def snapshot(self) -> list[tuple[str, bool, dict[str, int]]]:
+        """(resource id, readable, failures by class) for metrics."""
+        with self._lock:
+            return [(rid, not a.failing(), dict(a.failures)) for rid, a in sorted(self._res.items())]
+
+    def report(self) -> dict:
+        items = []
+        with self._lock:
+            for group, plural, kind, required in DIAG_RESOURCES:
+                rid = resource_id(group, plural)
+                a = self._res.get(rid) or _Access()
+                state = a.state()
+                failing = a.failing()
+                rule = rbac_rule(group, plural) if state == "forbidden" else None
+                items.append({
+                    "resource": rid, "group": group, "plural": plural, "kind": kind,
+                    "required": required,
+                    "state": state,
+                    "version": a.version,
+                    "listAllowed": {"ok": True, "forbidden": False}.get(state),
+                    "lastSuccess": _iso(a.last_success),
+                    "lastError": ({**a.last_error, "at": _iso(a.last_error["at"])}
+                                  if a.last_error else None),
+                    "failingScopes": [s for s, _, _ in failing],
+                    "rule": rule,
+                    "ruleYaml": rbac_yaml([rule]) if rule else None,
+                })
+        summary = dict.fromkeys(("ok", "absent", "forbidden", "error", "unknown"), 0)
+        for i in items:
+            summary[i["state"]] += 1
+        missing = [i["rule"] for i in items if i["rule"]]
+        return {"items": items, "summary": summary,
+                "missingRulesYaml": rbac_yaml(missing) if missing else None}
+
+
 class KubeClient:
     """Caching, CRD-tolerant reader for Gateway API objects."""
 
@@ -121,6 +357,7 @@ class KubeClient:
         # Remember which (plural -> version) actually works so we don't probe twice.
         self._resolved_version: dict[str, str | None] = {}
         self._exact_until = 0.0  # monotonic time until which reads skip the watch cache
+        self.access = AccessLedger()
 
         self.in_cluster = False
         self.context_name: str | None = None
@@ -187,33 +424,90 @@ class KubeClient:
     # ----- generic custom-object reader -----------------------------------
 
     def _list_custom(self, group: str, versions: list[str], plural: str,
-                     namespace: str | None) -> list[dict]:
-        """List a (possibly absent) CRD, trying versions newest-first."""
+                     namespace: str | None, probe: bool = False) -> list[dict]:
+        """List a (possibly absent) CRD, trying versions newest-first.
+
+        Every outcome goes to the access ledger. A 403 answers with an empty list (the
+        views report it as incomplete); any other failure is recorded and raised.
+        With `probe` the read asks for one item, to check access without a full LIST."""
         cached_version = self._resolved_version.get(plural, "__unset__")
         order = ([cached_version] if cached_version not in (None, "__unset__") else versions)
+        rid = resource_id(group, plural)
+        namespaced = plural not in CLUSTER_SCOPED and bool(namespace)
+        scope = namespace if namespaced else CLUSTER_WIDE
+        opts = {"limit": 1} if probe else self._read_opts()
 
         for version in order:
             try:
-                if plural in CLUSTER_SCOPED:
-                    resp = self.custom.list_cluster_custom_object(
-                        group, version, plural, **self._read_opts())
-                elif namespace:
+                if namespaced:
                     resp = self.custom.list_namespaced_custom_object(
-                        group, version, namespace, plural, **self._read_opts())
+                        group, version, namespace, plural, **opts)
                 else:
-                    resp = self.custom.list_cluster_custom_object(
-                        group, version, plural, **self._read_opts())
-                self._resolved_version[plural] = version
-                return resp.get("items", [])
+                    resp = self.custom.list_cluster_custom_object(group, version, plural, **opts)
             except ApiException as exc:
                 if exc.status in (404, 405):
-                    continue  # CRD/version not served — try next
-                if exc.status in (403,):
-                    # Not allowed to read this kind; treat as empty but don't cache version.
+                    continue  # CRD/version not served - try next
+                self.access.fail(rid, scope, *classify_error(exc))
+                if exc.status == 403:
+                    # Not allowed to read this kind: empty, don't cache the version.
                     return []
                 raise
+            except Exception as exc:
+                self.access.fail(rid, scope, *classify_error(exc))
+                raise
+            self._resolved_version[plural] = version
+            self.access.ok(rid, scope, version)
+            return resp.get("items", [])
         self._resolved_version[plural] = None
+        self.access.absent(rid, scope)
         return []
+
+    def _read_core(self, rid: str, scope: str, call):
+        """Run one core/discovery LIST and record the outcome. None when the apiserver
+        refused (ApiException); other failures are recorded and raised."""
+        try:
+            resp = call()
+        except ApiException as exc:
+            self.access.fail(rid, scope, *classify_error(exc))
+            return None
+        except Exception as exc:
+            self.access.fail(rid, scope, *classify_error(exc))
+            raise
+        self.access.ok(rid, scope)
+        return resp
+
+    def incomplete(self, resources: list[str], namespace: str | None = None) -> list[dict]:
+        """Resources (ids from `resource_id`) whose latest read in this scope failed. A view
+        that built its data from them carries this as `incomplete`."""
+        return self.access.gaps(resources, namespace)
+
+    def probe_access(self) -> None:
+        """Check, with a one-item read, that every resource the dashboard lists can be read
+        cluster-wide. Cached for the cache TTL, so polling is cheap."""
+        def _do() -> bool:
+            for group, plural, _kind, _req in DIAG_RESOURCES:
+                rid = resource_id(group, plural)
+                try:
+                    if group == "":
+                        fn = self.core.list_namespace if plural == "namespaces" \
+                            else self.core.list_service_for_all_namespaces
+                        self._read_core(rid, CLUSTER_WIDE,
+                                        lambda fn=fn: fn(limit=1, _preload_content=False))
+                    elif group == "discovery.k8s.io":
+                        self._read_core(rid, CLUSTER_WIDE, lambda: client.DiscoveryV1Api()
+                                        .list_endpoint_slice_for_all_namespaces(
+                                            limit=1, _preload_content=False))
+                    else:
+                        self._list_custom(group, _CRD_VERSIONS[(group, plural)], plural, None,
+                                          probe=True)
+                except Exception:  # noqa: S110 - already in the ledger
+                    pass
+            return True
+        self._cached("diagnostics:probe", _do)
+
+    def diagnostics(self) -> dict:
+        self.probe_access()
+        return self.access.report()
 
     def list_gateway(self, plural: str, namespace: str | None = None) -> list[dict]:
         versions = GATEWAY_RESOURCES[plural]
@@ -375,13 +669,14 @@ class KubeClient:
 
     def list_namespaces(self) -> list[str]:
         def _do() -> list[str]:
-            try:
-                items = self.core.list_namespace(**self._read_opts()).items
-                return sorted(ns.metadata.name for ns in items)
-            except ApiException:
-                # In-cluster SA may not be allowed to list namespaces cluster-wide;
-                # fall back to whatever shows up on the objects themselves.
+            resp = self._read_core(
+                resource_id("", "namespaces"), CLUSTER_WIDE,
+                lambda: self.core.list_namespace(**self._read_opts()))
+            if resp is None:
+                # In-cluster SA may not be allowed to list namespaces cluster-wide (recorded in
+                # the ledger); fall back to whatever shows up on the objects themselves.
                 return []
+            return sorted(ns.metadata.name for ns in resp.items)
         return self._cached("namespaces", _do)
 
     def namespace_labels(self) -> dict[str, dict[str, str]] | None:
@@ -403,14 +698,15 @@ class KubeClient:
         """
         def _do() -> dict[str, dict]:
             out: dict[str, dict] = {}
-            try:
+
+            def call():
                 if namespace:
-                    resp = self.core.list_namespaced_service(
+                    return self.core.list_namespaced_service(
                         namespace, _preload_content=False, **self._read_opts())
-                else:
-                    resp = self.core.list_service_for_all_namespaces(
-                        _preload_content=False, **self._read_opts())
-            except ApiException:
+                return self.core.list_service_for_all_namespaces(
+                    _preload_content=False, **self._read_opts())
+            resp = self._read_core(resource_id("", "services"), namespace or CLUSTER_WIDE, call)
+            if resp is None:
                 return out
             for svc in json.loads(resp.data).get("items", []):
                 md = svc.get("metadata", {})
@@ -435,14 +731,16 @@ class KubeClient:
         def _do() -> dict[str, int]:
             counts: dict[str, int] = {}
             disc = client.DiscoveryV1Api()
-            try:
+
+            def call():
                 if namespace:
-                    resp = disc.list_namespaced_endpoint_slice(
+                    return disc.list_namespaced_endpoint_slice(
                         namespace, _preload_content=False, **self._read_opts())
-                else:
-                    resp = disc.list_endpoint_slice_for_all_namespaces(
-                        _preload_content=False, **self._read_opts())
-            except ApiException:
+                return disc.list_endpoint_slice_for_all_namespaces(
+                    _preload_content=False, **self._read_opts())
+            resp = self._read_core(resource_id("discovery.k8s.io", "endpointslices"),
+                                   namespace or CLUSTER_WIDE, call)
+            if resp is None:
                 return counts
             for sl in json.loads(resp.data).get("items", []):
                 md = sl.get("metadata", {})

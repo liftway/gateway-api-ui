@@ -282,6 +282,12 @@ a.side-row:hover{background:var(--panel-2)}
 .skeleton-stack{display:grid;gap:.75rem;padding:1rem}
 .banner{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:0 0 1.125rem;padding:.75rem 1rem;border:1px solid var(--bad-fg);border-radius:.625rem;background:var(--panel);font-size:.875rem}
 .banner .btn{margin-left:auto}
+.banner>span:nth-child(2){flex:1 1 16rem;min-width:0}
+.banner.warn{border-color:var(--warn-fg)}
+.banner.ok{border-color:var(--ok-fg)}
+.panel-body{padding:1rem 1.25rem}
+.panel-body .hint{margin:0 0 .875rem}
+.node-note{color:var(--warn-fg)}
 
 /* ---------- topology ---------- */
 .graph-wrap{position:relative;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:.75rem;box-shadow:var(--shadow);padding:1.25rem;background-image:radial-gradient(var(--line-strong) 1px,transparent 1px);background-size:1.125rem 1.125rem}
