@@ -65,9 +65,53 @@ window.GATEWAY_REASONS = {
     summary: 'The listener (or Gateway) is syntactically or semantically invalid and cannot be programmed.',
     fix: 'Look at the other conditions on the same listener (for example ResolvedRefs) for the cause and fix that first.',
   },
+  // Findings of the conflict finder (code/conflicts.py). They are produced by this dashboard from the
+  // specification's precedence rules, not reported by a controller, so `spec` is false; `href` points at
+  // the Request tester instead of a Learn case.
+  IdenticalMatch: {
+    spec: false,
+    summary: 'Two rules attached to the same listener have the same hostname and the same match (path, method, headers and query parameters). The specification picks one: the oldest route, then the alphabetically first namespace/name, and inside one route the first rule. The other rule is never selected for those requests, yet its route can still show Accepted.',
+    fix: 'Give one of the rules a different path, method, header or query match, or delete the duplicate. If both are meant to serve the same traffic, keep one rule and list both backends in it.',
+    href: '#/tester', linkText: 'Try it in the Request tester',
+  },
+  ShadowedRule: {
+    spec: false,
+    summary: 'Every match of this rule is also matched by another rule that takes the request first, so the rule is never selected and its backends receive no traffic. Only cases that can be proved are reported: a broader rule never shadows a narrower one, because the narrower match ranks higher.',
+    fix: 'Change the matches of this rule so that they no longer duplicate the winning rules, or delete the rule.',
+    href: '#/tester', linkText: 'Try it in the Request tester',
+  },
+  SharedHostname: {
+    spec: false,
+    summary: 'Routes from more than one namespace claim the same hostname on one listener. Their rules compete: the most specific match wins, then the oldest route. A route in one team’s namespace can take over or hide another team’s traffic.',
+    fix: 'If the sharing is intended, keep the paths of each team distinct and restrict who may attach with allowedRoutes on the listener. Otherwise give each team its own hostname.',
+    href: '#/tester', linkText: 'Try it in the Request tester',
+  },
+  ListenerConflict: {
+    spec: true,
+    summary: 'Two listeners of one Gateway share a port but are not allowed to: the same protocol and hostname, or protocols that cannot share a port. A controller should mark them Conflicted=True; the finding says what the controller reports.',
+    fix: 'Give each listener its own port, or its own hostname. If the controller does not report Conflicted, check which listener it actually serves.',
+    href: '#/tester', linkText: 'Open the Request tester',
+  },
+  ListenerOverlap: {
+    spec: false,
+    summary: 'Two listeners of one Gateway have the same port and protocol and hostnames that intersect (for example a wildcard and a specific name). The specification allows this: the listener with the most specific hostname takes a request. It is a common cause of surprise when a route attaches to the wrong listener.',
+    fix: 'Check that routes use sectionName or hostnames that select the listener you mean, or give the listeners disjoint hostnames.',
+    href: '#/tester', linkText: 'Open the Request tester',
+  },
+  TooManyRoutes: {
+    spec: false,
+    summary: 'This listener has more attached routes than the dashboard checks for conflicts, so none of its routes were compared with each other.',
+    fix: 'Spread the routes across more listeners or Gateways. The Request tester still shows the winner for any single request.',
+    href: '#/tester', linkText: 'Open the Request tester',
+  },
   'No parent status': {
     spec: false,
     summary: 'No controller has written a status for this route. Its parent Gateway may not exist, or no controller handles that Gateway’s class.',
     fix: 'Check the route’s parentRefs point to an existing Gateway, and that the Gateway’s GatewayClass has a running controller.',
+  },
+  'Stale status': {
+    spec: true,
+    summary: 'The status shown was written for an earlier version of the object: the conditions’ observedGeneration is lower than metadata.generation. The conditions may not describe the current configuration.',
+    fix: 'Refresh after a few seconds. If it stays, check that the controller is running and reconciling, and that the object’s gatewayClassName or parentRefs still point at something that controller owns.',
   },
 };

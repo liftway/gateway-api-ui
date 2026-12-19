@@ -8,6 +8,47 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `AUTH_JWT_JWKS_CA_FILE` (chart value `auth.jwt.jwksCaFile`): PEM CA bundle used to verify an identity
+  provider behind a private CA. The app refuses to start if the file is missing or not a CA bundle.
+  Verification stays mandatory and cannot be disabled.
+- Chart: `image.digest` pins the image as `repository@digest` (the tag is then ignored); a malformed
+  digest fails the render.
+- Chart: `podDisruptionBudget.*` renders a PodDisruptionBudget (off by default).
+- Chart: `topologySpreadConstraints` and `priorityClassName` for the pod spec.
+- Chart: `metrics.prometheusRule.*` renders a PrometheusRule with alerts for a failing scrape and for
+  Gateways or routes in error (off by default).
+- The audit line now also records `time` (UTC), `subject` (the token's `sub` in jwt mode, null in headers
+  mode), `groups`, `client` (the connection's peer address and the unverified `X-Forwarded-For` entries)
+  and `requestId`. Existing keys are unchanged.
+- `X-Request-Id`: accepted when it is a short safe token, generated otherwise, returned on every
+  response and used in the audit line and in related server log lines.
+- Stale status: an object whose conditions have an `observedGeneration` lower than `metadata.generation`
+  is no longer shown as healthy. An `ok` becomes `unknown` with a "Stale status" reason (a Learn case
+  and explanation are included); `error` and `warn` keep their level. A route whose `parentRefs` include
+  a Gateway that never reported is `unknown` too and the Problems list names it. The detail panel
+  shows both next to the conditions. The API adds
+  `generation`, `observedGeneration`, `stale` (all list and object views) and `unreportedParents`
+  (routes). Existing fields are unchanged. The Troubleshooting guide now has 23 cases.
+- Request tester (`#/tester`, sidebar and `g` then `q`): a form for host, path and query, method, scheme,
+  optional port and headers that shows which listener, route, rule and backend would answer the request,
+  hop by hop, and why every other listener and route lost. It follows the Gateway API v1.7.0 text for
+  hostname wildcards, `allowedRoutes` and rule precedence (HTTPRoute and GRPCRoute). The result carries the
+  winner's backends (weights, ready endpoints), filters and the policies that target it. The request is in the
+  URL, so it can be shared. Nothing is sent to any gateway. Regular expressions are evaluated with Python's
+  `re` in a bounded child process and marked approximate.
+- `GET /api/trace?host=&path=&method=&scheme=&port=&header=Name:Value`, with the same authentication and
+  validation as the other endpoints (limits are in the README).
+- Additive fields: `allowedKinds` on Gateway listeners and `name` and `matchSpecs` (structured matches) on
+  route rules.
+- Conflicting and shadowed routes: identical matches (the specification's tie-break names the winner), rules
+  that can never be selected, hostnames claimed by routes of different namespaces, and overlapping or
+  conflicting listeners of one Gateway cross-checked with the controller's `Conflicted` condition. Shown in
+  Problems as warnings (with their own explanations), as a badge on the Routes list, and as a Conflicts block
+  in the route and Gateway detail panel that links the other object and opens the Request tester with a
+  request that demonstrates it. Listener overlaps the specification allows (wildcard versus exact hostname) are `info` findings in `/api/conflicts` only, not problems. A listener with more than 2,000 attached routes is not checked and says so.
+- `GET /api/conflicts?namespace=&type=` (same authentication and validation as the other endpoints). The
+  findings are also in `/api/overview` (`problems`, `conflicts`), a `conflicts` count on `/api/routes` items
+  and `conflicts` in `/api/object` for routes and Gateways.
 - Diagnostics view (`#/diagnostics`, `g` then `d`) and `GET /api/diagnostics`: for each resource the
   dashboard lists, whether the CRD is installed and the served version, whether LIST is allowed, the last
   success and the last error class (class and HTTP status only, never an error body). For a resource the
@@ -20,6 +61,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The sidebar brand mark and the favicon use the new Liftway logo. The README screenshots show it.
+- Read LISTs (gateway and policy objects, namespaces, Services, EndpointSlices) are served from the
+  apiserver watch cache (`resourceVersion=0`) instead of a quorum read from etcd, which is cheaper on
+  large clusters. Shown data can trail the cluster by a moment in addition to `CACHE_TTL_SECONDS`.
+  Writes and the read before a replace are unchanged, and for 10 seconds after a write made through
+  the dashboard or a requested refresh the reads are exact, so a change is visible at once.
 - Topology and the Related tab tell "Service not found" (an error on the route) from "Services could not
   be listed" (unknown); the same for EndpointSlices. A backend whose Service is not in the listed
   namespace filter is no longer called missing. A backend with a Service that is not found is now `error`
@@ -27,11 +74,26 @@ All notable changes to this project are documented here. The format follows
 - `GET /api/object` answers "object not found; <kind> objects could not be listed" with `incomplete`
   when the kind could not be read, instead of a plain "object not found".
 
-- Read LISTs (gateway and policy objects, namespaces, Services, EndpointSlices) are served from the
-  apiserver watch cache (`resourceVersion=0`) instead of a quorum read from etcd, which is cheaper on
-  large clusters. Shown data can trail the cluster by a moment in addition to `CACHE_TTL_SECONDS`.
-  Writes and the read before a replace are unchanged, and for 10 seconds after a write made through
-  the dashboard or a requested refresh the reads are exact, so a change is visible at once.
+### Fixed
+
+- Negative-polarity conditions (`Conflicted`, `Detached`, `OverlappingTLSConfig` on Gateways and listeners,
+  `PartiallyInvalid` on routes) were read with the wrong sign: the healthy `Conflicted=False` showed as a
+  warning and `Conflicted=True` was not flagged. `True` is now the problem and `False` is healthy.
+
+### Security
+
+- A start-up warning is logged in `AUTH_MODE=jwt` when `AUTH_JWT_AUDIENCE` is empty, because any token
+  of the issuer is then accepted, including tokens issued to other applications.
+- `/api/me` no longer returns `allowedGroups` to callers who are not signed in.
+- Chart: `networkPolicy.strict=true` (opt-in) makes header mode trust only `networkPolicy.from`: the
+  same-namespace peer is dropped, and the render fails when `networkPolicy.from` is empty or the policy
+  is disabled. The default is unchanged and becomes the default in the next major version.
+- `METRICS_PORT` and chart `metrics.separatePort` / `metrics.port` (opt-in) serve `/metrics` and
+  `/healthz` on a second port that the HTTPRoute and Ingress never reference; the main port then
+  answers `404` for `/metrics`. The ServiceMonitor and NetworkPolicy follow the port. The default is
+  unchanged and becomes the default in the next major version.
+- `helm install` notes warn while header mode trusts the whole namespace, and while `/metrics` is on
+  the public port behind a route or Ingress.
 
 ## 2.2.0 - 2026-12-08
 

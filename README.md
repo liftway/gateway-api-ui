@@ -64,6 +64,10 @@ use built-in sample data.
   Empty states say why a list is empty.
 - **Detail panel** per object: status conditions, related objects (parents, routes, backends,
   policies, each with its own health), the raw YAML with copy buttons, and a `kubectl get` command.
+- **Stale status and silent parents**: an object whose conditions carry an `observedGeneration` lower
+  than `metadata.generation` is shown as `unknown` with a "Stale status" reason, because its status
+  describes an earlier version. A route with several `parentRefs` where one never reported (for
+  example a typo in the Gateway name) is `unknown` too, and the Problems list names the missing parent.
   On screens 1280 px wide or more it docks beside the list without blocking it; arrow keys in the
   table move the selection and the panel follows. On narrower screens it opens as a sheet with a
   focus trap. While it is docked, some optional table columns are hidden.
@@ -71,6 +75,35 @@ use built-in sample data.
   taken from EndpointSlices (it catches "the route is fine but has zero endpoints"). Controls:
   **Only problems**, a gateway filter, zoom and fit-to-view, and a legend. Hovering or focusing a
   node highlights its path (ancestors and descendants) and dims the rest; Enter opens the node.
+- **Request tester**: describe a request (host, path and query, method, scheme, optional port and
+  headers) and see which listener, route, rule and backend would answer it, hop by hop, and why every
+  other candidate lost (wrong port or protocol, hostname without intersection, `allowedRoutes`
+  namespace or kind, no matching rule, or outranked on a named precedence step). It follows the Gateway
+  API v1.7.0 text: listener and route hostname wildcard rules, `allowedRoutes`, and the rule precedence of
+  HTTPRoute (Exact path, longest prefix, method, header matches, query param matches, oldest route,
+  `namespace/name`) and GRPCRoute (service, method, headers). The winner shows its backends with
+  weights, traffic share and ready endpoints, its filters and the policies that target it. Nothing is
+  sent to any gateway; the result is computed from the cached objects. `RegularExpression` matches are
+  implementation-specific, so they are evaluated with Python's `re` in a bounded sandbox and the result
+  is labelled **approximate**. The URL carries the request (`#/tester?host=shop.example.com&path=/cart`),
+  so a result can be shared. Limits: the port is the Gateway listener port (load balancer mappings are
+  not applied); ReferenceGrants, filter behaviour and policy merging are not evaluated; TLSRoute and
+  TCPRoute are not evaluated.
+- **Conflicting and shadowed routes**: a check across the routes attached to each listener, shown in
+  **Problems** as warnings (allowed listener overlaps are only information in `/api/conflicts`), as a badge on the affected rows of the Routes list and as a **Conflicts**
+  block in the route (and Gateway) detail panel that names the other object, links to it and, where one
+  is easy to build, opens the Request tester with a request that shows the conflict. It reports
+  **identical matches** (same route hostname and same path, method, headers and query parameters: the
+  specification keeps the oldest route, then the alphabetically first `namespace/name`, and inside one
+  route the first rule, so the other rule is silently ignored), **shadowed rules** (every match of a rule
+  is lost to other rules), **hostnames claimed by routes of different namespaces**, and **overlapping or
+  conflicting listeners** of one Gateway, cross-checked with the `Conflicted` condition the controller
+  reports (the finding says when dashboard and controller disagree). Only what can be proved is
+  reported: a broader rule never shadows a narrower one, because the narrower match ranks higher, and
+  regular expressions are compared by identical text only and never reported as shadowed. Routes are
+  grouped by listener and route hostname first; a listener with more than 2,000 attached routes is not
+  checked and gets one "too many routes" finding. Results are computed from the cached objects, like
+  the Request tester.
 - **Policies**: Envoy Gateway `SecurityPolicy`, `ClientTrafficPolicy` and
   `BackendTrafficPolicy`, and Envoy AI Gateway `BackendSecurityPolicy`, with resolved targets and
   status. `AIGatewayRoute` objects have their own view.
@@ -116,7 +149,7 @@ Press `?` in the app to see this list.
 | `⌘K` / `Ctrl K` | Open the command palette: search gateways, routes and policies in every namespace |
 | `/` | Focus the list filter |
 | `g` then `o`, `t`, `g`, `r`, `p`, `l` | Go to Overview, Topology, Gateways, Routes, Policies, the guide |
-| `g` then `c` | Go to Gateway Classes |
+| `g` then `c`, `q` | Go to Gateway Classes, the Request tester |
 | `↑` `↓` | Move the selection in a focused table |
 | `Enter` | Open the selected row |
 | `Esc` | Close the detail panel, palette or dialog |
@@ -147,7 +180,7 @@ Six topics:
 - **Capabilities**: support levels and release channels, a filterable feature matrix, and what this
   cluster has installed (bundle version and channel, resources, features reported by each
   GatewayClass), read from `/api/capabilities`.
-- **Troubleshooting**: 21 cases. Start from the symptom (404, 503, a TLS error, a route that is not
+- **Troubleshooting**: 23 cases. Start from the symptom (404, 503, a TLS error, a route that is not
   attached) or from the condition reason. Each case animates the failing hop, shows what status
   says, the usual cause, the fix and the `kubectl` commands to confirm it. The Problems list and
   the detail panel link to the matching case.
@@ -201,6 +234,11 @@ root filesystem and a ClusterIP Service, with authentication off. That is fine b
 `kubectl port-forward`. Before exposing the dashboard through an Ingress or HTTPRoute, enable
 authentication ([Security model](#security-model)).
 
+Availability and supply chain, all off by default: `image.digest` pins the image as
+`repository@digest` (take the digest from the release notes or from `cosign verify`; the tag is then
+ignored), `podDisruptionBudget.enabled` renders a PodDisruptionBudget so a node drain cannot take every
+replica, and `topologySpreadConstraints` and `priorityClassName` are passed to the pod spec.
+
 You can also install from a checkout: `helm install gateway-api-ui ./charts/gateway-api-ui -n gateway-api-ui --create-namespace`.
 
 ### Plain manifests
@@ -250,6 +288,7 @@ as values (right-hand column of each table).
 | `API_DOCS_ENABLED` | `false` | `config.apiDocsEnabled` | serve OpenAPI and Swagger UI at `/api/docs` (Swagger UI loads scripts from a CDN, which the default CSP blocks) |
 | `CONTENT_SECURITY_POLICY` | strict default, see below | `config.contentSecurityPolicy` | replace the `Content-Security-Policy` header |
 | `ALLOWED_HOSTS` | empty (any) | `config.allowedHosts` | comma-separated Host header values the app accepts (`dash.example.com`, `*.example.com`); other requests get `400`. `/healthz` is exempt so kubelet probes keep working. See [Host header](#host-header-handling) |
+| `METRICS_PORT` | empty (off) | `metrics.separatePort`, `metrics.port` | serve `/metrics` and `/healthz` on a second port (1-65535, not 8000) instead of `/metrics` on the main port, which then answers `404`. See [Metrics](#metrics) |
 | `TRUSTED_ORIGINS` | empty | `config.trustedOrigins` | extra origins allowed to send write requests, see [CSRF](#csrf-and-cross-site-requests) |
 
 ### Authentication and authorization
@@ -268,6 +307,7 @@ as values (right-hand column of each table).
 | `AUTH_JWT_JWKS_URL` | none | `auth.jwt.jwksUrl` | jwt mode, required: HTTPS URL of the JWKS document |
 | `AUTH_JWT_ISSUER` | none | `auth.jwt.issuer` | jwt mode, required: expected `iss` |
 | `AUTH_JWT_AUDIENCE` | empty | `auth.jwt.audience` | jwt mode: accepted `aud` values (comma-separated); empty means not checked |
+| `AUTH_JWT_JWKS_CA_FILE` | empty (public CAs) | `auth.jwt.jwksCaFile` | jwt mode: path to a PEM CA bundle for an identity provider behind a private CA; the app refuses to start if the file is missing or invalid. TLS verification cannot be turned off |
 | `AUTH_JWT_HEADER` | `Authorization` | `auth.jwt.header` | jwt mode: header carrying the token (`Bearer <jwt>` or the bare token) |
 | `AUTH_JWT_GROUPS_CLAIM` | `groups` | `auth.jwt.groupsClaim` | jwt mode: claim with the groups (list or comma-separated string; dotted paths such as `realm_access.roles` work) |
 | `AUTH_JWT_NAME_CLAIM` | `name` | `auth.jwt.nameClaim` | jwt mode: display-name claim |
@@ -296,8 +336,14 @@ as values (right-hand column of each table).
 | `PROMETHEUS_CLUSTER_REGEX` | `^httproute/(?P<ns>[^/]+)/(?P<name>[^/]+)` | `prometheus.clusterRegex` | maps a series label to a route |
 | `PROMETHEUS_TIMEOUT_SECONDS`, `PROMETHEUS_RATE_WINDOW`, `PROMETHEUS_GROUP_LABEL` | `6`, `5m`, `envoy_cluster_name` | | timeouts and query tuning |
 
+Two chart values tighten the exposure and are off by default (the defaults change in the next major
+version, see the [roadmap](ROADMAP.md)): `networkPolicy.strict` (header mode trusts only
+`networkPolicy.from`, see the [security model](#security-model)) and `metrics.separatePort` (`/metrics`
+on its own port, see [Metrics](#metrics)).
+
 The chart additionally has `networkPolicy.*`, `ingress.*`, `httpRoute.*`, `metrics.serviceMonitor.*`,
-`autoscaling.*`, `extraEnv`, `extraVolumes` and `extraVolumeMounts`; see
+`metrics.prometheusRule.*`, `autoscaling.*`, `podDisruptionBudget.*`, `topologySpreadConstraints`,
+`priorityClassName`, `image.digest`, `extraEnv`, `extraVolumes` and `extraVolumeMounts`; see
 [values.yaml](charts/gateway-api-ui/values.yaml).
 
 ## Security model
@@ -339,7 +385,10 @@ the signature against the keys in `AUTH_JWT_JWKS_URL`, requires `exp`, checks th
 (optionally) the audience, and accepts only asymmetric algorithms: `none` and the `HS*` family are
 never accepted, which also rules out the "sign with the public key as an HMAC secret" attack. The
 JWKS is fetched over HTTPS with a timeout and cached; a token with an unknown `kid` triggers at most
-one refresh per 30 seconds. If the keys cannot be fetched, requests fail with `503`, never open. Because
+one refresh per 30 seconds. An identity provider behind a private CA is supported with
+`AUTH_JWT_JWKS_CA_FILE`; certificate verification is always on and cannot be disabled. Setting
+`AUTH_JWT_AUDIENCE` is strongly recommended: without it any token of the issuer is accepted, including
+tokens issued to other applications, and the app logs a warning at startup. If the keys cannot be fetched, requests fail with `503`, never open. Because
 the app does its own verification, forged identity headers are ignored and no network isolation is
 required. This works with Envoy Gateway's OIDC `forwardAccessToken` option and with oauth2-proxy
 configured to pass the token on in a header (point `AUTH_JWT_HEADER` at that header). Use this mode
@@ -356,10 +405,21 @@ gateway. You can opt out of the policy with `networkPolicy.enabled=false` togeth
 `networkPolicy.acknowledgeHeaderModeRisk=true` if you isolate the pod another way. Without the
 acknowledgement the chart renders the policy anyway.
 
+By default the policy also admits every pod in the release namespace (`networkPolicy.allowSameNamespace`),
+so any pod next to the dashboard can present identity headers, including a group from
+`auth.writeGroups`. To trust only the proxy, set `networkPolicy.strict=true` (opt-in; it becomes the
+default in the next major version). It switches the same-namespace peer off, requires
+`networkPolicy.from` to name the proxy (the render fails with a message when it is empty, or when
+`networkPolicy.enabled=false`) and has no effect with `AUTH_MODE=jwt`. Add your Prometheus namespace to
+`networkPolicy.from` too if it scrapes the pod. `helm install` prints a warning in its notes while the
+weaker setting is in effect.
+
 `/healthz`, `/metrics` and the static files stay open (for probes, Prometheus and the single-page app);
-`/api/me` always answers so the UI can show its "access denied" screen. `/metrics` exposes counts of
-objects by health, not their names. A failed authorization answers `403` without echoing the caller's
-groups.
+`/api/me` always answers so the UI can show its "access denied" screen (without the allow-list, unless
+the caller is signed in). `/metrics` exposes counts of objects by health, not their names. By default it
+is served on the same port as the dashboard, so a route or Ingress that sends every path to the Service
+exposes it on the user-facing hostname; set `metrics.separatePort=true` to move it to a second port (see
+[Metrics](#metrics)). A failed authorization answers `403` without echoing the caller's groups.
 
 Example for Envoy Gateway (header mode; adapt it for `forwardAccessToken` and `AUTH_MODE=jwt`):
 
@@ -406,8 +466,14 @@ of it:
 - cross-site requests are rejected ([below](#csrf-and-cross-site-requests));
 - a manifest is limited to 256 KiB and 20 documents, YAML anchors and aliases are rejected, and
   `kind`, names and namespaces are validated;
-- every attempt is logged at INFO on the `gateway-api-ui.audit` logger as one JSON line with actor,
-  verb, kind, namespace, name and result. Manifest contents are never logged;
+- every attempt is logged at INFO on the `gateway-api-ui.audit` logger as one JSON line (`audit {...}`)
+  with `actor`, `verb`, `kind`, `namespace`, `name`, `result`, `time` (UTC, RFC 3339, milliseconds),
+  `subject`, `groups` (sorted, at most 50), `client` and `requestId`. `subject` is the token's `sub`
+  claim in jwt mode and null in headers mode, where no identity is verified by the app. `client.peer` is
+  the address the connection came from (the proxy, when there is one); `client.forwardedFor` lists the
+  `X-Forwarded-For` entries (at most 5, each cleaned and cut to 64 characters) exactly as the proxy or
+  caller sent them: the app does not verify them. `requestId` matches the `X-Request-Id` response header
+  and the access log of your gateway. Manifest contents are never logged;
 - the ClusterRole receives write verbs only when `write.enabled` is set, and the chart refuses to render
   write mode without authentication.
 
@@ -466,8 +532,17 @@ deployment needs something different.
 - Error responses carry a short message and a stable `code`, never exception text, kubeconfig details,
   Prometheus URLs or group lists. Details are logged on the server. For apply and delete failures the
   response includes the apiserver's `reason` and `message`.
+- Every response carries an `X-Request-Id` header. A request's own `X-Request-Id` is kept when it is a
+  short safe token (1 to 64 characters of `A-Z a-z 0-9 . _ -`) and replaced by a generated id otherwise.
+  The id appears in the audit line and in the server log lines for blocked and failed requests.
+- `/api/me` does not disclose `AUTH_ALLOWED_GROUPS` to callers who are not signed in (`allowedGroups`
+  is empty). A signed-in user who is not allowed still gets the list, so the UI can say which groups
+  grant access.
 - `kind`, `name`, `namespace` and metrics `keys` parameters are validated against Kubernetes naming rules.
 - `/api/refresh` invalidates the cache at most once per second.
+- The request tester validates every input (see its limits) and never sends traffic. Regular expressions
+  from route objects are run in a short-lived child process with time, CPU and count limits, so a
+  catastrophic pattern cannot stall the server.
 - The Prometheus label for the request path is the matched route template, so random URLs cannot create
   unlimited metric series.
 - Dependencies are pinned with hashes (`code/requirements.txt`) and the base image is pinned by digest.
@@ -510,9 +585,28 @@ read from the cached client at scrape time:
 | `gatewayapi_ui_http_requests_total` | `method`, `path`, `status` | requests; `path` is the route template or `other` |
 | `gatewayapi_ui_http_request_duration_seconds` | `method`, `path` | request latency |
 
+By default `/metrics` is served on the main port, the one the chart's HTTPRoute and Ingress send user
+traffic to. `--set metrics.separatePort=true` (env `METRICS_PORT`, port `metrics.port`, default `8081`)
+serves `/metrics` and `/healthz` on a second container port and Service port that the route and
+Ingress never reference; the main port then answers `404` for `/metrics`. The ServiceMonitor follows
+the port in use and the chart's NetworkPolicy opens it. Probes keep using the main port (which still
+serves `/healthz`); point them at `port: metrics` if you want them off it too. The second listener
+serves nothing else and is not counted in the request metrics. The default changes in the next major
+version.
+
 Example alerts: `sum(gatewayapi_routes{health="error"}) > 0`, and
 `gatewayapi_resource_readable == 0` for a dashboard that has lost a permission. With the Prometheus Operator, enable the
 ServiceMonitor with `--set metrics.serviceMonitor.enabled=true`.
+
+`--set metrics.prometheusRule.enabled=true` renders a PrometheusRule with three alerts, scoped to the
+release's Service and namespace and aggregated across replicas. `for`, `severity`, `labels` and
+`extraRules` are configurable under `metrics.prometheusRule`.
+
+| Alert | Fires when |
+|---|---|
+| `GatewayApiUiScrapeFailing` | `gatewayapi_scrape_ok` is 0: the dashboard cannot read the apiserver |
+| `GatewayApiGatewaysInError` | any Gateway has `health="error"` |
+| `GatewayApiRoutesInError` | any route has `health="error"` (one alert per route type) |
 
 ## API
 
@@ -520,14 +614,16 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/me` | identity, `allowed`, `canWrite`, logout path |
+| `GET /api/me` | identity, `allowed`, `canWrite`, logout path; `allowedGroups` is empty for callers who are not signed in |
 | `GET /api/context` | connection mode, context, Kubernetes version, effective write state |
 | `GET /api/overview`, `/api/graph` | overview and topology (optional `namespace`) |
 | `GET /api/routes`, `/api/gateways`, `/api/gatewayclasses`, `/api/policies` | filterable, sortable lists, see below |
-| `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health` (and `listenerConditions` for Gateways) |
+| `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health`, `stale`, `generation` and `observedGeneration` (and `listenerConditions` for Gateways, `unreportedParents` for routes) |
 | `GET /api/capabilities` | what the cluster serves: `bundle` (installed Gateway API version and channel, read from the CRD annotations; `null` when the CRDs cannot be read), `upstreamRelease` (the release the `channel` field refers to, currently v1.7.0), and per kind `version` (first served version found by probing, `null` when the CRD is missing or unreadable), `servedVersions` and `installedChannel` (from the CRD; `null` when unreadable), `channel` (`standard` for Gateway API kinds in the upstream release, `implementation` for Envoy Gateway / AI Gateway kinds); plus each GatewayClass's `supportedFeatures` |
 | `GET /api/related?kind=&name=&namespace=` | neighbours with health. A backend carries a `note` when its state is "Service not found" (health `error`) or "Services could not be listed" (health `unknown`) |
 | `GET /api/diagnostics` | per resource the dashboard lists: `state` (`ok`, `absent`, `forbidden`, `error`, `unknown`), `version` (served version, `null` if absent), `listAllowed` (`true`, `false`, or `null` when unknown), `lastSuccess`, `lastError` (`class`, HTTP `status`, time), `failingScopes`, and for a forbidden resource `rule` / `ruleYaml`; plus `summary` and `missingRulesYaml`, the rules to add to the ClusterRole. Probes with a one-item read, cached for `CACHE_TTL_SECONDS`. Same access as the other read endpoints |
+| `GET /api/trace?host=&path=&method=&scheme=&port=&header=Name:Value` | the request tester: every Gateway, listener and route considered with its verdict and reason, the winning rule, its backends (weight, share, ready endpoints) and the policies in effect, see below |
+| `GET /api/conflicts?namespace=&type=` | conflicting and shadowed routes and overlapping listeners (findings with both objects, a stable `id` and the winner), see below. The same findings are folded into `/api/overview` (`problems`, `conflicts`), `/api/routes` (a `conflicts` count per route) and `/api/object` (`conflicts` for routes and Gateways) |
 | `GET /api/metrics/routes`, `/api/metrics/route`, `/api/metrics/check` | Prometheus-backed route metrics and diagnostics |
 | `POST /api/apply`, `DELETE /api/object` | write mode only. `POST /api/apply?dryRun=true` has the apiserver validate the manifest (server-side dry run) and changes nothing; it needs the same authorization and is audit-logged with a `(dry-run)` verb suffix |
 | `POST /api/refresh` | drop the server-side cache (rate limited) |
@@ -556,7 +652,62 @@ server, from the cached lists (no extra apiserver calls). All parameters are opt
 Every list response carries `counts: {all, error, warn, unknown, ok}`, computed over the `namespace`, `type`
 and `q` scope **before** the status filter (so filter chips can show how many of each exist), and `total`,
 the number of items after all filters. Items carry `health` and `createdAt` (RFC 3339, from
-`metadata.creationTimestamp`). Pagination applies after filtering and sorting.
+`metadata.creationTimestamp`), plus `generation`, `observedGeneration` and `stale` (and `unreportedParents`
+on routes). A stale item that would be `ok` is reported as `unknown`. Pagination applies after filtering and sorting.
+
+### Request tester endpoint
+
+`GET /api/trace` judges a described request against the cached objects of the whole cluster (the
+namespace filter does not apply) and sends no traffic. It needs the same authentication and group
+authorization as every other `/api/*` endpoint. Invalid input is `400` with `code: invalid_parameter`
+and `detail: "invalid <parameter>"`.
+
+| Parameter | Meaning and limits |
+|---|---|
+| `host` | required; a hostname (the port of a `host:port` is ignored, as the specification says), at most 253 characters |
+| `path` | default `/`; must start with `/`, printable ASCII without spaces or `#`, at most 2048 characters. A `?query` part is parsed (at most 100 parameters) |
+| `method` | default `GET`; one of GET, HEAD, POST, PUT, DELETE, CONNECT, OPTIONS, TRACE, PATCH |
+| `scheme` | `http` (default) or `https`; selects HTTP or HTTPS listeners |
+| `port` | optional listener port, 1 to 65535; without it every port is considered |
+| `header` | repeatable `Name:Value`, at most 20, name at most 100 characters (token characters), value at most 1024 printable ASCII characters. `Content-Type: application/grpc` makes it a gRPC request, which is matched against GRPCRoutes only |
+
+The response has `outcome` (`matched`, `no_rule`, `no_route`, `no_listener`, `no_gateway`), a `summary`,
+`approximate`, `notes`, and per Gateway: its `listeners` (verdict `candidate` or `rejected` with a `code`
+and `reason`), its `routes` (verdict `winner`, `outranked`, `no_match`, `not_evaluated` or `rejected`
+with a `reason`; rule and match checks for attached routes) and the `winner` (listener, route, rule,
+`precedence` values, `backends`, `filters`, `policies`). `otherRoutes` lists routes whose parent Gateway
+does not exist. Regular expressions run in a short-lived child process (`python -I -S`) with a 0.1 s
+timer per expression, a 1.5 s limit per request, at most 200 expressions and 512 characters per pattern;
+a pattern that exceeds a limit is reported as not evaluated.
+
+### Conflicts endpoint
+
+`GET /api/conflicts` analyses the whole cluster from the cached objects and writes nothing. It needs
+the same authentication and group authorization as every other `/api/*` endpoint. `namespace` and `type`
+only narrow what is returned (a finding is kept when it names an object of that namespace); an unknown
+`type` is `400` with `code: invalid_parameter`. The response has `findings`, `counts` (`total`,
+`byType`, `bySeverity`), `truncated`, `skippedListeners`, `limits` and `types`. Each finding has a stable `id`, a
+`type`, `severity` (`warn`, or `info` for an allowed listener overlap), `title`, `message`, `gateway`, `listeners`, `hostnames`, `objects`
+(`kind`, `namespace`, `name`, `rule` and `match` as 0-based indexes, and a `role`: `winner`, `loser`,
+`shadowed`, `shadowing`, `claims`, `listener`), `tester` (the `/api/trace` parameters of a request that
+demonstrates it, or `null`) and, for listeners, `controller` with the agreement between the dashboard and
+the controller's `Conflicted` condition (`agree`, `dashboard_only`, `controller_only`).
+
+| Type | Meaning |
+|---|---|
+| `identical_match` | two rules on routes attached to the same listener with the same route hostname and the same match; `tieBreak` says which wins and why |
+| `shadowed_rule` | a rule whose every match is lost to matches of other rules; narrow by design, see above |
+| `cross_namespace_hostname` | one route hostname claimed by routes of two or more namespaces on a listener |
+| `listener_overlap` | listeners of one Gateway on the same port: `conflict: true` (severity `warn`) for the same protocol and hostname or incompatible protocols (HTTPS and TLS may share a port); an overlap of hostnames that the specification allows is `conflict: false` with severity `info` (it stays in this endpoint only, and is not a problem, not counted in the overview or the badges) unless the controller reports it as `Conflicted=True`, which is a `warn` disagreement. Also reported alone when the controller says `Conflicted=True` and the dashboard finds no cause |
+| `too_many_routes` | the listener has more attached routes than the limit, so its routes were not compared |
+
+Limits: at most 2,000 attached routes are checked per listener (more produces one `too_many_routes`
+finding), at most 1,000 findings are returned (`truncated` counts the rest), a hostname claim names at
+most 10 routes and a shadowed rule at most 5 shadowing rules. Matching is linear in the number of
+matches (canonical keys in a dictionary), so 2,000 routes on one listener are analysed in well under a
+second. Routes that omit `hostnames` are grouped apart from routes that name the listener's hostname,
+and a wildcard hostname is a different group from an exact one: the specification ranks the more
+specific hostname before any match is looked at, so those rules never compete.
 
 ## Troubleshooting
 
