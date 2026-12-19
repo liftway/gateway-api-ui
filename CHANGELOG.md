@@ -17,6 +17,15 @@ All notable changes to this project are documented here. The format follows
   `re` in a bounded child process and marked approximate.
 - `GET /api/trace?host=&path=&method=&scheme=&port=&header=Name:Value`, with the same authentication and
   validation as the other endpoints (limits are in the README).
+- Conflicting and shadowed routes: identical matches (the specification's tie-break names the winner), rules
+  that can never be selected, hostnames claimed by routes of different namespaces, and overlapping or
+  conflicting listeners of one Gateway cross-checked with the controller's `Conflicted` condition. Shown in
+  Problems as warnings (with their own explanations), as a badge on the Routes list, and as a Conflicts block
+  in the route and Gateway detail panel that links the other object and opens the Request tester with a
+  request that demonstrates it. A listener with more than 2,000 attached routes is not checked and says so.
+- `GET /api/conflicts?namespace=&type=` (same authentication and validation as the other endpoints). The
+  findings are also in `/api/overview` (`problems`, `conflicts`), a `conflicts` count on `/api/routes` items
+  and `conflicts` in `/api/object` for routes and Gateways.
 - Additive fields: `allowedKinds` on Gateway listeners and `name` and `matchSpecs` (structured matches) on
   route rules.
 

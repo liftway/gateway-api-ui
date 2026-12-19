@@ -367,6 +367,37 @@ function gatewayUI() {
     testerRouteHref(r) { return '#/routes/' + encodeURIComponent(r.namespace) + '/' + encodeURIComponent(r.name) + (r.kind !== 'HTTPRoute' ? '?kind=' + encodeURIComponent(r.kind) : ''); },
     testerGatewayHref(g) { return '#/gateways/' + encodeURIComponent(g.namespace) + '/' + encodeURIComponent(g.name); },
     testerShare(b) { return b.weight === 0 ? '0%' : (b.share + '%'); },
+    // ---- conflicts (GET /api/conflicts; findings arrive with /api/object, /api/overview and /api/routes) ----
+    CONFLICT_LABEL: { identical_match: 'Identical match', shadowed_rule: 'Shadowed rule', cross_namespace_hostname: 'Shared hostname',
+                      listener_overlap: 'Listener overlap', too_many_routes: 'Too many routes' },
+    conflictLabel(f) { return f.type === 'listener_overlap' && f.conflict ? 'Listener conflict' : (this.CONFLICT_LABEL[f.type] || f.type); },
+    conflictExplain(f) {
+      const code = { identical_match: 'IdenticalMatch', shadowed_rule: 'ShadowedRule', cross_namespace_hostname: 'SharedHostname',
+                     too_many_routes: 'TooManyRoutes' }[f.type] || (f.conflict || f.reason === 'ControllerOnly' ? 'ListenerConflict' : 'ListenerOverlap');
+      return this.explainKey(code);
+    },
+    conflictRuleText(o) { return o.rule === null || o.rule === undefined ? '' : 'rule ' + (o.rule + 1) + (o.ruleName ? ' (' + o.ruleName + ')' : ''); },
+    conflictRole(o) { return { winner: 'wins', loser: 'ignored', shadowing: 'takes the request', shadowed: 'never selected', claims: 'claims the hostname', listener: 'listener' }[o.role] || ''; },
+    conflictTesterHref(f) {
+      const t = f.tester;
+      if (!t) return '';
+      const q = new URLSearchParams();
+      q.set('host', t.host);
+      if (t.path && t.path !== '/') q.set('path', t.path);
+      if (t.method && t.method !== 'GET') q.set('method', t.method);
+      if (t.scheme && t.scheme !== 'http') q.set('scheme', t.scheme);
+      if (t.port) q.set('port', String(t.port));
+      for (const h of (t.headers || [])) q.append('header', h);
+      return '#/tester?' + q.toString();
+    },
+    conflictControllerText(f) {
+      const c = f.controller;
+      if (!c) return '';
+      const l = Object.entries(c.listeners || {}).map(([n, v]) => n + ': ' + v).join('; ');
+      const verdict = { agree: 'The controller agrees.', dashboard_only: 'Dashboard and controller disagree: the controller does not report this conflict.',
+                        controller_only: 'Dashboard and controller disagree: the controller reports a conflict the dashboard does not find.' }[c.agreement] || '';
+      return 'Controller: ' + l + '. ' + verdict;
+    },
     testerEndpoints(b) { return b.readyEndpoints === null || b.readyEndpoints === undefined ? '?' : b.readyEndpoints; },
 
     // ---- Learn guide (module lives in code/static/learn/) ----
@@ -826,7 +857,7 @@ function gatewayUI() {
       const db = window.GATEWAY_REASONS || {};
       const e = db[key];
       if (!e) return null;
-      return { ...e, href: '#/learn/troubleshooting/' + this.kebab(key) };
+      return { ...e, href: e.href || '#/learn/troubleshooting/' + this.kebab(key) };
     },
     explain(reason) {
       if (!reason) return null;
@@ -887,7 +918,7 @@ function gatewayUI() {
       if (!['summary', 'metrics', 'related', 'yaml'].includes(keepTab)) keepTab = 'summary';
       const win = this.drawer.charts ? this.drawer.charts.window : 30;
       const sameObj = this.drawer.open && this.drawer.name === o.name && this.drawer.namespace === (o.namespace || '');
-      this.drawer = { open: true, tab: keepTab, kind: o.kind, name: o.name, namespace: o.namespace || '', yaml: '', raw: null, loading: true, error: '', health: sameObj ? this.drawer.health : '', related: [], relatedLoading: true,
+      this.drawer = { open: true, tab: keepTab, kind: o.kind, name: o.name, namespace: o.namespace || '', yaml: '', raw: null, loading: true, error: '', health: sameObj ? this.drawer.health : '', related: [], relatedLoading: true, conflicts: [],
                       charts: { loading: false, window: win, loaded: false, rps: [], p95Ms: [], errorRate: [], hover: {} } };
       const token = this._drawerToken = (this._drawerToken || 0) + 1;
       if (keepTab === 'metrics') this.loadCharts();
@@ -907,7 +938,7 @@ function gatewayUI() {
         return;
       }
       this.drawer.kind = found.kind;
-      this.drawer.raw = found.d.raw; this.drawer.yaml = found.d.yaml;
+      this.drawer.raw = found.d.raw; this.drawer.yaml = found.d.yaml; this.drawer.conflicts = found.d.conflicts || [];
       // prefer the health the backend computed; fall back to a client-side estimate on older backends
       this.drawer.health = found.d.health || this.rowHealth(found.kind, o) || this.drawerHealth();
       this.drawer.loading = false;

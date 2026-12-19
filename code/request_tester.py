@@ -4,8 +4,8 @@ A pure module over the view models of `model.py` (gateways from `gateway_view`, 
 from `route_view`, policies from `policy_view`) plus three plain lookups (namespace
 labels, services, ready endpoint counts). It performs no I/O and sends no traffic: the
 request is only described, and every Gateway, listener and route is judged against it.
-Issue #18 (conflicting and shadowed routes) reuses `hostname_intersection`,
-`host_matches`, `match_http` and `match_grpc` from here.
+Issue #18 (conflicting and shadowed routes, conflicts.py) reuses `hostname_intersection`,
+`attach_static`, `static_rank` and `_epoch` from here.
 
 Specification followed: Gateway API v1.7.0 (gateway-api.sigs.k8s.io, API specification,
 `apis/v1` types of that tag), quoted where it matters:
@@ -523,6 +523,32 @@ def match_grpc(spec: dict, req: Request, rx: _Rx) -> MatchResult:
 # Listener and route attachment
 # ---------------------------------------------------------------------------
 
+def static_rank(spec: dict, grpc: bool = False) -> tuple:
+    """The rank `match_http` / `match_grpc` give a match that matches, computed without a request.
+
+    Used by the conflict finder (conflicts.py), which compares matches with each other.
+    Header and query counts are the entries with a distinct name (later duplicates are
+    ignored), as in `_kv_checks`.
+    """
+    def distinct(items: list[dict], fold: bool) -> int:
+        return len({(i.get("name") or "").lower() if fold else (i.get("name") or "") for i in items or []})
+
+    if grpc:
+        meth = spec.get("method") or {}
+        s_len, m_len = (len(meth.get("service") or ""), len(meth.get("method") or "")) if meth else (0, 0)
+        return (s_len, m_len, distinct(spec.get("headers"), True))
+    path = spec.get("path") or {"type": "PathPrefix", "value": "/"}
+    ptype, pval = path.get("type") or "PathPrefix", path.get("value") or "/"
+    if ptype == "Exact":
+        rank_t, rank_l = 3, len(pval)
+    elif ptype == "RegularExpression":
+        rank_t, rank_l = 2, len(pval)
+    else:
+        rank_t, rank_l = 1, len(pval.rstrip("/") or "/")
+    return (rank_t, rank_l, 1 if spec.get("method") else 0, distinct(spec.get("headers"), True),
+            distinct(spec.get("queryParams"), False))
+
+
 def _epoch(ts: str | None) -> float:
     if not ts:
         return float("inf")  # Choice: a route without a creation time ranks as the newest
@@ -598,6 +624,26 @@ def _attempt(gw: dict, lst: dict, cand: tuple[bool, str, str], route: dict, pref
     ok, _code, why = cand
     if not ok:
         return _Attach(lst, 0, "listener_rejected", f"listener {lst.get('name')}: {why}")
+    static = attach_static(gw, lst, route, pref, ns_labels)
+    if static.rank != 7 or not static.hostnames:
+        return static  # rejected earlier, or the route has no hostnames and takes the listener's
+    matching = [h for h in static.hostnames if host_matches(h, req.host)]
+    if not matching:
+        return _Attach(lst, 6, "host_not_matching",
+                       f"host {req.host} matches none of the route hostnames ({', '.join(static.hostnames)})",
+                       approximate=static.approximate)
+    return _Attach(lst, 7, "attached", f"hostname {', '.join(matching)} intersects the listener; {static.reason}",
+                   matching, static.approximate)
+
+
+def attach_static(gw: dict, lst: dict, route: dict, pref: dict,
+                  ns_labels: dict[str, dict[str, str]] | None) -> _Attach:
+    """The request-independent part of attachment, shared with the conflict finder (conflicts.py).
+
+    Rank 7 means attached: `hostnames` then holds the route hostnames that intersect the
+    listener's (empty when the route has no hostnames and takes the listener's), and `reason`
+    holds the namespace verdict. Ranks 1 to 5 are the first failed step, as in `_attempt`.
+    """
     section = pref.get("sectionName")
     if section and section != lst.get("name"):
         return _Attach(lst, 1, "section_mismatch", f"parentRef sectionName {section!r} selects another listener than {lst.get('name')!r}")
@@ -617,11 +663,7 @@ def _attempt(gw: dict, lst: dict, cand: tuple[bool, str, str], route: dict, pref
     if not inter:
         return _Attach(lst, 5, "no_hostname_intersection",
                        f"none of the route hostnames ({', '.join(rhosts)}) intersects the listener hostname {lhost}: the route is not Accepted", approximate=approx)
-    matching = [h for h in inter if host_matches(h, req.host)]
-    if not matching:
-        return _Attach(lst, 6, "host_not_matching",
-                       f"host {req.host} matches none of the route hostnames ({', '.join(inter)})", approximate=approx)
-    return _Attach(lst, 7, "attached", f"hostname {', '.join(matching)} intersects the listener; {ns_reason}", matching, approx)
+    return _Attach(lst, 7, "attached", ns_reason, inter, approx)
 
 
 # ---------------------------------------------------------------------------

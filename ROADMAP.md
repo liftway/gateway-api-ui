@@ -62,10 +62,13 @@ a statement of intent, not a promise of dates.
 
 - Request tester: given host, path, method, headers, scheme and port, show which listener, route, rule and
   backend answer, and why the others lose (Gateway API v1.7.0 precedence; regular expressions approximate).
+- Conflicting and shadowed routes: identical matches, rules that can never be selected, hostnames shared by
+  namespaces and overlapping listeners, with both objects linked in Problems, the Routes list and the detail
+  panel (cross-checked with the controller's `Conflicted` condition).
 
 ## Next
 
-- **Debugging depth**: conflicting or duplicate hostnames and listener conflicts; cross-namespace
+- **Debugging depth**: cross-namespace
   `ReferenceGrant` validation ("does this route actually have permission?"); per-object event
   timeline; more "why is this broken?" explanations (the common reasons are covered today).
 - **Live updates**: `watch`-based updates instead of polling.

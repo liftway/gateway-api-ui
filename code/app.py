@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import auth
+import conflicts
 import metrics
 import model
 import prom
@@ -393,6 +394,26 @@ def create_app(settings: Settings | None = None,
         return out
 
 
+    # Conflict findings span the whole cluster (a namespace filter only narrows what is shown).
+    # The analysis is memoised on the identity of the cached lists, which the kube client
+    # replaces when its cache expires; holding the lists keeps their ids from being reused.
+    cx: dict = {"key": None, "refs": None, "value": None}
+
+    def _conflicts(k: KubeClient) -> dict:
+        gws_raw = k.list_gateway("gateways")
+        raw = [k.list_gateway(ROUTE_KINDS[t]) for t in ("http", "grpc")]
+        labels = k.namespace_labels()
+        key = (id(gws_raw), id(raw[0]), id(raw[1]), id(labels))
+        if cx["key"] == key:
+            return cx["value"]
+        gws = [model.gateway_view(o) for o in gws_raw]
+        rts = [model.route_view(o, t) for t, items in zip(("http", "grpc"), raw, strict=True) for o in items]
+        value = conflicts.analyze(gws, rts, labels)
+        value["byObject"] = conflicts.by_object(value["findings"])
+        cx.update(key=key, refs=(gws_raw, raw, labels), value=value)
+        return value
+
+
     def _route_matches(r: dict, ql: str) -> bool:
         hay = " ".join([
             r.get("name") or "", r.get("namespace") or "",
@@ -424,6 +445,9 @@ def create_app(settings: Settings | None = None,
         if q and q.strip():
             ql = q.strip().lower()
             items = [r for r in items if _route_matches(r, ql)]
+        by_obj = _conflicts(k)["byObject"]
+        for r in items:
+            r["conflicts"] = len(by_obj.get(f"{r['kind']}/{r['namespace']}/{r['name']}", ()))
         return shape_list(items, lq, None, limit, offset, default_sort=lambda xs: sorted(
             xs, key=lambda r: ((r.get("namespace") or ""), r.get("name") or "")))
 
@@ -458,6 +482,21 @@ def create_app(settings: Settings | None = None,
                     # additive: full condition detail (incl. message and listener)
                     "details": details[:5],
                 })
+        cfx = _conflicts(k)
+        by_key = {f"{p['kind']}/{p.get('namespace')}/{p['name']}": p for p in problems}
+        for okey, found in sorted(cfx["byObject"].items()):
+            kind, pns, pname = okey.split("/", 2)
+            if ns and pns != ns:
+                continue
+            details = conflicts.problem_details(found, okey)
+            have = by_key.get(okey)
+            if have is None:
+                have = by_key[okey] = {"kind": kind, "name": pname, "namespace": pns, "health": "warn",
+                                       "reasons": [], "details": []}
+                problems.append(have)
+            have["reasons"] = (have["reasons"] + [model.problem_reason(d) for d in details])[:3]
+            have["details"] = have["details"] + details[:5]
+            have["details"] = have["details"][:8]
         problems.sort(key=lambda p: rank[p["health"]])  # stable: error, warn, unknown
 
         route_by_type: dict[str, int] = {}
@@ -475,6 +514,7 @@ def create_app(settings: Settings | None = None,
             "routesByType": route_by_type,
             "health": {"gateways": tally(gws), "routes": tally(rts)},
             "problems": problems[:50],
+            "conflicts": {**cfx["counts"], "truncated": cfx["truncated"]},
         }
 
 
@@ -522,6 +562,33 @@ def create_app(settings: Settings | None = None,
                            services=k.list_services(), endpoints=k.endpoint_counts(), policies=pols)
 
     # ---------------------------------------------------------------------
+    # conflicting and shadowed routes (code/conflicts.py)
+    # ---------------------------------------------------------------------
+
+    @app.get("/api/conflicts")
+    def route_conflicts(namespace: str | None = Depends(ns_param),
+                        type: str | None = Query(default=None, max_length=40)):
+        """Findings across the routes of each listener: identical matches, shadowed rules,
+        hostnames claimed by several namespaces, overlapping listeners, listeners too big to check.
+
+        Analysed over the whole cluster; `namespace` and `type` only narrow what is returned
+        (a finding is kept when it names an object of that namespace).
+        """
+        if type is not None and type not in conflicts.TYPES:
+            raise _invalid("type")
+        ns = _ns(namespace)
+        res = _conflicts(kube())
+        found = [f for f in res["findings"]
+                 if (type is None or f["type"] == type)
+                 and (ns is None or any(o["namespace"] == ns for o in f["objects"]))]
+        counts: dict[str, int] = {}
+        for f in found:
+            counts[f["type"]] = counts.get(f["type"], 0) + 1
+        return {"findings": found, "counts": {"total": len(found), "byType": counts},
+                "truncated": res["truncated"], "skippedListeners": res["skippedListeners"],
+                "limits": res["limits"], "types": list(conflicts.TYPES)}
+
+    # ---------------------------------------------------------------------
     # detail (raw object + yaml)
     # ---------------------------------------------------------------------
 
@@ -547,7 +614,11 @@ def create_app(settings: Settings | None = None,
                 else:
                     meta.pop("annotations", None)
                 view = {**o, "metadata": meta}
+                okey = f"{kind}/{m.get('namespace')}/{name}"
+                found = (_conflicts(k)["byObject"].get(okey, ())
+                         if kind in ("Gateway", "HTTPRoute", "GRPCRoute") else ())
                 return {"raw": view, "yaml": yaml.safe_dump(view, sort_keys=False, allow_unicode=True),
+                    "conflicts": [conflicts.slim(f, okey) for f in found],
                     **model.object_health(kind, o)}
         raise ApiError(404, "object not found", "not_found")
 

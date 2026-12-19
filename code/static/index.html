@@ -291,7 +291,7 @@
                                 <p class="explain-h" x-text="r.text"></p>
                                 <p><b>What it means:</b> <span x-text="r.exp.summary"></span></p>
                                 <p><b>Usual fix:</b> <span x-text="r.exp.fix"></span></p>
-                                <a class="text-link" :href="r.exp.href" @click.stop>Learn more</a>
+                                <a class="text-link" :href="r.exp.href" @click.stop x-text="r.exp.linkText || 'Learn more'"></a>
                               </div>
                             </template>
                             <p x-show="!problemRows(p).some(x=>x.exp)" class="hint">No ready-made explanation for this reason yet. The controller's message above is the best lead.</p>
@@ -457,6 +457,8 @@
                   <td>
                     <a class="cell-link" :href="objHref(row)"><span class="cell-title trunc trunc-name" :title="row.name" x-text="row.name"></span></a>
                     <span class="cell-sub ns-sub" x-text="row.namespace"></span>
+                    <a class="tag warn conflict-badge" :href="objHref(row)" x-show="row.o.conflicts" :title="'This route conflicts with another object. Open it to see which.'"
+                       :aria-label="row.o.conflicts + (row.o.conflicts === 1 ? ' conflict' : ' conflicts') + ' for ' + row.name"><span class="icon icon-sm" style="--icon:url(/icons/triangle-alert.svg)" aria-hidden="true"></span><span x-text="row.o.conflicts + (row.o.conflicts === 1 ? ' conflict' : ' conflicts')"></span></a>
                     <span class="mx show-lt-xl" x-show="ctx.metricsEnabled && mxState(row.o)==='data'">
                       <span><b>RPS</b><span x-text="fmtRpsNum(routeMx(row.o)?.rps ?? 0)"></span></span>
                       <span><b>p95</b><span x-text="fmtLatency(routeMx(row.o)?.p95Ms ?? 0)"></span></span>
@@ -902,6 +904,38 @@
                   </div>
                 </template>
                 <p class="hint" style="margin:.5rem 0 0" x-show="!l.conds.length">No conditions reported for this listener.</p>
+              </div>
+            </template>
+          </div>
+        </template>
+        <template x-if="drawer.conflicts && drawer.conflicts.length">
+          <div>
+            <div class="section-heading section-gap"><h2>Conflicts</h2><span x-text="drawer.conflicts.length"></span></div>
+            <template x-for="f in drawer.conflicts" :key="f.id">
+              <div class="listener-card conflict-card">
+                <div class="listener-head">
+                  <span class="hs" data-h="warn" aria-hidden="true"></span>
+                  <strong x-text="conflictLabel(f)"></strong>
+                  <span class="muted grow" x-text="'Gateway ' + f.gateway + ' · listener ' + f.listeners.join(', ')"></span>
+                </div>
+                <p class="cond-msg" x-text="f.message"></p>
+                <ul class="conflict-objs">
+                  <template x-for="(o,oi) in f.others" :key="oi">
+                    <li>
+                      <span class="tag" x-text="o.kind"></span>
+                      <a class="text-link" :href="objHref(o)" x-text="o.namespace + '/' + o.name"></a>
+                      <span class="muted" x-text="[conflictRuleText(o), conflictRole(o)].filter(Boolean).join(' · ')"></span>
+                      <span class="muted" x-show="o.listener" x-text="'listener ' + o.listener"></span>
+                    </li>
+                  </template>
+                </ul>
+                <p class="hint" x-show="f.moreObjects" x-text="'and ' + f.moreObjects + ' more'"></p>
+                <p class="hint" x-show="f.controller" x-text="conflictControllerText(f)"></p>
+                <div class="explain" x-show="conflictExplain(f)">
+                  <p><b>What it means:</b> <span x-text="conflictExplain(f)?.summary"></span></p>
+                  <p><b>Usual fix:</b> <span x-text="conflictExplain(f)?.fix"></span></p>
+                  <a class="text-link" :href="f.tester ? conflictTesterHref(f) : conflictExplain(f)?.href" x-text="f.tester ? 'Reproduce it in the Request tester' : (conflictExplain(f)?.linkText || 'Learn more')"></a>
+                </div>
               </div>
             </template>
           </div>
