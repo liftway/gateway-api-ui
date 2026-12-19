@@ -58,14 +58,21 @@ a statement of intent, not a promise of dates.
 - Official provider logos (Envoy, Cilium, Istio, Contour) and Lucide icon files.
 - List filtering by status, sorting and shareable URLs; docked detail panel; topology controls.
 
+### 2.3 (in progress)
+
+- Request tester: given host, path, method, headers, scheme and port, show which listener, route, rule and
+  backend answer, and why the others lose (Gateway API v1.7.0 precedence; regular expressions approximate).
+- Conflicting and shadowed routes: identical matches, rules that can never be selected, hostnames shared by
+  namespaces and overlapping listeners, with both objects linked in Problems, the Routes list and the detail
+  panel (cross-checked with the controller's `Conflicted` condition).
+
 ## Next
 
-- **Debugging depth**: conflicting or duplicate hostnames and listener conflicts; cross-namespace
+- **Debugging depth**: cross-namespace
   `ReferenceGrant` validation ("does this route actually have permission?", which would also let the
   listener certificate view check a certificate in another namespace; it is "Not checked" today); per-object event
   timeline; more "why is this broken?" explanations (the common reasons are covered today).
 - **Live updates**: `watch`-based updates instead of polling.
-- **Request-path tester**: given host, path and method, show which listener, route and backend match.
 - **Deep links** to Hubble, Grafana or Kiali for the selected route.
 - **ListenerSet support.** ListenerSets (standard channel since Gateway API v1.7) let other teams attach
   listeners to a Gateway. They are detected today (capabilities, read-only RBAC) but have no list, detail
@@ -78,6 +85,16 @@ a statement of intent, not a promise of dates.
 - **Browser and assistive-technology verification.** The interface has been tested in Chromium only
   (Firefox and Safari are untested) and has not been tested with a screen reader.
 - **Chart as an OCI artifact** on GHCR in addition to the GitHub Pages repository.
+
+## Planned default change (next major)
+
+Two opt-in chart values from 2.x become the default in the next major version, with a migration note
+in its release notes (changing them in 2.x would break existing installs):
+
+- `metrics.separatePort=true`: `/metrics` moves off the user-facing port. Scrape configs that use the
+  main port must switch to the `metrics` Service port.
+- `networkPolicy.strict=true`: header mode trusts only `networkPolicy.from`; installs that rely on
+  same-namespace trust must name their proxy there.
 
 ## Left out on purpose (for now)
 

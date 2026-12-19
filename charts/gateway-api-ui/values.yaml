@@ -3,9 +3,12 @@ replicaCount: 1
 image:
   repository: ghcr.io/liftway/gateway-api-ui
   pullPolicy: IfNotPresent
-  # Overrides the image tag whose default is the chart appVersion. Pin a digest
-  # for reproducible deployments, e.g. tag: "2.2.0@sha256:<digest>".
+  # Overrides the image tag whose default is the chart appVersion.
   tag: ""
+  # Pin the image for reproducible deployments: when set (sha256:<64 hex>), the image
+  # is referenced as repository@digest and tag is ignored. Take the digest from the
+  # release notes or from `cosign verify`.
+  digest: ""
 
 imagePullSecrets: []
 nameOverride: ""
@@ -126,6 +129,19 @@ auth:
     nameClaim: name
     usernameClaim: preferred_username
     emailClaim: email
+    # Optional. Path inside the container to a PEM CA bundle used to verify the identity
+    # provider's TLS certificate when it is issued by a private CA (default: public CAs
+    # only). The file must exist in the container: mount it with extraVolumes /
+    # extraVolumeMounts. TLS verification cannot be turned off. Example with a ConfigMap:
+    #   extraVolumes:
+    #     - name: idp-ca
+    #       configMap: {name: idp-ca}
+    #   extraVolumeMounts:
+    #     - name: idp-ca
+    #       mountPath: /etc/idp-ca
+    #       readOnly: true
+    #   auth.jwt.jwksCaFile: /etc/idp-ca/ca.crt
+    jwksCaFile: ""
     # Accepted signature algorithms (asymmetric only). Empty = RS256/384/512, ES256/384/512.
     algorithms: []
 
@@ -159,6 +175,13 @@ networkPolicy:
     #       app.kubernetes.io/name: prometheus
   # Also allow traffic from other pods in this release's namespace.
   allowSameNamespace: true
+  # Opt-in tighter trust for auth.mode=headers (the next major will make this the
+  # default). When true, same-namespace trust is switched off whatever
+  # allowSameNamespace says, so a pod next to the dashboard cannot present identity
+  # headers, and `from` MUST name the proxy: the render fails when it is empty.
+  # Remember to add your Prometheus namespace to `from` if it scrapes the pod.
+  # Has no effect with auth.mode=jwt.
+  strict: false
 
 extraEnv: []
   # - name: KUBE_CONTEXT
@@ -188,9 +211,18 @@ service:
   type: ClusterIP
   port: 80
 
-# Prometheus metrics are always served at /metrics on the http port. Enable the
-# ServiceMonitor if you run the Prometheus Operator.
+# Prometheus metrics are served at /metrics on the http port by default, which is the
+# same port the HTTPRoute / Ingress send user traffic to. Enable the ServiceMonitor
+# and the PrometheusRule if you run the Prometheus Operator.
 metrics:
+  # Opt-in (the next major will make this the default): serve /metrics and /healthz on
+  # a second container and Service port that the HTTPRoute / Ingress never reference.
+  # The main port then answers 404 for /metrics. The ServiceMonitor follows the port.
+  # Add the port to your own scrape config or NetworkPolicy peers as needed; the
+  # chart's NetworkPolicy opens it too. Probes keep using the main port (/healthz is
+  # served there as well); you may point them at `port: metrics`.
+  separatePort: false
+  port: 8081
   serviceMonitor:
     enabled: false
     interval: 30s
@@ -200,6 +232,14 @@ metrics:
     labels: {}
     relabelings: []
     metricRelabelings: []
+  # Alerts on the gatewayapi_* gauges: scrape failing, Gateways in error, Routes in
+  # error. Expressions are scoped to this release's Service (job) and namespace.
+  prometheusRule:
+    enabled: false
+    labels: {}        # e.g. the label your Prometheus selects rules by
+    for: 10m
+    severity: warning
+    extraRules: []    # additional rules appended to the group, as is
 
 # Plain Ingress (optional). For Gateway API clusters prefer httpRoute below.
 ingress:
@@ -253,6 +293,27 @@ autoscaling:
   targetCPUUtilizationPercentage: 80
   # targetMemoryUtilizationPercentage: 80
 
+# Keeps voluntary disruptions (node drains) from taking every replica. Only useful
+# with more than one replica or the HPA.
+podDisruptionBudget:
+  enabled: false
+  # Set exactly one. With a single replica, maxUnavailable: 1 keeps node drains possible.
+  minAvailable: null
+  maxUnavailable: 1
+
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# Spread replicas across nodes or zones. Passed to the pod spec unchanged.
+topologySpreadConstraints: []
+  # - maxSkew: 1
+  #   topologyKey: kubernetes.io/hostname
+  #   whenUnsatisfiable: ScheduleAnyway
+  #   labelSelector:
+  #     matchLabels:
+  #       app.kubernetes.io/name: gateway-api-ui
+  #       app.kubernetes.io/instance: gateway-api-ui
+
+# PriorityClass of the pod, e.g. system-cluster-critical. Empty = cluster default.
+priorityClassName: ""

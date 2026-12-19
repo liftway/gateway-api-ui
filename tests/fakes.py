@@ -107,6 +107,9 @@ class FakeKube:
     def list_namespaces(self):
         return ["team-a"]
 
+    def namespace_labels(self):
+        return {"team-a": {"kubernetes.io/metadata.name": "team-a"}}
+
     def list_services(self, namespace=None):
         return {"team-a/svc": {"type": "ClusterIP", "clusterIP": "10.0.0.1",
                                "ports": [{"name": "http", "port": 80}]}}

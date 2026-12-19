@@ -31,7 +31,7 @@ function gatewayUI() {
     SHORTCUTS: [
       { title: 'Go to', items: [
         { k: ['g', 'o'], d: 'Overview' }, { k: ['g', 't'], d: 'Topology' }, { k: ['g', 'c'], d: 'Gateway Classes' }, { k: ['g', 'g'], d: 'Gateways' },
-        { k: ['g', 'r'], d: 'Routes' }, { k: ['g', 'p'], d: 'Policies' }, { k: ['g', 'd'], d: 'Diagnostics' }, { k: ['g', 'l'], d: 'Gateway API guide' } ] },
+        { k: ['g', 'r'], d: 'Routes' }, { k: ['g', 'p'], d: 'Policies' }, { k: ['g', 'd'], d: 'Diagnostics' }, { k: ['g', 'q'], d: 'Request tester' }, { k: ['g', 'l'], d: 'Gateway API guide' } ] },
       { title: 'Lists', items: [
         { k: ['/'], d: 'Focus the list filter' }, { k: ['↑'], d: 'Previous row (table focused)' },
         { k: ['↓'], d: 'Next row (table focused)' }, { k: ['Enter'], d: 'Open the selected row' }, { k: ['Esc'], d: 'Close the detail panel' } ] },
@@ -68,6 +68,8 @@ function gatewayUI() {
     shortcuts: { open: false },
     chord: false,
     learn: { topic: '', anchor: '', mounted: false, missing: false },
+    // Request tester: the form mirrors the hash (#/tester?host=&path=&method=&scheme=&port=&header=Name:Value)
+    tester: { host: '', path: '/', method: 'GET', scheme: 'http', port: '', headers: [], busy: false, error: '', result: null, ran: '', open: {} },
 
     ctx: { connected: false },
     me: { authEnabled: false, authenticated: true, allowed: true, name: '', email: '', username: '', groups: [], allowedGroups: [], logoutUrl: '/logout' },
@@ -102,7 +104,7 @@ function gatewayUI() {
 
     hoverId: null,
     related: new Set(),
-    drawer: { open: false, tab: 'summary', kind: '', name: '', namespace: '', yaml: '', raw: null, loading: false, error: '', health: '', related: [], relatedIncomplete: [], relatedLoading: false,
+    drawer: { open: false, tab: 'summary', kind: '', name: '', namespace: '', yaml: '', raw: null, loading: false, error: '', health: '', stale: false, generation: null, observedGeneration: null, unreportedParents: [], related: [], relatedIncomplete: [], relatedLoading: false,
               charts: { loading: false, window: 30, loaded: false, rps: [], p95Ms: [], errorRate: [], hover: {} } },
     routeMetrics: {},
     routeMetricsLoaded: false,
@@ -166,7 +168,7 @@ function gatewayUI() {
     countText(k) { return this.countsReady ? (this.counts[k] ?? 0) : ''; },
 
     // ---- hash routing: #/<view>[/<namespace>/<name>][?kind=&tab=&status=&q=&sort=&type=] ----
-    VIEWS: ['overview', 'topology', 'gatewayclasses', 'gateways', 'routes', 'policies', 'ai', 'diagnostics', 'learn'],
+    VIEWS: ['overview', 'topology', 'diagnostics', 'tester', 'gatewayclasses', 'gateways', 'routes', 'policies', 'ai', 'learn'],
     VIEW_OF_KIND: { GatewayClass: 'gatewayclasses', Gateway: 'gateways', HTTPRoute: 'routes', GRPCRoute: 'routes', TLSRoute: 'routes', TCPRoute: 'routes',
       AIGatewayRoute: 'ai', SecurityPolicy: 'policies', ClientTrafficPolicy: 'policies', BackendTrafficPolicy: 'policies', BackendSecurityPolicy: 'policies' },
     parseHash() {
@@ -192,6 +194,7 @@ function gatewayUI() {
         sort: { key: ['name', 'namespace', 'status', 'age'].includes(sortParts[0]) ? sortParts[0] : 'status', dir: sortParts[1] === 'desc' ? 'desc' : 'asc' },
         type: ['http', 'grpc', 'tls', 'tcp'].includes(type) ? type : 'all',
         learn: view === 'learn' ? { topic: seg[1] || '', anchor: seg.slice(2).join('/') } : null,
+        tester: view === 'tester' ? q : null,
       };
     },
     // list state mirrors the URL: a nav link without params resets filters
@@ -250,6 +253,7 @@ function gatewayUI() {
     },
     afterRoute(r, focusIt) {
       if (r.view === 'learn') this.mountLearn(r);
+      if (r.view === 'tester') this.testerFromHash(r.tester);
       if (r.view === 'topology') this.afterGraphChange();
       if (!r.obj) return;
       this.selKey = this.keyOf(r.obj);
@@ -270,6 +274,7 @@ function gatewayUI() {
         overview: ['Dashboard', 'Overview', 'Health of your gateways and routes at a glance.', null],
         topology: ['Dashboard', 'Topology', 'How classes, gateways, routes and backends connect.', null],
         diagnostics: ['Dashboard', 'Diagnostics', 'What this dashboard is allowed to read in the cluster, resource by resource.', null],
+        tester: ['Dashboard', 'Request tester', 'Describe a request and see which listener, route and backend would answer it. Nothing is sent.', null],
         gatewayclasses: ['Resources', 'Gateway Classes', 'Controllers registered in the cluster.', this.viewLoaded.gatewayclasses ? (this.listAll('gatewayclasses') ?? this.counts.gatewayClasses) : null],
         gateways: ['Resources', 'Gateways', 'Listeners, addresses and their attached routes.', this.viewLoaded.gateways ? (this.listAll('gateways') ?? this.counts.gateways) : null],
         routes: ['Resources', 'Routes', 'HTTP, gRPC, TLS and TCP routes and where they point.', this.viewLoaded.routes ? (this.listAll('routes') ?? this.counts.routes) : null],
@@ -325,11 +330,109 @@ function gatewayUI() {
     diagItems() { return (this.diag.data && this.diag.data.items) || []; },
     diagRuleLines() { const y = this.diag.data && this.diag.data.missingRulesYaml; return y ? y.replace(/\n$/, '').split('\n') : []; },
     diagProblems() { return this.diagItems().filter(i => i.state === 'forbidden' || i.state === 'error').length; },
-    condHealth(c) { return c.status === 'True' ? 'ok' : (c.status === 'False' ? 'error' : 'unknown'); },
+    // Negative-polarity conditions (code/model.py NEGATIVE_CONDITIONS): True is the problem, False is healthy.
+    NEG_CONDITIONS: ['Conflicted', 'Detached', 'OverlappingTLSConfig', 'PartiallyInvalid'],
+    condNegative(c) { return this.NEG_CONDITIONS.includes(c.type); },
+    condBad(c) { return this.condNegative(c) ? c.status !== 'False' : c.status !== 'True'; },
+    condIsProblem(c) { return this.condNegative(c) ? c.status === 'True' : c.status === 'False'; },
+    condHealth(c) {
+      if (this.condNegative(c)) return c.status === 'False' ? 'ok' : (c.status === 'True' ? 'warn' : 'unknown');
+      return c.status === 'True' ? 'ok' : (c.status === 'False' ? 'error' : 'unknown');
+    },
     openSidebar() {
       this.sidebarOpen = true;
       this.$nextTick(() => { const a = document.querySelector('#sidebar .nav.active, #sidebar .brand'); a && a.focus(); });
     },
+
+    // ---- Request tester (GET /api/trace; the matching logic lives in code/request_tester.py) ----
+    TESTER_METHODS: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT'],
+    testerQuery() {
+      const f = this.tester, q = new URLSearchParams();
+      q.set('host', f.host.trim());
+      if (f.path.trim() && f.path.trim() !== '/') q.set('path', f.path.trim());
+      if (f.method !== 'GET') q.set('method', f.method);
+      if (f.scheme !== 'http') q.set('scheme', f.scheme);
+      if (String(f.port).trim()) q.set('port', String(f.port).trim());
+      for (const h of f.headers) if (h.n.trim()) q.append('header', h.n.trim() + ':' + h.v.trim());
+      return q;
+    },
+    testerFromHash(q) {
+      const f = this.tester;
+      if (!q || !q.get('host')) {
+        // plain #/tester: keep what the user typed, drop a stale result of another request
+        if (!q || ![...q.keys()].length) { f.result = null; f.error = ''; f.ran = ''; }
+        return;
+      }
+      f.host = q.get('host') || ''; f.path = q.get('path') || '/'; f.method = this.TESTER_METHODS.includes(q.get('method')) ? q.get('method') : 'GET';
+      f.scheme = q.get('scheme') === 'https' ? 'https' : 'http'; f.port = q.get('port') || '';
+      f.headers = q.getAll('header').slice(0, 20).map(x => { const i = x.indexOf(':'); return { n: i < 0 ? x : x.slice(0, i), v: i < 0 ? '' : x.slice(i + 1).trim() }; });
+      const sig = this.testerQuery().toString();
+      if (sig !== f.ran) this.runTester();
+    },
+    testerSubmit() {
+      const f = this.tester;
+      if (!f.host.trim()) { f.error = 'Enter a host, for example app.example.com.'; f.result = null; return; }
+      const hash = '#/tester?' + this.testerQuery().toString();
+      if (location.hash === hash) this.runTester(); else location.hash = hash;
+    },
+    async runTester() {
+      const f = this.tester, sig = this.testerQuery().toString();
+      f.busy = true; f.error = ''; f.ran = sig;
+      try { f.result = await this.api('/api/trace?' + sig); f.open = {}; }
+      catch (e) { f.result = null; f.error = String(e.message || e); }
+      finally { f.busy = false; }
+    },
+    testerAddHeader() { if (this.tester.headers.length < 20) this.tester.headers.push({ n: '', v: '' }); },
+    testerReset() { this.tester = { ...this.tester, host: '', path: '/', method: 'GET', scheme: 'http', port: '', headers: [], error: '', result: null, ran: '' }; if (location.hash !== '#/tester') location.hash = '#/tester'; },
+    testerCopyLink() { this.copy(location.origin + location.pathname + '#/tester?' + this.testerQuery().toString(), 'Link copied'); },
+    // outcome and verdict wording; the server sends stable codes, this maps them to badges
+    TESTER_OUTCOME: { matched: ['ok', 'Matched'], no_rule: ['error', '404: no rule matches'], no_route: ['error', '404: no route attached'],
+                      no_listener: ['error', 'No listener accepts it'], no_gateway: ['unknown', 'No Gateways'] },
+    testerOutcome(o) { return (this.TESTER_OUTCOME[o] || ['unknown', o || ''])[0]; },
+    testerOutcomeLabel(o) { return (this.TESTER_OUTCOME[o] || ['unknown', o || ''])[1]; },
+    TESTER_VERDICT: { winner: ['ok', 'Winner'], candidate: ['ok', 'Accepts the request'], outranked: ['warn', 'Matches, outranked'],
+                      no_match: ['error', 'No rule matches'], rejected: ['unknown', 'Rejected'], not_evaluated: ['unknown', 'Not evaluated'] },
+    testerVerdictClass(v) { return (this.TESTER_VERDICT[v] || ['unknown'])[0]; },
+    testerVerdictLabel(v) { return (this.TESTER_VERDICT[v] || ['unknown', v])[1]; },
+    testerGateways() { const r = this.tester.result; return r ? (r.gateways || []).filter(g => g.outcome !== 'no_listener' || (r.gateways || []).length === 1) : []; },
+    testerHiddenGateways() { const r = this.tester.result; return r ? (r.gateways || []).filter(g => g.outcome === 'no_listener' && (r.gateways || []).length > 1) : []; },
+    testerKey(g) { return g.namespace + '/' + g.name; },
+    testerToggle(k) { this.tester.open = { ...this.tester.open, [k]: !this.tester.open[k] }; },
+    testerRouteHref(r) { return '#/routes/' + encodeURIComponent(r.namespace) + '/' + encodeURIComponent(r.name) + (r.kind !== 'HTTPRoute' ? '?kind=' + encodeURIComponent(r.kind) : ''); },
+    testerGatewayHref(g) { return '#/gateways/' + encodeURIComponent(g.namespace) + '/' + encodeURIComponent(g.name); },
+    testerShare(b) { return b.weight === 0 ? '0%' : (b.share + '%'); },
+    // ---- conflicts (GET /api/conflicts; findings arrive with /api/object, /api/overview and /api/routes) ----
+    CONFLICT_LABEL: { identical_match: 'Identical match', shadowed_rule: 'Shadowed rule', cross_namespace_hostname: 'Shared hostname',
+                      listener_overlap: 'Listener overlap', too_many_routes: 'Too many routes' },
+    conflictLabel(f) { return f.type === 'listener_overlap' && f.conflict ? 'Listener conflict' : (this.CONFLICT_LABEL[f.type] || f.type); },
+    conflictExplain(f) {
+      const code = { identical_match: 'IdenticalMatch', shadowed_rule: 'ShadowedRule', cross_namespace_hostname: 'SharedHostname',
+                     too_many_routes: 'TooManyRoutes' }[f.type] || (f.conflict || f.reason === 'ControllerOnly' ? 'ListenerConflict' : 'ListenerOverlap');
+      return this.explainKey(code);
+    },
+    conflictRuleText(o) { return o.rule === null || o.rule === undefined ? '' : 'rule ' + (o.rule + 1) + (o.ruleName ? ' (' + o.ruleName + ')' : ''); },
+    conflictRole(o) { return { winner: 'wins', loser: 'ignored', shadowing: 'takes the request', shadowed: 'never selected', claims: 'claims the hostname', listener: 'listener' }[o.role] || ''; },
+    conflictTesterHref(f) {
+      const t = f.tester;
+      if (!t) return '';
+      const q = new URLSearchParams();
+      q.set('host', t.host);
+      if (t.path && t.path !== '/') q.set('path', t.path);
+      if (t.method && t.method !== 'GET') q.set('method', t.method);
+      if (t.scheme && t.scheme !== 'http') q.set('scheme', t.scheme);
+      if (t.port) q.set('port', String(t.port));
+      for (const h of (t.headers || [])) q.append('header', h);
+      return '#/tester?' + q.toString();
+    },
+    conflictControllerText(f) {
+      const c = f.controller;
+      if (!c) return '';
+      const l = Object.entries(c.listeners || {}).map(([n, v]) => n + ': ' + v).join('; ');
+      const verdict = { agree: 'The controller agrees.', dashboard_only: 'Dashboard and controller disagree: the controller does not report this conflict.',
+                        controller_only: 'Dashboard and controller disagree: the controller reports a conflict the dashboard does not find.' }[c.agreement] || '';
+      return 'Controller: ' + l + '. ' + verdict;
+    },
+    testerEndpoints(b) { return b.readyEndpoints === null || b.readyEndpoints === undefined ? '?' : b.readyEndpoints; },
 
     // ---- Learn guide (module lives in code/static/learn/) ----
     learnCtx() {
@@ -763,7 +866,7 @@ function gatewayUI() {
       const defs = [
         { key: 'error', label: 'Errors', hint: 'Traffic is failing or a resource was rejected' },
         { key: 'warn', label: 'Warnings', hint: 'Working, but degraded' },
-        { key: 'unknown', label: 'Unknown', hint: 'No controller has reported a status yet' },
+        { key: 'unknown', label: 'Unknown', hint: 'Not confirmed by a controller for the current spec' },
       ];
       return defs.map(d => ({ ...d, items: p.filter(x => x.health === d.key) })).filter(g => g.items.length);
     },
@@ -793,6 +896,7 @@ function gatewayUI() {
     reasonToken(t) {
       const s = String(t || '');
       if (/^no parent status/i.test(s)) return 'No parent status';
+      if (/^stale status/i.test(s)) return 'Stale status';
       const m = s.match(/([A-Za-z]+)\)?\s*$/);
       return m ? m[1] : s;
     },
@@ -801,12 +905,13 @@ function gatewayUI() {
       const db = window.GATEWAY_REASONS || {};
       const e = db[key];
       if (!e) return null;
-      return { ...e, href: e.guide === false ? null : '#/learn/troubleshooting/' + this.kebab(key) };
+      return { ...e, href: e.guide === false ? null : (e.href || '#/learn/troubleshooting/' + this.kebab(key)) };
     },
     explain(reason) {
       if (!reason) return null;
       const r = String(reason);
       if (/^no parent status/i.test(r)) return this.explainKey('No parent status');
+      if (/^stale status/i.test(r)) return this.explainKey('Stale status');
       return this.explainKey(r);
     },
 
@@ -862,7 +967,7 @@ function gatewayUI() {
       if (!['summary', 'metrics', 'related', 'yaml'].includes(keepTab)) keepTab = 'summary';
       const win = this.drawer.charts ? this.drawer.charts.window : 30;
       const sameObj = this.drawer.open && this.drawer.name === o.name && this.drawer.namespace === (o.namespace || '');
-      this.drawer = { open: true, tab: keepTab, kind: o.kind, name: o.name, namespace: o.namespace || '', yaml: '', raw: null, loading: true, error: '', health: sameObj ? this.drawer.health : '', certificates: {}, related: [], relatedIncomplete: [], relatedLoading: true,
+      this.drawer = { open: true, tab: keepTab, kind: o.kind, name: o.name, namespace: o.namespace || '', yaml: '', raw: null, loading: true, error: '', health: sameObj ? this.drawer.health : '', stale: false, generation: null, observedGeneration: null, unreportedParents: [], certificates: {}, related: [], relatedIncomplete: [], relatedLoading: true, conflicts: [],
                       charts: { loading: false, window: win, loaded: false, rps: [], p95Ms: [], errorRate: [], hover: {} } };
       const token = this._drawerToken = (this._drawerToken || 0) + 1;
       if (keepTab === 'metrics') this.loadCharts();
@@ -883,9 +988,14 @@ function gatewayUI() {
       }
       this.drawer.kind = found.kind;
       this.drawer.raw = found.d.raw; this.drawer.yaml = found.d.yaml;
-      this.drawer.certificates = found.d.certificates || {};
+      this.drawer.certificates = found.d.certificates || {}; this.drawer.conflicts = found.d.conflicts || [];
       // prefer the health the backend computed; fall back to a client-side estimate on older backends
       this.drawer.health = found.d.health || this.rowHealth(found.kind, o) || this.drawerHealth();
+      // status freshness, computed by the backend (absent on older backends)
+      this.drawer.stale = !!found.d.stale;
+      this.drawer.generation = found.d.generation ?? null;
+      this.drawer.observedGeneration = found.d.observedGeneration ?? null;
+      this.drawer.unreportedParents = found.d.unreportedParents || [];
       this.drawer.loading = false;
       this.api('/api/related?' + found.base)
         .then(d => { if (this._drawerToken === token) { this.drawer.related = d.items; this.drawer.relatedIncomplete = d.incomplete || []; } })
@@ -904,11 +1014,12 @@ function gatewayUI() {
       return ((raw.spec || {}).listeners || []).map(l => {
         const s = st[l.name] || {};
         const conds = (s.conditions || []);
-        const bad = conds.some(c => c.status === 'False');
+        const bad = conds.some(c => !this.condNegative(c) && this.condIsProblem(c));
+        const warn = conds.some(c => this.condNegative(c) && this.condIsProblem(c));
         const unk = !conds.length || conds.some(c => c.status === 'Unknown');
         return { name: l.name, protocol: l.protocol, port: l.port, hostname: l.hostname || '',
                  attachedRoutes: s.attachedRoutes ?? 0, conds, certs: (this.drawer.certificates || {})[l.name] || [],
-                 health: bad ? 'error' : (unk ? 'unknown' : 'ok') };
+                 health: bad ? 'error' : (warn ? 'warn' : (unk ? 'unknown' : 'ok')) };
       });
     },
     // ---- listener certificates (read from cert-manager Certificate objects, never Secrets) ----
@@ -940,7 +1051,7 @@ function gatewayUI() {
       }
       const c = this.drawerCondList();
       if (!c.length) return 'unknown';
-      const bad = c.filter(x => x.status === 'False');
+      const bad = c.filter(x => this.condIsProblem(x));
       if (!bad.length) return 'ok';
       return bad.some(x => /Accepted|ResolvedRefs|Programmed/.test(x.type)) ? 'error' : 'warn';
     },
@@ -1621,7 +1732,7 @@ function gatewayUI() {
       if (this.dialogOpen()) return;
       if (this.chord) {
         this.chord = false; clearTimeout(this._chordT);
-        const go = { o: 'overview', t: 'topology', g: 'gateways', r: 'routes', p: 'policies', d: 'diagnostics', l: 'learn', c: 'gatewayclasses' }[e.key.toLowerCase()];
+        const go = { o: 'overview', t: 'topology', g: 'gateways', r: 'routes', p: 'policies', d: 'diagnostics', l: 'learn', c: 'gatewayclasses', q: 'tester' }[e.key.toLowerCase()];
         if (go) { e.preventDefault(); location.hash = '#/' + go; }
         return;
       }

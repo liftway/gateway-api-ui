@@ -180,4 +180,5 @@ def test_no_extra_apiserver_calls(client, make):
     orig = make.kube.list_gateway
     make.kube.list_gateway = lambda plural, namespace=None: calls.append(plural) or orig(plural, namespace)
     client.get("/api/routes?status=error,warn&sort=age&order=desc")
-    assert sorted(calls) == ["grpcroutes", "httproutes", "tcproutes", "tlsroutes"]   # one cached read per kind
+    # one cached read per kind, plus the Gateways and HTTP/GRPC routes again for the conflict badge (#18)
+    assert sorted(calls) == ["gateways", "grpcroutes", "grpcroutes", "httproutes", "httproutes", "tcproutes", "tlsroutes"]
