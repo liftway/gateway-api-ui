@@ -759,6 +759,24 @@
             </div>
           </div>
         </template>
+        <div class="cond" x-show="drawer.stale">
+          <span class="hs" :data-h="'unknown'" aria-hidden="true"></span>
+          <div style="min-width:0">
+            <div class="cond-head"><strong>Stale status</strong></div>
+            <div class="cond-msg" x-text="'The controller has not processed generation '+drawer.generation+' of this object. The conditions above are for generation '+drawer.observedGeneration+'.'"></div>
+            <div class="explain"><p><b>What it means:</b> <span x-text="explainKey('Stale status')?.summary"></span></p><p><b>Usual fix:</b> <span x-text="explainKey('Stale status')?.fix"></span></p><a class="text-link" :href="explainKey('Stale status')?.href">Learn more</a></div>
+          </div>
+        </div>
+        <template x-for="p in drawer.unreportedParents" :key="(p.kind||'')+'/'+(p.namespace||'')+'/'+p.name+'/'+(p.sectionName||'')">
+          <div class="cond">
+            <span class="hs" :data-h="'unknown'" aria-hidden="true"></span>
+            <div style="min-width:0">
+              <div class="cond-head"><strong>No parent status</strong><span class="cond-reason" x-text="(p.kind||'Gateway')+' '+p.namespace+'/'+p.name"></span></div>
+              <div class="cond-msg">No controller has reported a status for this parent, although other parents of the route did.</div>
+              <div class="explain"><p><b>What it means:</b> <span x-text="explainKey('No parent status')?.summary"></span></p><p><b>Usual fix:</b> <span x-text="explainKey('No parent status')?.fix"></span></p><a class="text-link" :href="explainKey('No parent status')?.href">Learn more</a></div>
+            </div>
+          </div>
+        </template>
         <div class="cond" x-show="!drawerCondList().length && drawer.kind.endsWith('Route')">
           <span class="hs" :data-h="'unknown'" aria-hidden="true"></span>
           <div>

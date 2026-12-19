@@ -139,6 +139,17 @@
       note: 'In the dev cluster the route old-admin shows this: its parentRef names a Gateway that is not there.'
     },
     {
+      id: 'stale-status', stage: 3, kind: 'std', sees: { text: '404 Not Found', code: 404 },
+      symptoms: ['404'],
+      title: 'The status is older than the spec',
+      reason: 'status.observedGeneration < metadata.generation', ctype: 'none',
+      cond: [],
+      why: 'Every condition carries observedGeneration, the metadata.generation the controller last processed. When it is lower than the object\'s own generation, the controller has not seen the latest edit, so the conditions describe the previous version. A new path or hostname may still answer 404 because the proxy runs the old configuration.',
+      fix: ['Wait a few seconds and read the status again: a busy controller catches up.', 'If it stays behind, check that the controller is running and reconciling (its logs and restarts).', 'Check that the gatewayClassName or parentRefs still point at something that controller owns.'],
+      confirm: ['kubectl -n internal-tools get httproute old-admin -o jsonpath=\'{.metadata.generation}\'', 'kubectl -n internal-tools get httproute old-admin -o jsonpath=\'{range .status.parents[*].conditions[*]}{.type} observedGeneration={.observedGeneration}{"\\n"}{end}\''],
+      note: 'Older controllers do not set observedGeneration. The dashboard does not judge those conditions.'
+    },
+    {
       id: 'no-route-match', stage: 3, kind: 'std', sees: { text: '404 Not Found', code: 404 },
       symptoms: ['404'],
       title: 'No rule matches the request',

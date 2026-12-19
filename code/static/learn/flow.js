@@ -230,12 +230,13 @@
       hop(2, 3, L.req, 'req', 'The route is attached to this listener through parentRefs, and the listener\'s allowedRoutes lets it in.', null);
       var matchText = { http: 'The route matches host shop.example.com and path prefix /orders. The most specific matching rule wins.', https: 'The route matches host shop.example.com and path prefix /orders. The most specific matching rule wins.',
         grpc: 'The GRPCRoute matches the host and the method shop.Orders/GetOrder.', tls: 'The TLSRoute matches the SNI name db.example.com.', tcp: 'The TCPRoute has no match rules. Every connection on this listener goes to its backend.' }[S.proto];
-      if (failStage === 3 && (cause.id === 'no-matching-listener-hostname' || cause.id === 'not-allowed-by-listeners' || cause.id === 'no-matching-parent' || cause.id === 'no-parent-status' || cause.id === 'no-route-match' || cause.id === 'unsupported-value')) {
+      if (failStage === 3 && (cause.id === 'no-matching-listener-hostname' || cause.id === 'not-allowed-by-listeners' || cause.id === 'no-matching-parent' || cause.id === 'no-parent-status' || cause.id === 'stale-status' || cause.id === 'no-route-match' || cause.id === 'unsupported-value')) {
         var why = {
           'no-matching-listener-hostname': 'The route hostnames do not overlap with the listener hostname, so the route was never attached. The proxy has no route for this request.',
           'not-allowed-by-listeners': 'The listener\'s allowedRoutes does not allow routes from this namespace, so the route was never attached.',
           'no-matching-parent': 'The route\'s parentRef names a listener (sectionName or port) that does not exist, so the route was never attached.',
           'no-parent-status': 'No controller owns the Gateway in parentRefs, so the route was never programmed anywhere.',
+          'stale-status': 'The controller has not processed the latest edit of the route, so the proxy still runs the previous configuration.',
           'no-route-match': 'The route is attached, but no rule matches this request (path, headers, method or host).',
           'unsupported-value': 'The controller does not support a value in the route, so it rejected the rule.'
         }[cause.id];
