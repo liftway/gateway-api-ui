@@ -4,7 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 2.3.0 - 2026-12-19
+
+A request tester, a conflict finder for routes and listeners, a Diagnostics view that tells "not allowed"
+from "nothing there", listener certificate expiry from cert-manager (without reading Secrets), stale status
+detection, a richer audit line and more chart controls. No breaking changes and no configuration is
+required: the stricter chart settings (`networkPolicy.strict`, `metrics.separatePort`) are opt-in. With your
+own ClusterRole, add the read rule for `certificates.cert-manager.io` to see certificate expiry (see Added).
 
 ### Added
 
@@ -94,6 +100,7 @@ All notable changes to this project are documented here. The format follows
   when the kind could not be read, instead of a plain "object not found".
 - In an empty state caused by data that could not be read ("Nothing could be shown", and the same in
   Topology) the button is now "Open Diagnostics" instead of "Read the guide".
+- Runtime dependency `fastapi` 0.165.2 → 0.168.3.
 
 ### Fixed
 
