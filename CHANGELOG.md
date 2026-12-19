@@ -29,6 +29,12 @@ All notable changes to this project are documented here. The format follows
 - Additive fields: `allowedKinds` on Gateway listeners and `name` and `matchSpecs` (structured matches) on
   route rules.
 
+### Fixed
+
+- Negative-polarity conditions (`Conflicted`, `Detached`, `OverlappingTLSConfig` on Gateways and listeners,
+  `PartiallyInvalid` on routes) were read with the wrong sign: the healthy `Conflicted=False` showed as a
+  warning and `Conflicted=True` was not flagged. `True` is now the problem and `False` is healthy.
+
 ## 2.2.0 - 2026-12-08
 
 Official logos for four more gateway controllers, and a single release workflow. No breaking changes

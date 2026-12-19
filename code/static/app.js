@@ -304,7 +304,15 @@ function gatewayUI() {
       return p ? p.key : 'generic';
     },
     healthLabel(h) { return HEALTH_LABEL[h] || 'Unknown'; },
-    condHealth(c) { return c.status === 'True' ? 'ok' : (c.status === 'False' ? 'error' : 'unknown'); },
+    // Negative-polarity conditions (code/model.py NEGATIVE_CONDITIONS): True is the problem, False is healthy.
+    NEG_CONDITIONS: ['Conflicted', 'Detached', 'OverlappingTLSConfig', 'PartiallyInvalid'],
+    condNegative(c) { return this.NEG_CONDITIONS.includes(c.type); },
+    condBad(c) { return this.condNegative(c) ? c.status !== 'False' : c.status !== 'True'; },
+    condIsProblem(c) { return this.condNegative(c) ? c.status === 'True' : c.status === 'False'; },
+    condHealth(c) {
+      if (this.condNegative(c)) return c.status === 'False' ? 'ok' : (c.status === 'True' ? 'warn' : 'unknown');
+      return c.status === 'True' ? 'ok' : (c.status === 'False' ? 'error' : 'unknown');
+    },
     openSidebar() {
       this.sidebarOpen = true;
       this.$nextTick(() => { const a = document.querySelector('#sidebar .nav.active, #sidebar .brand'); a && a.focus(); });
@@ -959,11 +967,12 @@ function gatewayUI() {
       return ((raw.spec || {}).listeners || []).map(l => {
         const s = st[l.name] || {};
         const conds = (s.conditions || []);
-        const bad = conds.some(c => c.status === 'False');
+        const bad = conds.some(c => !this.condNegative(c) && this.condIsProblem(c));
+        const warn = conds.some(c => this.condNegative(c) && this.condIsProblem(c));
         const unk = !conds.length || conds.some(c => c.status === 'Unknown');
         return { name: l.name, protocol: l.protocol, port: l.port, hostname: l.hostname || '',
                  attachedRoutes: s.attachedRoutes ?? 0, conds,
-                 health: bad ? 'error' : (unk ? 'unknown' : 'ok') };
+                 health: bad ? 'error' : (warn ? 'warn' : (unk ? 'unknown' : 'ok')) };
       });
     },
     drawerHealth() {
@@ -973,7 +982,7 @@ function gatewayUI() {
       }
       const c = this.drawerCondList();
       if (!c.length) return 'unknown';
-      const bad = c.filter(x => x.status === 'False');
+      const bad = c.filter(x => this.condIsProblem(x));
       if (!bad.length) return 'ok';
       return bad.some(x => /Accepted|ResolvedRefs|Programmed/.test(x.type)) ? 'error' : 'warn';
     },

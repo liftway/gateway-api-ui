@@ -890,12 +890,12 @@
                   <span class="muted grow" x-text="l.attachedRoutes+(l.attachedRoutes===1?' route':' routes')"></span>
                 </div>
                 <template x-for="c in l.conds" :key="c.type">
-                  <div class="cond" :class="c.status!=='True' && 'cond-bad'">
+                  <div class="cond" :class="condBad(c) && 'cond-bad'">
                     <span class="hs" :data-h="condHealth(c)" aria-hidden="true"></span>
                     <div style="min-width:0">
                       <div class="cond-head"><strong x-text="c.type"></strong><span class="cond-reason" x-text="c.reason"></span></div>
-                      <div class="cond-msg" x-show="c.status!=='True' && c.message" x-text="c.message"></div>
-                      <div class="explain" x-show="c.status!=='True' && explain(c.reason)">
+                      <div class="cond-msg" x-show="condBad(c) && c.message" x-text="c.message"></div>
+                      <div class="explain" x-show="condBad(c) && explain(c.reason)">
                         <p><b>What it means:</b> <span x-text="explain(c.reason)?.summary"></span></p>
                         <p><b>Usual fix:</b> <span x-text="explain(c.reason)?.fix"></span></p>
                         <a class="text-link" :href="explain(c.reason)?.href">Learn more</a>
@@ -947,7 +947,7 @@
             <div style="min-width:0">
               <div class="cond-head"><strong x-text="c.type"></strong><span class="cond-reason" x-text="c.reason"></span></div>
               <div class="cond-msg" x-show="c.message" x-text="c.message"></div>
-              <div class="explain" x-show="c.status!=='True' && explain(c.reason)">
+              <div class="explain" x-show="condBad(c) && explain(c.reason)">
                 <p><b>What it means:</b> <span x-text="explain(c.reason)?.summary"></span></p>
                 <p><b>Usual fix:</b> <span x-text="explain(c.reason)?.fix"></span></p>
                 <a class="text-link" :href="explain(c.reason)?.href">Learn more</a>
