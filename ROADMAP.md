@@ -69,7 +69,8 @@ a statement of intent, not a promise of dates.
 ## Next
 
 - **Debugging depth**: cross-namespace
-  `ReferenceGrant` validation ("does this route actually have permission?"); per-object event
+  `ReferenceGrant` validation ("does this route actually have permission?", which would also let the
+  listener certificate view check a certificate in another namespace; it is "Not checked" today); per-object event
   timeline; more "why is this broken?" explanations (the common reasons are covered today).
 - **Live updates**: `watch`-based updates instead of polling.
 - **Deep links** to Hubble, Grafana or Kiali for the selected route.

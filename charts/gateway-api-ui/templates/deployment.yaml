@@ -54,6 +54,8 @@ spec:
             {{- end }}
             - name: CACHE_TTL_SECONDS
               value: {{ .Values.config.cacheTtlSeconds | quote }}
+            - name: CERT_EXPIRY_WARN_DAYS
+              value: {{ .Values.config.certExpiryWarnDays | int | quote }}
             - name: CLUSTER_NAME
               value: {{ .Values.config.clusterName | default .Release.Name | quote }}
             - name: LOG_LEVEL

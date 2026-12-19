@@ -883,12 +883,14 @@ function gatewayUI() {
           rows.push({
             text: d.type ? (d.listener ? 'listener ' + d.listener + ' · ' : '') + d.type + ': ' + (d.reason || d.status) : (d.reason || 'Condition not met'),
             msg: d.message || '', exp: this.explain(d.reason || d.message),
+            // a row with its own severity (certificate issues) is drawn at that level, whatever the parent's health
+            level: d.severity || p.health,
           });
         }
       } else {
-        for (const t of (p.reasons || [])) rows.push({ text: t, msg: '', exp: this.explain(this.reasonToken(t)) });
+        for (const t of (p.reasons || [])) rows.push({ text: t, msg: '', exp: this.explain(this.reasonToken(t)), level: p.health });
       }
-      if (!rows.length) rows.push({ text: p.health === 'unknown' ? 'Not reported by a controller' : 'Condition not met', msg: '', exp: null });
+      if (!rows.length) rows.push({ text: p.health === 'unknown' ? 'Not reported by a controller' : 'Condition not met', msg: '', exp: null, level: p.health });
       return rows;
     },
     reasonToken(t) {
@@ -903,7 +905,7 @@ function gatewayUI() {
       const db = window.GATEWAY_REASONS || {};
       const e = db[key];
       if (!e) return null;
-      return { ...e, href: e.href || '#/learn/troubleshooting/' + this.kebab(key) };
+      return { ...e, href: e.guide === false ? null : (e.href || '#/learn/troubleshooting/' + this.kebab(key)) };
     },
     explain(reason) {
       if (!reason) return null;
@@ -965,7 +967,7 @@ function gatewayUI() {
       if (!['summary', 'metrics', 'related', 'yaml'].includes(keepTab)) keepTab = 'summary';
       const win = this.drawer.charts ? this.drawer.charts.window : 30;
       const sameObj = this.drawer.open && this.drawer.name === o.name && this.drawer.namespace === (o.namespace || '');
-      this.drawer = { open: true, tab: keepTab, kind: o.kind, name: o.name, namespace: o.namespace || '', yaml: '', raw: null, loading: true, error: '', health: sameObj ? this.drawer.health : '', stale: false, generation: null, observedGeneration: null, unreportedParents: [], related: [], relatedIncomplete: [], relatedLoading: true, conflicts: [],
+      this.drawer = { open: true, tab: keepTab, kind: o.kind, name: o.name, namespace: o.namespace || '', yaml: '', raw: null, loading: true, error: '', health: sameObj ? this.drawer.health : '', stale: false, generation: null, observedGeneration: null, unreportedParents: [], certificates: {}, related: [], relatedIncomplete: [], relatedLoading: true, conflicts: [],
                       charts: { loading: false, window: win, loaded: false, rps: [], p95Ms: [], errorRate: [], hover: {} } };
       const token = this._drawerToken = (this._drawerToken || 0) + 1;
       if (keepTab === 'metrics') this.loadCharts();
@@ -985,7 +987,8 @@ function gatewayUI() {
         return;
       }
       this.drawer.kind = found.kind;
-      this.drawer.raw = found.d.raw; this.drawer.yaml = found.d.yaml; this.drawer.conflicts = found.d.conflicts || [];
+      this.drawer.raw = found.d.raw; this.drawer.yaml = found.d.yaml;
+      this.drawer.certificates = found.d.certificates || {}; this.drawer.conflicts = found.d.conflicts || [];
       // prefer the health the backend computed; fall back to a client-side estimate on older backends
       this.drawer.health = found.d.health || this.rowHealth(found.kind, o) || this.drawerHealth();
       // status freshness, computed by the backend (absent on older backends)
@@ -1015,10 +1018,32 @@ function gatewayUI() {
         const warn = conds.some(c => this.condNegative(c) && this.condIsProblem(c));
         const unk = !conds.length || conds.some(c => c.status === 'Unknown');
         return { name: l.name, protocol: l.protocol, port: l.port, hostname: l.hostname || '',
-                 attachedRoutes: s.attachedRoutes ?? 0, conds,
+                 attachedRoutes: s.attachedRoutes ?? 0, conds, certs: (this.drawer.certificates || {})[l.name] || [],
                  health: bad ? 'error' : (warn ? 'warn' : (unk ? 'unknown' : 'ok')) };
       });
     },
+    // ---- listener certificates (read from cert-manager Certificate objects, never Secrets) ----
+    CERT_STATE: { ok: 'Valid', expiring: 'Expiring soon', expired: 'Expired', not_ready: 'Not ready',
+                  mismatch: 'Hostname mismatch', no_expiry: 'No expiry reported',
+                  no_certificate: 'No Certificate found', no_cert_manager: 'cert-manager not installed',
+                  not_allowed: 'Not allowed', unreadable: 'Could not be read', not_checked: 'Not checked' },
+    CERT_REASON: { expired: 'CertificateExpired', not_ready: 'CertificateNotReady',
+                   expiring: 'CertificateExpiring', mismatch: 'CertificateHostnameMismatch' },
+    certState(s) { return this.CERT_STATE[s] || s; },
+    // the Gateways list cell: the nearest expiry, or why it is unknown
+    certCell(x) {
+      if (!x || !x.summary) return 'Expiry unknown';
+      // not ready / wrong hostname: name the problem, the date is in the tooltip
+      return ['not_ready', 'mismatch'].includes(x.state) ? this.certState(x.state) : x.summary;
+    },
+    certTitle(x) {
+      if (!x) return '';
+      return x.summary ? (this.certState(x.state) + ': ' + x.summary + ' (' + x.listener + ', Secret ' + x.secret + ')')
+                       : (x.reason || this.certState(x.state));
+    },
+    certExplain(c) { const i = (c.issues || [])[0]; return i ? this.explainKey(this.CERT_REASON[i]) : null; },
+    certIssuer(c) { return c.issuer ? (c.issuer.kind + ' ' + c.issuer.name) : '—'; },
+    certNames(c) { return (c.names || []).length ? c.names.join(', ') : '—'; },
     drawerHealth() {
       if (this.drawer.kind === 'Gateway') {
         const ls = this.gatewayListeners();

@@ -109,6 +109,10 @@ Fail the render for unsafe or inconsistent combinations.
 {{- if not (has (.Values.auth.mode | default "headers") (list "headers" "jwt")) -}}
 {{- fail (printf "auth.mode must be 'headers' or 'jwt', got %q" (toString .Values.auth.mode)) -}}
 {{- end -}}
+{{- $days := toString .Values.config.certExpiryWarnDays -}}
+{{- if or (not (regexMatch "^[0-9]+$" $days)) (lt (int $days) 1) (gt (int $days) 3650) -}}
+{{- fail (printf "config.certExpiryWarnDays must be a whole number of days from 1 to 3650, got %q" $days) -}}
+{{- end -}}
 {{- if and .Values.write.enabled (not .Values.auth.enabled) (not .Values.write.allowUnauthenticated) -}}
 {{- fail "write.enabled=true requires auth.enabled=true. Without authentication anyone who can reach the Service could modify Gateway API objects. Set write.allowUnauthenticated=true only for a throw-away cluster." -}}
 {{- end -}}

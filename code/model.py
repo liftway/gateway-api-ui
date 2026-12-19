@@ -260,6 +260,10 @@ def gateway_view(obj: dict) -> dict:
             "protocol": ls.get("protocol"),
             "tlsMode": tls.get("mode"),
             "tlsRefs": [r.get("name") for r in (tls.get("certificateRefs") or [])],
+            # Secret references of a listener that terminates TLS (see certs.py)
+            "certificateRefs": [{"group": r.get("group") or "", "kind": r.get("kind") or "Secret",
+                                 "name": r.get("name"), "namespace": r.get("namespace")}
+                                for r in (tls.get("certificateRefs") or []) if r.get("name")],
             "allowedRoutes": (ls.get("allowedRoutes") or {}).get("namespaces", {}),
             # additive: allowedRoutes.kinds as {group, kind} (empty = decided by the protocol)
             "allowedKinds": [{"group": k.get("group") or "gateway.networking.k8s.io", "kind": k.get("kind")}

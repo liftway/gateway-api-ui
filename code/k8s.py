@@ -36,6 +36,7 @@ EXACT_READS_AFTER_INVALIDATE = 10.0
 GROUP = "gateway.networking.k8s.io"
 AI_GROUP = "aigateway.envoyproxy.io"
 ENVOY_GW_GROUP = "gateway.envoyproxy.io"
+CERT_MANAGER_GROUP = "cert-manager.io"
 
 # plural -> ordered list of versions to try (newest first). The reader walks the
 # list and uses the first version the apiserver actually serves.
@@ -134,6 +135,8 @@ DIAG_RESOURCES: list[tuple[str, str, str, bool]] = [
     (ENVOY_GW_GROUP, "backendtrafficpolicies", "BackendTrafficPolicy", False),
     (AI_GROUP, "backendsecuritypolicies", "BackendSecurityPolicy", False),
     (AI_GROUP, "aigatewayroutes", "AIGatewayRoute", False),
+    # Optional: listener certificate expiry is read from these, never from Secrets.
+    (CERT_MANAGER_GROUP, "certificates", "Certificate", False),
     ("", "namespaces", "Namespace", True),
     ("", "services", "Service", True),
     ("discovery.k8s.io", "endpointslices", "EndpointSlice", True),
@@ -147,6 +150,8 @@ REFERENCE_RBAC: list[tuple[str, list[str]]] = [
     (GROUP, ["backendtlspolicies", "listenersets"]),
     (ENVOY_GW_GROUP, ["securitypolicies", "clienttrafficpolicies", "backendtrafficpolicies"]),
     (AI_GROUP, ["aigatewayroutes", "aiservicebackends", "backendsecuritypolicies"]),
+    # cert-manager Certificates only: listener certificate expiry. Never Secrets.
+    (CERT_MANAGER_GROUP, ["certificates"]),
     ("", ["namespaces", "services"]),
     ("discovery.k8s.io", ["endpointslices"]),
 ]
@@ -162,6 +167,7 @@ _CRD_VERSIONS: dict[tuple[str, str], list[str]] = {
     **{(GROUP, p): v for p, v in GATEWAY_RESOURCES.items()},
     **{(AI_GROUP, p): v for p, v in AI_RESOURCES.items()},
     **{(g, p): v for g, v, p, _ns in KIND_REGISTRY.values()},
+    (CERT_MANAGER_GROUP, "certificates"): ["v1"],
 }
 
 _CLUSTER_SCOPED_IDS = {resource_id(GROUP, p) for p in CLUSTER_SCOPED} | {resource_id("", "namespaces")}
@@ -528,6 +534,26 @@ class KubeClient:
         ns = namespace if namespaced else None
         key = f"kind:{kind}:{ns or '*'}"
         return self._cached(key, lambda: self._list_custom(group, versions, plural, ns))
+
+    def certificates(self, namespace: str | None = None) -> tuple[list[dict], str]:
+        """cert-manager Certificates (read-only, optional CRD) and how the read went:
+        "ok", "absent" (the CRD is not installed), "forbidden" or "error". The listener
+        certificate view joins these to certificateRefs; Secrets are never read. A failure
+        other than a refusal is recorded in the ledger and reported as "error", not raised,
+        because certificates are an addition to the views, not what they are built from."""
+        rid = resource_id(CERT_MANAGER_GROUP, "certificates")
+        key = f"cert:{namespace or '*'}"
+        try:
+            items = self._cached(key, lambda: self._list_custom(
+                CERT_MANAGER_GROUP, ["v1"], "certificates", namespace))
+        except Exception:  # recorded in the ledger by _list_custom
+            return [], "error"
+        gaps = self.access.gaps([rid], namespace)
+        if gaps:
+            return [], "forbidden" if gaps[0]["class"] == "forbidden" else "error"
+        if self._resolved_version.get("certificates") is None:
+            return [], "absent"
+        return items, "ok"
 
     def policy_available(self, kind: str) -> bool:
         plural = POLICY_KINDS.get(kind)

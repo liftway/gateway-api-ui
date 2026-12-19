@@ -37,6 +37,9 @@ spec:
           env:
             - name: CACHE_TTL_SECONDS
               value: "5"
+            # Warn about a listener certificate (cert-manager) that expires within this many days.
+            - name: CERT_EXPIRY_WARN_DAYS
+              value: "21"
             - name: CLUSTER_NAME
               value: "in-cluster"
             - name: LOG_LEVEL

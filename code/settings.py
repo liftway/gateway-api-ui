@@ -7,7 +7,8 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from auth import AuthConfig, env_bool, env_csv
+from auth import AuthConfig, ConfigError, env_bool, env_csv
+from certs import DEFAULT_WARN_DAYS, MAX_WARN_DAYS, MIN_WARN_DAYS
 
 log = logging.getLogger("gateway-api-ui")
 
@@ -48,6 +49,22 @@ def _port(value: str | None) -> int:
     return port
 
 
+def cert_warn_days(raw: str | None) -> int:
+    """CERT_EXPIRY_WARN_DAYS: whole days, 1 to 3650. Anything else refuses to start, so a typo
+    cannot silently turn the expiry warning off."""
+    text = (raw or "").strip()
+    if not text:
+        return DEFAULT_WARN_DAYS
+    try:
+        days = int(text)
+    except ValueError:
+        raise ConfigError(f"CERT_EXPIRY_WARN_DAYS must be a whole number of days, got {text!r}") from None
+    if not MIN_WARN_DAYS <= days <= MAX_WARN_DAYS:
+        raise ConfigError(
+            f"CERT_EXPIRY_WARN_DAYS must be between {MIN_WARN_DAYS} and {MAX_WARN_DAYS}, got {days}")
+    return days
+
+
 @dataclass(frozen=True)
 class Settings:
     auth: AuthConfig = field(default_factory=AuthConfig)
@@ -62,6 +79,7 @@ class Settings:
     max_manifest_bytes: int = MAX_MANIFEST_BYTES
     max_manifest_docs: int = MAX_MANIFEST_DOCS
     metrics_port: int = 0
+    cert_warn_days: int = DEFAULT_WARN_DAYS
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -76,6 +94,7 @@ class Settings:
             api_docs_enabled=env_bool(env.get("API_DOCS_ENABLED")),
             allowed_hosts=tuple(env_csv(env.get("ALLOWED_HOSTS"))),
             metrics_port=_port(env.get("METRICS_PORT")),
+            cert_warn_days=cert_warn_days(env.get("CERT_EXPIRY_WARN_DAYS")),
         )
 
     @property

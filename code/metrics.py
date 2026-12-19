@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
+import certs
 import model
 from fastapi.routing import APIRoute
 from k8s import POLICY_KINDS
@@ -161,7 +162,35 @@ class GatewayApiCollector:
         g_attached.add_metric([], sum(g["attachedRoutes"] for g in gateways))
 
         yield from (g_classes, g_gw, g_routes, g_pol, g_listeners, g_attached)
+        yield self._certificate_family(k, gateways)
         yield from self._access_families(k)
+
+    @staticmethod
+    def _certificate_family(k, gateways):
+        """Seconds until each listener certificate's notAfter (negative once expired), for the
+        certificates cert-manager reports. A listener whose certificate is unknown (cert-manager
+        absent, no Certificate for the Secret, not allowed) has no series: absent means "not
+        known", never a number."""
+        fam = GaugeMetricFamily(
+            "gatewayapi_listener_certificate_expiry_seconds",
+            "Seconds until the cert-manager Certificate behind a listener certificateRef expires "
+            "(negative when expired). Only listeners whose Certificate was found.",
+            labels=["namespace", "gateway", "listener", "secret"])
+        try:
+            if any(certs.terminating_listeners(g) for g in gateways):
+                items, state = k.certificates()
+                index = certs.index_certificates(items)
+                now = certs.utcnow()
+                for g in gateways:
+                    certs.annotate_gateway(g, index, state, now, certs.DEFAULT_WARN_DAYS)
+                    for ls in g["listeners"]:
+                        for e in ls.get("certificates") or []:
+                            if e["secondsLeft"] is not None:
+                                fam.add_metric([g["namespace"], g["name"], e["listener"],
+                                                e["secret"]["name"]], float(e["secondsLeft"]))
+        except Exception:  # noqa: S110 - an unreadable Certificate must not break the scrape
+            pass
+        return fam
 
     @staticmethod
     def _access_families(k):
