@@ -3,9 +3,12 @@ replicaCount: 1
 image:
   repository: ghcr.io/liftway/gateway-api-ui
   pullPolicy: IfNotPresent
-  # Overrides the image tag whose default is the chart appVersion. Pin a digest
-  # for reproducible deployments, e.g. tag: "2.2.0@sha256:<digest>".
+  # Overrides the image tag whose default is the chart appVersion.
   tag: ""
+  # Pin the image for reproducible deployments: when set (sha256:<64 hex>), the image
+  # is referenced as repository@digest and tag is ignored. Take the digest from the
+  # release notes or from `cosign verify`.
+  digest: ""
 
 imagePullSecrets: []
 nameOverride: ""
@@ -185,7 +188,7 @@ service:
   port: 80
 
 # Prometheus metrics are always served at /metrics on the http port. Enable the
-# ServiceMonitor if you run the Prometheus Operator.
+# ServiceMonitor and the PrometheusRule if you run the Prometheus Operator.
 metrics:
   serviceMonitor:
     enabled: false
@@ -196,6 +199,14 @@ metrics:
     labels: {}
     relabelings: []
     metricRelabelings: []
+  # Alerts on the gatewayapi_* gauges: scrape failing, Gateways in error, Routes in
+  # error. Expressions are scoped to this release's Service (job) and namespace.
+  prometheusRule:
+    enabled: false
+    labels: {}        # e.g. the label your Prometheus selects rules by
+    for: 10m
+    severity: warning
+    extraRules: []    # additional rules appended to the group, as is
 
 # Plain Ingress (optional). For Gateway API clusters prefer httpRoute below.
 ingress:
@@ -249,6 +260,27 @@ autoscaling:
   targetCPUUtilizationPercentage: 80
   # targetMemoryUtilizationPercentage: 80
 
+# Keeps voluntary disruptions (node drains) from taking every replica. Only useful
+# with more than one replica or the HPA.
+podDisruptionBudget:
+  enabled: false
+  # Set exactly one. With a single replica, maxUnavailable: 1 keeps node drains possible.
+  minAvailable: null
+  maxUnavailable: 1
+
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# Spread replicas across nodes or zones. Passed to the pod spec unchanged.
+topologySpreadConstraints: []
+  # - maxSkew: 1
+  #   topologyKey: kubernetes.io/hostname
+  #   whenUnsatisfiable: ScheduleAnyway
+  #   labelSelector:
+  #     matchLabels:
+  #       app.kubernetes.io/name: gateway-api-ui
+  #       app.kubernetes.io/instance: gateway-api-ui
+
+# PriorityClass of the pod, e.g. system-cluster-critical. Empty = cluster default.
+priorityClassName: ""

@@ -193,6 +193,11 @@ root filesystem and a ClusterIP Service, with authentication off. That is fine b
 `kubectl port-forward`. Before exposing the dashboard through an Ingress or HTTPRoute, enable
 authentication ([Security model](#security-model)).
 
+Availability and supply chain, all off by default: `image.digest` pins the image as
+`repository@digest` (take the digest from the release notes or from `cosign verify`; the tag is then
+ignored), `podDisruptionBudget.enabled` renders a PodDisruptionBudget so a node drain cannot take every
+replica, and `topologySpreadConstraints` and `priorityClassName` are passed to the pod spec.
+
 You can also install from a checkout: `helm install gateway-api-ui ./charts/gateway-api-ui -n gateway-api-ui --create-namespace`.
 
 ### Plain manifests
@@ -289,7 +294,8 @@ as values (right-hand column of each table).
 | `PROMETHEUS_TIMEOUT_SECONDS`, `PROMETHEUS_RATE_WINDOW`, `PROMETHEUS_GROUP_LABEL` | `6`, `5m`, `envoy_cluster_name` | | timeouts and query tuning |
 
 The chart additionally has `networkPolicy.*`, `ingress.*`, `httpRoute.*`, `metrics.serviceMonitor.*`,
-`autoscaling.*`, `extraEnv`, `extraVolumes` and `extraVolumeMounts`; see
+`metrics.prometheusRule.*`, `autoscaling.*`, `podDisruptionBudget.*`, `topologySpreadConstraints`,
+`priorityClassName`, `image.digest`, `extraEnv`, `extraVolumes` and `extraVolumeMounts`; see
 [values.yaml](charts/gateway-api-ui/values.yaml).
 
 ## Security model
@@ -491,6 +497,16 @@ read from the cached client at scrape time:
 
 Example alert: `sum(gatewayapi_routes{health="error"}) > 0`. With the Prometheus Operator, enable the
 ServiceMonitor with `--set metrics.serviceMonitor.enabled=true`.
+
+`--set metrics.prometheusRule.enabled=true` renders a PrometheusRule with three alerts, scoped to the
+release's Service and namespace and aggregated across replicas. `for`, `severity`, `labels` and
+`extraRules` are configurable under `metrics.prometheusRule`.
+
+| Alert | Fires when |
+|---|---|
+| `GatewayApiUiScrapeFailing` | `gatewayapi_scrape_ok` is 0: the dashboard cannot read the apiserver |
+| `GatewayApiGatewaysInError` | any Gateway has `health="error"` |
+| `GatewayApiRoutesInError` | any route has `health="error"` (one alert per route type) |
 
 ## API
 

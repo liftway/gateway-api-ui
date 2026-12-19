@@ -71,7 +71,7 @@ jobs:
           - name: write with auth
             args: "--set auth.enabled=true --set write.enabled=true --set auth.writeGroups={ops}"
           - name: everything
-            args: "--set ingress.enabled=true --set httpRoute.enabled=true --set httpRoute.parentRefs[0].name=gw --set autoscaling.enabled=true --set metrics.serviceMonitor.enabled=true"
+            args: "--set ingress.enabled=true --set httpRoute.enabled=true --set httpRoute.parentRefs[0].name=gw --set autoscaling.enabled=true --set metrics.serviceMonitor.enabled=true --set podDisruptionBudget.enabled=true --set metrics.prometheusRule.enabled=true --set priorityClassName=system-cluster-critical --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
