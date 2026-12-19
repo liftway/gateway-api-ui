@@ -8,6 +8,27 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `AUTH_JWT_JWKS_CA_FILE` (chart value `auth.jwt.jwksCaFile`): PEM CA bundle used to verify an identity
+  provider behind a private CA. The app refuses to start if the file is missing or not a CA bundle.
+  Verification stays mandatory and cannot be disabled.
+- Chart: `image.digest` pins the image as `repository@digest` (the tag is then ignored); a malformed
+  digest fails the render.
+- Chart: `podDisruptionBudget.*` renders a PodDisruptionBudget (off by default).
+- Chart: `topologySpreadConstraints` and `priorityClassName` for the pod spec.
+- Chart: `metrics.prometheusRule.*` renders a PrometheusRule with alerts for a failing scrape and for
+  Gateways or routes in error (off by default).
+- The audit line now also records `time` (UTC), `subject` (the token's `sub` in jwt mode, null in headers
+  mode), `groups`, `client` (the connection's peer address and the unverified `X-Forwarded-For` entries)
+  and `requestId`. Existing keys are unchanged.
+- `X-Request-Id`: accepted when it is a short safe token, generated otherwise, returned on every
+  response and used in the audit line and in related server log lines.
+- Stale status: an object whose conditions have an `observedGeneration` lower than `metadata.generation`
+  is no longer shown as healthy. An `ok` becomes `unknown` with a "Stale status" reason (a Learn case
+  and explanation are included); `error` and `warn` keep their level. A route whose `parentRefs` include
+  a Gateway that never reported is `unknown` too and the Problems list names it. The detail panel
+  shows both next to the conditions. The API adds
+  `generation`, `observedGeneration`, `stale` (all list and object views) and `unreportedParents`
+  (routes). Existing fields are unchanged. The Troubleshooting guide now has 23 cases.
 - Request tester (`#/tester`, sidebar and `g` then `q`): a form for host, path and query, method, scheme,
   optional port and headers that shows which listener, route, rule and backend would answer the request,
   hop by hop, and why every other listener and route lost. It follows the Gateway API v1.7.0 text for
@@ -19,6 +40,30 @@ All notable changes to this project are documented here. The format follows
   validation as the other endpoints (limits are in the README).
 - Additive fields: `allowedKinds` on Gateway listeners and `name` and `matchSpecs` (structured matches) on
   route rules.
+
+### Changed
+
+- The sidebar brand mark and the favicon use the new Liftway logo. The README screenshots show it.
+- Read LISTs (gateway and policy objects, namespaces, Services, EndpointSlices) are served from the
+  apiserver watch cache (`resourceVersion=0`) instead of a quorum read from etcd, which is cheaper on
+  large clusters. Shown data can trail the cluster by a moment in addition to `CACHE_TTL_SECONDS`.
+  Writes and the read before a replace are unchanged, and for 10 seconds after a write made through
+  the dashboard or a requested refresh the reads are exact, so a change is visible at once.
+
+### Security
+
+- A start-up warning is logged in `AUTH_MODE=jwt` when `AUTH_JWT_AUDIENCE` is empty, because any token
+  of the issuer is then accepted, including tokens issued to other applications.
+- `/api/me` no longer returns `allowedGroups` to callers who are not signed in.
+- Chart: `networkPolicy.strict=true` (opt-in) makes header mode trust only `networkPolicy.from`: the
+  same-namespace peer is dropped, and the render fails when `networkPolicy.from` is empty or the policy
+  is disabled. The default is unchanged and becomes the default in the next major version.
+- `METRICS_PORT` and chart `metrics.separatePort` / `metrics.port` (opt-in) serve `/metrics` and
+  `/healthz` on a second port that the HTTPRoute and Ingress never reference; the main port then
+  answers `404` for `/metrics`. The ServiceMonitor and NetworkPolicy follow the port. The default is
+  unchanged and becomes the default in the next major version.
+- `helm install` notes warn while header mode trusts the whole namespace, and while `/metrics` is on
+  the public port behind a route or Ingress.
 
 ## 2.2.0 - 2026-12-08
 

@@ -14,7 +14,7 @@ spec:
     matchLabels:
       {{- include "gateway-api-ui.selectorLabels" . | nindent 6 }}
   endpoints:
-    - port: http
+    - port: {{ ternary "metrics" "http" (default false .Values.metrics.separatePort) }}
       path: /metrics
       interval: {{ .Values.metrics.serviceMonitor.interval }}
       scrapeTimeout: {{ .Values.metrics.serviceMonitor.scrapeTimeout }}

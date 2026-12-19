@@ -29,6 +29,10 @@ def _meta(obj: dict) -> dict:
     }
 
 
+def _int(v: Any) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
 def _conditions(obj: dict) -> list[dict]:
     conds = (obj.get("status") or {}).get("conditions") or []
     return [
@@ -37,6 +41,7 @@ def _conditions(obj: dict) -> list[dict]:
             "status": c.get("status"),
             "reason": c.get("reason"),
             "message": c.get("message"),
+            "observedGeneration": _int(c.get("observedGeneration")),
         }
         for c in conds
     ]
@@ -67,6 +72,45 @@ def _health_from_conditions(conds: list[dict], required: tuple[str, ...] = ()) -
             or any(t not in present for t in required):
         return "unknown"
     return "ok"
+
+
+def _generation(obj: dict) -> int | None:
+    """metadata.generation when it is an integer."""
+    return _int((obj.get("metadata") or {}).get("generation"))
+
+
+def _is_stale(conds: list[dict], generation: int | None) -> bool:
+    """True when a relevant condition was written for an older generation than the spec.
+
+    Conditions without an integer observedGeneration are not judged: older controllers
+    do not set it.
+    """
+    if generation is None:
+        return False
+    return any(c.get("type") in _RELEVANT and _int(c.get("observedGeneration")) is not None
+               and c["observedGeneration"] < generation for c in conds)
+
+
+def _observed(conds: list[dict]) -> int | None:
+    """Lowest observedGeneration among the relevant conditions, or None."""
+    seen = [_int(c.get("observedGeneration")) for c in conds if c.get("type") in _RELEVANT]
+    seen = [g for g in seen if g is not None]
+    return min(seen) if seen else None
+
+
+def _freshness(conds: list[dict], obj: dict) -> dict:
+    gen = _generation(obj)
+    return {"generation": gen, "observedGeneration": _observed(conds), "stale": _is_stale(conds, gen)}
+
+
+def _view_health(conds: list[dict], required: tuple[str, ...], stale: bool, unreported: bool = False) -> str:
+    """`_health_from_conditions`, but `ok` needs fresh status and every parent reporting.
+
+    error and warn keep their level; a stale or incomplete `ok` has no positive
+    evidence for the current spec, so it becomes `unknown`.
+    """
+    h = _health_from_conditions(conds, required)
+    return "unknown" if h == "ok" and (stale or unreported) else h
 
 
 def listener_conditions(listeners: list[dict]) -> list[dict]:
@@ -111,9 +155,18 @@ def problem_entry(item: dict) -> tuple[list[str], list[dict]]:
 
     Non-True conditions first. When an `unknown` item has none to show, say why:
     no status at all, a route parent that never reported, or a missing required
-    condition.
+    condition. A stale status and unreported parents are appended after the conditions.
     """
     details = problem_details(item)
+    extras = []
+    if item.get("stale"):
+        extras.append(_synthetic(
+            f"Stale status: the controller has not processed generation {item.get('generation')} "
+            f"(status is for generation {item.get('observedGeneration')})"))
+    for p in item.get("unreportedParents") or []:
+        kind = p.get("kind") or "Gateway"
+        extras.append(_synthetic(f"No parent status: {kind.lower() if kind != 'Gateway' else 'gateway'} "
+                                 f"{p['namespace']}/{p['name']} has not reported"))
     if not details and item.get("health") == "unknown":
         conds = list(item.get("conditions") or [])
         if not conds:
@@ -123,8 +176,9 @@ def problem_entry(item: dict) -> tuple[list[str], list[dict]]:
             have = {c.get("type") for c in conds}
             details = [_synthetic(f"Missing condition: {t}")
                        for t in _REQUIRED.get(item["kind"], ()) if t not in have]
-        if not details:
+        if not details and not extras:
             details = [_synthetic("No status reported by a controller")]
+    details = details + extras
     return [problem_reason(d) for d in details], details
 
 
@@ -149,6 +203,7 @@ def supported_features(obj: dict) -> list[str]:
 def gatewayclass_view(obj: dict) -> dict:
     spec = obj.get("spec", {})
     conds = _conditions(obj)
+    fresh = _freshness(conds, obj)
     return {
         "kind": "GatewayClass",
         **_meta(obj),
@@ -156,7 +211,8 @@ def gatewayclass_view(obj: dict) -> dict:
         "description": spec.get("description"),
         "supportedFeatures": supported_features(obj),
         "conditions": conds,
-        "health": _health_from_conditions(conds, ("Accepted",)),
+        **fresh,
+        "health": _view_health(conds, ("Accepted",), fresh["stale"]),
     }
 
 
@@ -174,7 +230,8 @@ def gateway_view(obj: dict) -> dict:
         sl = status_listeners.get(ls.get("name"), {})
         lconds = [
             {"type": c.get("type"), "status": c.get("status"),
-             "reason": c.get("reason"), "message": c.get("message")}
+             "reason": c.get("reason"), "message": c.get("message"),
+             "observedGeneration": _int(c.get("observedGeneration"))}
             for c in (sl.get("conditions") or [])
         ]
         tls = ls.get("tls") or {}
@@ -197,6 +254,7 @@ def gateway_view(obj: dict) -> dict:
     addresses = [a.get("value") for a in (status.get("addresses") or spec.get("addresses") or [])]
     conds = _conditions(obj)
     lconds = listener_conditions(listeners)
+    fresh = _freshness(conds + lconds, obj)
     return {
         "kind": "Gateway",
         **_meta(obj),
@@ -206,7 +264,8 @@ def gateway_view(obj: dict) -> dict:
         "conditions": conds,
         # additive: listener conditions, each tagged with its listener name
         "listenerConditions": lconds,
-        "health": _health_from_conditions(conds + lconds, ("Accepted", "Programmed")),
+        **fresh,
+        "health": _view_health(conds + lconds, ("Accepted", "Programmed"), fresh["stale"]),
         "attachedRoutes": sum(ls["attachedRoutes"] for ls in listeners),
     }
 
@@ -294,6 +353,30 @@ def _parent_refs(spec: dict, route_ns: str) -> list[dict]:
     return out
 
 
+def _unreported_parents(spec: dict, status_parents: list[dict], route_ns: str) -> list[dict]:
+    """Spec parentRefs that no entry of status.parents answers for.
+
+    Only judged once the route has some parent status; with none, the existing
+    "No parent status" path applies. Not judged either when a status entry has no
+    parentRef.name (malformed, cannot be matched).
+    """
+    if not status_parents:
+        return []
+    if any(not (p.get("parentRef") or {}).get("name") for p in status_parents):
+        return []  # an entry that names no parent cannot be attributed: do not judge
+
+    def matches(s: dict, p: dict) -> bool:
+        return (p.get("name") == s["name"]
+                and (p.get("namespace") or route_ns) == s["namespace"]
+                and (p.get("kind") or "Gateway") == s["kind"]
+                and (s["sectionName"] is None or p.get("sectionName") is None
+                     or p.get("sectionName") == s["sectionName"])
+                and (s["port"] is None or p.get("port") is None or p.get("port") == s["port"]))
+
+    reported = [p.get("parentRef") or {} for p in status_parents]
+    return [s for s in _parent_refs(spec, route_ns) if not any(matches(s, p) for p in reported)]
+
+
 def route_view(obj: dict, rtype: str) -> dict:
     spec = obj.get("spec", {})
     meta = _meta(obj)
@@ -316,8 +399,11 @@ def route_view(obj: dict, rtype: str) -> dict:
             parent_conditions.append({
                 "type": c.get("type"), "status": c.get("status"),
                 "reason": c.get("reason"), "message": c.get("message"),
+                "observedGeneration": _int(c.get("observedGeneration")),
                 "controller": p.get("controllerName"),
             })
+    fresh = _freshness(parent_conditions, obj)
+    unreported = _unreported_parents(spec, status_parents, ns)
 
     return {
         "kind": {"http": "HTTPRoute", "grpc": "GRPCRoute",
@@ -328,7 +414,9 @@ def route_view(obj: dict, rtype: str) -> dict:
         "parentRefs": _parent_refs(spec, ns),
         "rules": rules,
         "conditions": parent_conditions,
-        "health": _health_from_conditions(parent_conditions, ("Accepted",)),
+        **fresh,
+        "unreportedParents": unreported,
+        "health": _view_health(parent_conditions, ("Accepted",), fresh["stale"], bool(unreported)),
         "backendCount": sum(len(r["backendRefs"]) for r in rules),
     }
 
@@ -365,7 +453,10 @@ def route_summary(obj: dict, rtype: str) -> dict:
             "filters": [f.get("type") for f in (r.get("filters") or [])],
         })
     status_parents = (obj.get("status") or {}).get("parents") or []
-    pconds = [c for p in status_parents for c in (p.get("conditions") or [])]
+    pconds = [{**c, "observedGeneration": _int(c.get("observedGeneration"))}
+              for p in status_parents for c in (p.get("conditions") or [])]
+    fresh = _freshness(pconds, obj)
+    unreported = _unreported_parents(spec, status_parents, ns)
     return {
         "kind": _ROUTE_KIND[rtype],
         "routeType": rtype,
@@ -376,7 +467,9 @@ def route_summary(obj: dict, rtype: str) -> dict:
         "ruleCount": len(rules),
         "backendCount": len(all_backends),
         "backends": all_backends[:6],
-        "health": _health_from_conditions(pconds, ("Accepted",)),
+        **fresh,
+        "unreportedParents": unreported,
+        "health": _view_health(pconds, ("Accepted",), fresh["stale"], bool(unreported)),
     }
 
 
@@ -449,11 +542,13 @@ def _policy_conditions(obj: dict) -> list[dict]:
     out = []
     for c in (status.get("conditions") or []):
         out.append({"type": c.get("type"), "status": c.get("status"),
-                    "reason": c.get("reason"), "message": c.get("message")})
+                    "reason": c.get("reason"), "message": c.get("message"),
+                    "observedGeneration": _int(c.get("observedGeneration"))})
     for a in (status.get("ancestors") or []):
         for c in (a.get("conditions") or []):
             out.append({"type": c.get("type"), "status": c.get("status"),
-                        "reason": c.get("reason"), "message": c.get("message")})
+                        "reason": c.get("reason"), "message": c.get("message"),
+                        "observedGeneration": _int(c.get("observedGeneration"))})
     return out
 
 
@@ -461,13 +556,15 @@ def policy_view(obj: dict, kind: str) -> dict:
     spec = obj.get("spec", {})
     meta = _meta(obj)
     conds = _policy_conditions(obj)
+    fresh = _freshness(conds, obj)
     return {
         "kind": kind,
         "isPolicy": True,
         **meta,
         "targetRefs": _target_refs(spec, meta["namespace"]),
         "conditions": conds,
-        "health": _health_from_conditions(conds, ("Accepted",)),
+        **fresh,
+        "health": _view_health(conds, ("Accepted",), fresh["stale"]),
     }
 
 
@@ -583,17 +680,24 @@ _ROUTE_TYPE_OF_KIND = {v: k for k, v in _ROUTE_KIND.items()}
 def object_health(kind: str, obj: dict) -> dict:
     """Rolled-up health of one raw object, computed like the list views do.
 
-    Returns {"health": ...}, plus `listenerConditions` for Gateways.
+    Returns {"health": ...} plus `stale`, `generation` and `observedGeneration`
+    (GatewayClass, Gateway, routes, policies), `listenerConditions` for Gateways and
+    `unreportedParents` for routes.
     """
+    def fresh(v: dict) -> dict:
+        return {"health": v["health"], "stale": v["stale"], "generation": v["generation"],
+                "observedGeneration": v["observedGeneration"]}
+
     if kind == "GatewayClass":
-        return {"health": gatewayclass_view(obj)["health"]}
+        return fresh(gatewayclass_view(obj))
     if kind == "Gateway":
         v = gateway_view(obj)
-        return {"health": v["health"], "listenerConditions": v["listenerConditions"]}
+        return {**fresh(v), "listenerConditions": v["listenerConditions"]}
     if kind in _ROUTE_TYPE_OF_KIND:
-        return {"health": route_view(obj, _ROUTE_TYPE_OF_KIND[kind])["health"]}
+        v = route_view(obj, _ROUTE_TYPE_OF_KIND[kind])
+        return {**fresh(v), "unreportedParents": v["unreportedParents"]}
     if kind in POLICY_KIND_NAMES:
-        return {"health": policy_view(obj, kind)["health"]}
+        return fresh(policy_view(obj, kind))
     # AIGatewayRoute and anything else: top-level plus per-parent conditions
     parents = [c for p in (obj.get("status") or {}).get("parents") or []
                for c in p.get("conditions") or []]

@@ -51,6 +51,17 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
+Container image reference: repository@digest when image.digest is set, else repository:tag.
+*/}}
+{{- define "gateway-api-ui.image" -}}
+{{- if .Values.image.digest -}}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Create the name of the service account to use
 */}}
 {{- define "gateway-api-ui.serviceAccountName" -}}
@@ -77,6 +88,21 @@ True (non-empty) when the NetworkPolicy must be rendered.
 {{- end }}
 
 {{/*
+True (non-empty) when the app is in header mode.
+*/}}
+{{- define "gateway-api-ui.headerMode" -}}
+{{- if and .Values.auth.enabled (eq (.Values.auth.mode | default "headers") "headers") -}}true{{- end -}}
+{{- end }}
+
+{{/*
+True (non-empty) when the NetworkPolicy lets every pod of the release namespace in:
+networkPolicy.allowSameNamespace, unless networkPolicy.strict switches it off in header mode.
+*/}}
+{{- define "gateway-api-ui.sameNamespaceTrust" -}}
+{{- if and .Values.networkPolicy.allowSameNamespace (not (and .Values.networkPolicy.strict (include "gateway-api-ui.headerMode" .))) -}}true{{- end -}}
+{{- end }}
+
+{{/*
 Fail the render for unsafe or inconsistent combinations.
 */}}
 {{- define "gateway-api-ui.validate" -}}
@@ -96,5 +122,25 @@ Fail the render for unsafe or inconsistent combinations.
 {{- if not .Values.auth.jwt.issuer -}}
 {{- fail "auth.mode=jwt requires auth.jwt.issuer" -}}
 {{- end -}}
+{{- end -}}
+{{- if and .Values.networkPolicy.strict (include "gateway-api-ui.headerMode" .) -}}
+{{- if not .Values.networkPolicy.from -}}
+{{- fail "networkPolicy.strict=true with auth.mode=headers requires networkPolicy.from to name the proxy (for example the namespace of your gateway's proxy pods); same-namespace trust is off, so without it nothing could reach the dashboard" -}}
+{{- end -}}
+{{- if and (kindIs "bool" .Values.networkPolicy.enabled) (not .Values.networkPolicy.enabled) -}}
+{{- fail "networkPolicy.strict=true with auth.mode=headers cannot be combined with networkPolicy.enabled=false" -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.metrics.separatePort -}}
+{{- $p := int .Values.metrics.port -}}
+{{- if or (lt $p 1) (gt $p 65535) (eq $p 8000) (eq $p (int .Values.service.port)) -}}
+{{- fail (printf "metrics.port must be a port number from 1 to 65535, not 8000 and not service.port, got %v" $p) -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.image.digest (not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.image.digest)) -}}
+{{- fail (printf "image.digest must look like sha256:<64 lowercase hex characters>, got %q" (toString .Values.image.digest)) -}}
+{{- end -}}
+{{- if and .Values.podDisruptionBudget.enabled (kindIs "invalid" .Values.podDisruptionBudget.minAvailable) (kindIs "invalid" .Values.podDisruptionBudget.maxUnavailable) -}}
+{{- fail "podDisruptionBudget.enabled=true requires podDisruptionBudget.minAvailable or podDisruptionBudget.maxUnavailable" -}}
 {{- end -}}
 {{- end }}

@@ -27,10 +27,12 @@ import json
 import logging
 import os
 import re
+import ssl
 import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -162,6 +164,7 @@ class AuthConfig:
     jwt_leeway: int = 10
     jwt_jwks_ttl: int = 300
     jwt_jwks_timeout: float = 5.0
+    jwt_jwks_ca_file: str = ""
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> AuthConfig:
@@ -210,6 +213,7 @@ class AuthConfig:
             jwt_leeway=int(s("AUTH_JWT_LEEWAY_SECONDS", "10")),
             jwt_jwks_ttl=int(s("AUTH_JWT_JWKS_TTL_SECONDS", "300")),
             jwt_jwks_timeout=float(s("AUTH_JWT_JWKS_TIMEOUT_SECONDS", "5")),
+            jwt_jwks_ca_file=s("AUTH_JWT_JWKS_CA_FILE", ""),
         )
         cfg.validate()
         return cfg
@@ -222,6 +226,22 @@ class AuthConfig:
                 raise ConfigError("AUTH_JWT_JWKS_URL must be an https:// URL")
             if not self.jwt_issuer:
                 raise ConfigError("AUTH_MODE=jwt requires AUTH_JWT_ISSUER")
+            if self.jwt_jwks_ca_file:
+                _check_ca_file(self.jwt_jwks_ca_file)
+
+
+def _check_ca_file(path: str) -> None:
+    """Refuse to start when AUTH_JWT_JWKS_CA_FILE is unusable (never fall back silently)."""
+    if not os.path.isfile(path):
+        raise ConfigError("AUTH_JWT_JWKS_CA_FILE must be an existing file")
+    if not os.access(path, os.R_OK):
+        raise ConfigError("AUTH_JWT_JWKS_CA_FILE is not readable")
+    try:
+        ssl.create_default_context(cafile=path)
+    except (ssl.SSLError, OSError, ValueError) as exc:
+        raise ConfigError(
+            "AUTH_JWT_JWKS_CA_FILE is not a valid PEM CA bundle "
+            f"({type(exc).__name__})") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -246,6 +266,8 @@ class Principal:
     email: str | None = None
     groups: tuple[str, ...] = ()
     error: AuthError | None = field(default=None, compare=False)
+    # Stable identity from the verified token's `sub` (jwt mode only; headers mode has none).
+    subject: str | None = None
 
     @property
     def display(self) -> str | None:
@@ -305,11 +327,14 @@ class UnknownKey(Exception):
     pass
 
 
-def fetch_jwks(url: str, timeout: float) -> dict:
-    """GET the JWKS document over HTTPS (certifi CA bundle, no redirects, bounded)."""
+def fetch_jwks(url: str, timeout: float, ca_file: str | None = None) -> dict:
+    """GET the JWKS document over HTTPS (no redirects, bounded).
+
+    Trusts `ca_file` when given, else the certifi bundle. Verification is always on.
+    """
     pool = urllib3.PoolManager(
         retries=False, timeout=urllib3.Timeout(connect=timeout, read=timeout),
-        cert_reqs="CERT_REQUIRED", ca_certs=certifi.where(),
+        cert_reqs="CERT_REQUIRED", ca_certs=ca_file or certifi.where(),
     )
     resp = pool.request("GET", url, redirect=False, preload_content=False,
                         headers={"Accept": "application/json"})
@@ -468,7 +493,8 @@ class JwtAuthenticator:
             # A valid token without any usable identity claim (e.g. a client
             # credentials token) is not a user session.
             return Principal(error=AuthError(401, "invalid_token", "token carries no user identity"))
-        return Principal(True, name, username, email, groups)
+        return Principal(True, name, username, email, groups,
+                         subject=_clean(claims.get("sub")))
 
 
 class OpenAuthenticator:
@@ -482,7 +508,8 @@ def build_authenticator(cfg: AuthConfig, jwks_fetcher: Callable[[str, float], di
     if not cfg.enabled:
         return OpenAuthenticator()
     if cfg.mode == MODE_JWT:
-        return JwtAuthenticator(cfg, jwks_fetcher or fetch_jwks)
+        fetcher = jwks_fetcher or partial(fetch_jwks, ca_file=cfg.jwt_jwks_ca_file or None)
+        return JwtAuthenticator(cfg, fetcher)
     return HeaderAuthenticator(cfg)
 
 
@@ -516,10 +543,7 @@ def has_write_group(cfg: AuthConfig, principal: Principal) -> bool:
 
 def identity_view(cfg: AuthConfig, principal: Principal, can_write: bool) -> dict:
     """The /api/me view model."""
-    if cfg.enabled and not principal.authenticated:
-        authenticated = False
-    else:
-        authenticated = True
+    authenticated = not (cfg.enabled and not principal.authenticated)
     return {
         "authEnabled": cfg.enabled,
         "authMode": cfg.mode if cfg.enabled else None,
@@ -530,6 +554,7 @@ def identity_view(cfg: AuthConfig, principal: Principal, can_write: bool) -> dic
         "username": principal.username,
         "email": principal.email,
         "groups": list(principal.groups),
-        "allowedGroups": list(cfg.allowed_groups),
+        # The allow-list is not disclosed to callers who are not signed in.
+        "allowedGroups": list(cfg.allowed_groups) if authenticated else [],
         "logoutUrl": cfg.logout_path,
     }

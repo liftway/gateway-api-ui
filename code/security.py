@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
+import re
+import uuid
 from collections.abc import Iterable
 from urllib.parse import urlsplit
 
 import settings as cfg
+from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -14,6 +17,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 log = logging.getLogger("gateway-api-ui")
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def request_id_of(scope: Scope) -> str | None:
+    """The request id stored by RequestIdMiddleware, or None outside a request."""
+    return (scope.get("state") or {}).get("request_id")
 
 
 # ---------------------------------------------------------------------------
@@ -121,12 +131,44 @@ class SecurityHeadersMiddleware:
         try:
             await self.app(scope, receive, send_wrapper)
         except Exception:
-            log.exception("unhandled error on %s %s", scope.get("method"), path)
+            log.exception("unhandled error on %s %s (request id %s)", scope.get("method"), path,
+                          request_id_of(scope))
             if started:
                 raise
             resp = JSONResponse({"detail": "internal server error", "code": "internal_error"},
                                 status_code=500)
             await resp(scope, receive, send_wrapper)
+
+
+class RequestIdMiddleware:
+    """Give every request an id and return it in the `X-Request-Id` response header.
+
+    A client-supplied `X-Request-Id` is kept only when it is 1-64 characters of
+    `[A-Za-z0-9._-]`; anything else is replaced by a generated id. The id is stored in
+    `scope["state"]["request_id"]` for logs and the audit line.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        supplied = Headers(scope=scope).get("x-request-id")
+        rid = supplied if supplied is not None and _REQUEST_ID_RE.fullmatch(supplied) \
+            else uuid.uuid4().hex
+        scope.setdefault("state", {})["request_id"] = rid
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [(k, v) for k, v in message.get("headers", [])
+                           if k.lower() != b"x-request-id"]
+                headers.append((b"x-request-id", rid.encode("ascii")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 class AllowedHostsMiddleware:

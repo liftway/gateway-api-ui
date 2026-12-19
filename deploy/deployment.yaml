@@ -65,6 +65,8 @@ spec:
             #   value: "https://idp.example.com/realms/main/protocol/openid-connect/certs"
             # - name: AUTH_JWT_ISSUER
             #   value: "https://idp.example.com/realms/main"
+            # - name: AUTH_JWT_JWKS_CA_FILE   # PEM bundle of a private CA (mount it into the pod)
+            #   value: "/etc/idp-ca/ca.crt"
             # - name: AUTH_JWT_AUDIENCE
             #   value: "gateway-api-ui"
             # - name: AUTH_ALLOWED_GROUPS
