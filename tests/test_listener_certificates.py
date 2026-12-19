@@ -773,3 +773,21 @@ def test_ui_shows_certificates_in_the_list_and_the_detail_panel():
 def test_ui_adds_no_inline_script_or_handler():
     html, _js, _r = _ui()
     assert "<script>" not in html and "javascript:" not in html
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
+@pytest.mark.parametrize("value", ["0", "-5", "3651", "1.5", "abc", "''", "null"])
+def test_chart_refuses_an_invalid_warning_window(value):
+    cmd = ["helm", "template", "t", str(ROOT / "charts" / "gateway-api-ui"),
+           "--set-string" if value == "abc" else "--set", f"config.certExpiryWarnDays={value}"]
+    proc = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
+    assert proc.returncode != 0
+    assert "config.certExpiryWarnDays must be a whole number of days from 1 to 3650" in proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
+@pytest.mark.parametrize("value", ["1", "21", "3650"])
+def test_chart_accepts_the_bounds_of_the_warning_window(value):
+    cmd = ["helm", "template", "t", str(ROOT / "charts" / "gateway-api-ui"),
+           "--set", f"config.certExpiryWarnDays={value}"]
+    assert subprocess.run(cmd, capture_output=True, text=True).returncode == 0  # noqa: S603
