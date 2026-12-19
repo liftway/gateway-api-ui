@@ -11,6 +11,12 @@ All notable changes to this project are documented here. The format follows
 - `AUTH_JWT_JWKS_CA_FILE` (chart value `auth.jwt.jwksCaFile`): PEM CA bundle used to verify an identity
   provider behind a private CA. The app refuses to start if the file is missing or not a CA bundle.
   Verification stays mandatory and cannot be disabled.
+- Chart: `image.digest` pins the image as `repository@digest` (the tag is then ignored); a malformed
+  digest fails the render.
+- Chart: `podDisruptionBudget.*` renders a PodDisruptionBudget (off by default).
+- Chart: `topologySpreadConstraints` and `priorityClassName` for the pod spec.
+- Chart: `metrics.prometheusRule.*` renders a PrometheusRule with alerts for a failing scrape and for
+  Gateways or routes in error (off by default).
 
 ### Changed
 
