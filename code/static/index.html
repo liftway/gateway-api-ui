@@ -21,7 +21,15 @@
 <!-- ===================== Sidebar ===================== -->
 <aside class="sidebar" :class="sidebarOpen && 'open'" id="sidebar" aria-label="Sidebar" @keydown.tab="sidebarOpen && trapTab($event)">
   <a class="brand" href="#/overview" aria-label="Gateway API UI, go to Overview" @click="sidebarOpen=false">
-    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8"/><path d="M11 11h10v10M11 21 21 11"/></svg>
+    <svg class="brand-mark" viewBox="0 0 29 29" aria-hidden="true">
+      <defs>
+        <linearGradient id="brand-lime" gradientUnits="userSpaceOnUse" x1="2.916" y1="-2.042" x2="26.084" y2="31.042"><stop stop-color="#d0ff9e"/><stop offset="1" stop-color="#a5ee68"/></linearGradient>
+        <linearGradient id="brand-light" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="9"><stop stop-color="#ffffff" stop-opacity=".54"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+      </defs>
+      <rect width="29" height="29" rx="9" fill="url(#brand-lime)"/>
+      <rect x=".35" y=".35" width="28.3" height="28.3" rx="8.65" fill="none" stroke="url(#brand-light)" stroke-width=".7"/>
+      <path transform="translate(2.5 4)" fill="#152811" d="M2 18 10.7 3h4.7L6.8 18zM9.4 18l7.3-12.6L22 18h-4.7l-1.25-3.7L14 18z"/>
+    </svg>
     <span>Gateway API UI</span>
   </a>
   <button class="palette-open" type="button" @click="sidebarOpen=false; openPalette()" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
