@@ -61,11 +61,12 @@ All notable changes to this project are documented here. The format follows
 - Listener certificates: for every HTTPS and TLS (Terminate) listener the detail panel shows the
   certificate behind each `certificateRef`: names covered, issuer, `notAfter` and days left, the Ready
   condition, and whether the names cover the listener hostname (a wildcard covers one label). The Gateways
-  list has a Certificate column with the nearest expiry. It reads cert-manager `Certificate` objects
-  (an optional CRD) and joins them to the listener's Secret by namespace and name; the dashboard still
-  does not read Secrets, because RBAC cannot limit a Secret `get` to `tls.crt`. Without cert-manager, with
-  no Certificate for the Secret, without permission, or for a cross-namespace reference (ReferenceGrants
-  are not checked yet) the view says the expiry is unknown and why.
+  list has a Certificate column with the nearest expiry (on screens 1600 px wide and up). It reads
+  cert-manager `Certificate` objects (an optional CRD) and joins them to the listener's Secret by
+  namespace and name; the dashboard still does not read Secrets, because RBAC cannot limit a Secret `get`
+  to `tls.crt`. Without cert-manager, with no Certificate for the Secret, without permission, or for a
+  cross-namespace reference (ReferenceGrants are not checked yet) the view says the expiry is unknown and
+  why.
 - Problems: an expired or not Ready listener certificate is an error; one that expires within
   `CERT_EXPIRY_WARN_DAYS` or does not cover the listener hostname is a warning. They appear under the
   Gateway in the Overview, with a plain-English explanation. The Gateway's own health is unchanged.

@@ -120,7 +120,7 @@ use built-in sample data.
 - **Listener certificates**: for every HTTPS and TLS (Terminate) listener the detail panel shows the
   certificate behind each `certificateRef`: the names it covers, its issuer, when it expires and how many
   days are left, whether cert-manager reports it Ready, and whether the names cover the listener hostname
-  (`*.example.com` covers one label). The Gateways list shows the nearest expiry. An expired or not Ready
+  (`*.example.com` covers one label). The Gateways list shows the nearest expiry on screens 1600 px wide and up. An expired or not Ready
   certificate is an error and one that expires within `CERT_EXPIRY_WARN_DAYS` (21 by default) or does not
   match the hostname is a warning, both in the Overview's Problems list. It reads cert-manager
   `Certificate` objects, never Secrets; see [Listener certificates](#listener-certificates).

@@ -418,7 +418,7 @@
             <thead><tr>
               <th scope="col" class="" :aria-sort="ariaSort('name')"><button type="button" class="th-btn" @click="sortBy('name')"><span>Name</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('name'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-sm" :aria-sort="ariaSort('namespace')"><button type="button" class="th-btn" @click="sortBy('namespace')"><span>Namespace</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('namespace'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-md col-opt">Class</th>
               <th scope="col" class="hide-md col-opt">Addresses</th><th scope="col" class="hide-lg col-opt">Listeners</th>
-              <th scope="col" class="hide-lg col-opt">Certificate</th>
+              <th scope="col" class="hide-xl col-opt">Certificate</th>
               <th scope="col" class="hide-sm col-opt">Routes</th><th scope="col" class="" :aria-sort="ariaSort('status')"><button type="button" class="th-btn" @click="sortBy('status')"><span>Status</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('status'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-sm col-age" :aria-sort="ariaSort('age')"><button type="button" class="th-btn" @click="sortBy('age')"><span>Age</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('age'))+'.svg)'" aria-hidden="true"></span></button></th>
             </tr></thead>
             <tbody>
@@ -453,7 +453,7 @@
                       </template>
                     </div>
                   </td>
-                  <td class="hide-lg col-opt">
+                  <td class="hide-xl col-opt">
                     <template x-if="row.o.certExpiry">
                       <div>
                         <span class="badge" :class="row.o.certExpiry.health" :title="certTitle(row.o.certExpiry)"><span class="hs" :data-h="row.o.certExpiry.health" aria-hidden="true"></span><span x-text="certCell(row.o.certExpiry)"></span></span>

@@ -760,7 +760,7 @@ def test_unreadable_empty_states_offer_diagnostics_not_the_guide():
 
 def test_ui_shows_certificates_in_the_list_and_the_detail_panel():
     html, js, reasons = _ui()
-    assert "<th scope=\"col\" class=\"hide-lg col-opt\">Certificate</th>" in html
+    assert "<th scope=\"col\" class=\"hide-xl col-opt\">Certificate</th>" in html
     assert "row.o.certExpiry" in html and "certTitle(row.o.certExpiry)" in html
     assert 'class="cert-block"' in html and "l.certs" in html
     assert "certificates: {}" in js and "found.d.certificates" in js and "CERT_STATE" in js
