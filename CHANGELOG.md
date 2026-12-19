@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- The audit line now also records `time` (UTC), `subject` (the token's `sub` in jwt mode, null in headers
+  mode), `groups`, `client` (the connection's peer address and the unverified `X-Forwarded-For` entries)
+  and `requestId`. Existing keys are unchanged.
+- `X-Request-Id`: accepted when it is a short safe token, generated otherwise, returned on every
+  response and used in the audit line and in related server log lines.
+
+### Security
+
+- `/api/me` no longer returns `allowedGroups` to callers who are not signed in.
+
 ## 2.2.0 - 2026-12-08
 
 Official logos for four more gateway controllers, and a single release workflow. No breaking changes

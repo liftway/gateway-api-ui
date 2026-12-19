@@ -104,8 +104,10 @@ def test_audit_log_for_writes(make, caplog):
         apply(c, READER)
     lines = [json.loads(r.message.removeprefix("audit ")) for r in caplog.records
              if r.name == "gateway-api-ui.audit"]
-    assert lines[0] == {"actor": "olga", "verb": "create", "kind": "HTTPRoute",
-                        "namespace": "team-a", "name": "web", "result": "ok"}
+    # the record also carries time, subject, groups, client and requestId (test_audit_record.py)
+    assert {k: lines[0][k] for k in ("actor", "verb", "kind", "namespace", "name", "result")} == {
+        "actor": "olga", "verb": "create", "kind": "HTTPRoute",
+        "namespace": "team-a", "name": "web", "result": "ok"}
     assert lines[1]["verb"] == "delete" and lines[1]["result"] == "ok"
     assert lines[2]["actor"] == "alice" and lines[2]["result"].startswith("denied")
     assert "spec" not in caplog.text and "apiVersion" not in caplog.text  # no manifest contents
