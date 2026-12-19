@@ -22,7 +22,7 @@ All notable changes to this project are documented here. The format follows
   conflicting listeners of one Gateway cross-checked with the controller's `Conflicted` condition. Shown in
   Problems as warnings (with their own explanations), as a badge on the Routes list, and as a Conflicts block
   in the route and Gateway detail panel that links the other object and opens the Request tester with a
-  request that demonstrates it. A listener with more than 2,000 attached routes is not checked and says so.
+  request that demonstrates it. Listener overlaps the specification allows (wildcard versus exact hostname) are `info` findings in `/api/conflicts` only, not problems. A listener with more than 2,000 attached routes is not checked and says so.
 - `GET /api/conflicts?namespace=&type=` (same authentication and validation as the other endpoints). The
   findings are also in `/api/overview` (`problems`, `conflicts`), a `conflicts` count on `/api/routes` items
   and `conflicts` in `/api/object` for routes and Gateways.

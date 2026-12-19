@@ -499,7 +499,11 @@ def analyze(gateways: list[dict], routes: list[dict], namespace_labels: dict[str
     for f in raw:
         f["id"] = _fid(f["type"], f["gateway"], f["objects"], f.pop("_idextra", "") if f["type"] == "cross_namespace_hostname" else
                        ("|".join(f["listeners"]) if f["type"] in ("listener_overlap", "too_many_routes") else ""))
-        f["severity"] = "warn"
+        # An overlap the specification allows (and the controller does not call a conflict) is only
+        # information: it is not a problem, so Problems and the badges leave it out.
+        allowed_overlap = (f["type"] == "listener_overlap" and f.get("conflict") is False
+                           and (f.get("controller") or {}).get("agreement") == "agree")
+        f["severity"] = "info" if allowed_overlap else "warn"
         have = merged.get(f["id"])
         if have is None:
             merged[f["id"]] = f
@@ -510,10 +514,7 @@ def analyze(gateways: list[dict], routes: list[dict], namespace_labels: dict[str
     out = sorted(merged.values(), key=lambda f: (order[f["type"]], f["gateway"], _okey(f["objects"][0]), f["id"]))
     truncated = max(len(out) - MAX_FINDINGS, 0)
     out = out[:MAX_FINDINGS]
-    counts: dict[str, int] = {}
-    for f in out:
-        counts[f["type"]] = counts.get(f["type"], 0) + 1
-    return {"findings": out, "counts": {"total": len(out), "byType": counts}, "truncated": truncated,
+    return {"findings": out, "counts": summarize(out), "truncated": truncated,
             "skippedListeners": skipped,
             "limits": {"maxRoutesPerListener": MAX_ROUTES_PER_LISTENER, "maxFindings": MAX_FINDINGS}}
 
@@ -521,6 +522,20 @@ def analyze(gateways: list[dict], routes: list[dict], namespace_labels: dict[str
 # ---------------------------------------------------------------------------
 # Views of the result
 # ---------------------------------------------------------------------------
+
+def summarize(findings: list[dict]) -> dict:
+    by_type: dict[str, int] = {}
+    by_sev = {"warn": 0, "info": 0}
+    for f in findings:
+        by_type[f["type"]] = by_type.get(f["type"], 0) + 1
+        by_sev[f["severity"]] += 1
+    return {"total": len(findings), "byType": by_type, "bySeverity": by_sev}
+
+
+def problems_only(findings: list[dict]) -> list[dict]:
+    """The findings that count as problems (severity warn); `info` ones are shown only in /api/conflicts."""
+    return [f for f in findings if f["severity"] == "warn"]
+
 
 def involved(finding: dict) -> list[str]:
     """`Kind/namespace/name` of every object a finding names."""

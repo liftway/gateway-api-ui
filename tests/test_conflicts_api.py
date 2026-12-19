@@ -47,7 +47,7 @@ def test_conflicts_endpoint_lists_findings(conflicting):
 
 def test_no_conflicts_in_the_default_fixture(make):
     body = make.client().get("/api/conflicts").json()
-    assert body["findings"] == [] and body["counts"] == {"total": 0, "byType": {}}
+    assert body["findings"] == [] and body["counts"] == {"total": 0, "byType": {}, "bySeverity": {"warn": 0, "info": 0}}
 
 
 def test_type_and_namespace_filters(conflicting):
@@ -157,3 +157,37 @@ def test_kube_down_is_a_503(make):
     def boom():
         raise RuntimeError("no cluster")
     assert TestClient(create_app(Settings.from_env({}), kube_factory=boom)).get("/api/conflicts").status_code == 503
+
+
+GW_WILD = {"metadata": {"name": "gw3", "namespace": "team-a"},
+           "spec": {"gatewayClassName": "eg", "listeners": [
+               {"name": "wild", "port": 81, "protocol": "HTTP", "hostname": "*.example.com"},
+               {"name": "exact", "port": 81, "protocol": "HTTP", "hostname": "a.example.com"}]},
+           "status": {"conditions": [{"type": "Accepted", "status": "True"}, {"type": "Programmed", "status": "True"}]}}
+
+
+def test_allowed_overlap_is_info_and_not_a_problem(make):
+    orig = make.kube.list_gateway
+    make.kube.list_gateway = lambda plural, namespace=None: [GW, GW_WILD] if plural == "gateways" else orig(plural, namespace)
+    make.kube.list_kind = lambda kind, namespace=None: [GW_WILD] if kind == "Gateway" else []
+    c = make.client()
+    body = c.get("/api/conflicts").json()
+    (f,) = body["findings"]
+    assert f["severity"] == "info" and f["conflict"] is False
+    assert body["counts"]["bySeverity"] == {"warn": 0, "info": 1}
+    ov = c.get("/api/overview").json()
+    assert not any(p["name"] == "gw3" for p in ov["problems"])
+    assert ov["conflicts"]["total"] == 0 and ov["conflicts"]["info"] == 1
+    # the detail panel still shows it, the list badges do not count it
+    d = c.get("/api/object", params={"kind": "Gateway", "name": "gw3", "namespace": "team-a"}).json()
+    assert d["conflicts"][0]["severity"] == "info"
+
+
+def test_overlap_the_controller_calls_a_conflict_stays_warn(make):
+    g = {**GW_WILD, "status": {**GW_WILD["status"], "listeners": [
+        {"name": "exact", "attachedRoutes": 0, "conditions": [{"type": "Conflicted", "status": "True", "reason": "HostnameConflict"}]}]}}
+    orig = make.kube.list_gateway
+    make.kube.list_gateway = lambda plural, namespace=None: [g] if plural == "gateways" else orig(plural, namespace)
+    (f,) = make.client().get("/api/conflicts").json()["findings"]
+    assert f["severity"] == "warn" and f["controller"]["agreement"] == "controller_only"
+    assert any(p["name"] == "gw3" for p in make.client().get("/api/overview").json()["problems"])

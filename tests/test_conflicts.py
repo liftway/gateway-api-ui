@@ -300,7 +300,7 @@ def test_identical_listeners_conflict_and_the_controller_agrees():
     g = gw_raw([listener("a", 80, "HTTP", "x.example.com"), listener("b", 80, "HTTP", "x.example.com")],
                {"a": conflicted("True"), "b": conflicted("True")})
     (f,) = find(cf.analyze([g], []), "listener_overlap")
-    assert f["conflict"] is True and f["reason"] == "HostnameConflict"
+    assert f["conflict"] is True and f["reason"] == "HostnameConflict" and f["severity"] == "warn"
     assert f["controller"]["agreement"] == "agree" and "controller agrees" in f["message"]
     assert [o["listener"] for o in f["objects"]] == ["a", "b"]
 
@@ -329,7 +329,7 @@ def test_overlapping_hostnames_are_an_overlap_not_a_conflict():
                 listener("any", 80, "HTTP")], {})
     out = find(cf.analyze([g], []), "listener_overlap")
     assert len(out) == 3 and all(f["conflict"] is False and f["reason"] == "Overlap" for f in out)
-    assert all(f["controller"]["agreement"] == "agree" for f in out)
+    assert all(f["controller"]["agreement"] == "agree" and f["severity"] == "info" for f in out)
 
 
 def test_overlap_the_controller_calls_a_conflict_is_a_disagreement():
@@ -337,6 +337,7 @@ def test_overlap_the_controller_calls_a_conflict_is_a_disagreement():
                {"exact": conflicted("True", "HostnameConflict")})
     (f,) = find(cf.analyze([g], []), "listener_overlap")
     assert f["controller"]["agreement"] == "controller_only" and "allows this overlap" in f["message"]
+    assert f["severity"] == "warn"   # the controller disagrees with the specification
 
 
 def test_controller_conflict_without_a_pair_is_reported_alone():

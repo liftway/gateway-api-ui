@@ -409,7 +409,8 @@ def create_app(settings: Settings | None = None,
         gws = [model.gateway_view(o) for o in gws_raw]
         rts = [model.route_view(o, t) for t, items in zip(("http", "grpc"), raw, strict=True) for o in items]
         value = conflicts.analyze(gws, rts, labels)
-        value["byObject"] = conflicts.by_object(value["findings"])
+        value["byObject"] = conflicts.by_object(conflicts.problems_only(value["findings"]))  # badges, Problems
+        value["byObjectAll"] = conflicts.by_object(value["findings"])                         # detail panel
         cx.update(key=key, refs=(gws_raw, raw, labels), value=value)
         return value
 
@@ -514,7 +515,8 @@ def create_app(settings: Settings | None = None,
             "routesByType": route_by_type,
             "health": {"gateways": tally(gws), "routes": tally(rts)},
             "problems": problems[:50],
-            "conflicts": {**cfx["counts"], "truncated": cfx["truncated"]},
+            "conflicts": {**conflicts.summarize(conflicts.problems_only(cfx["findings"])),
+                          "info": cfx["counts"]["bySeverity"]["info"], "truncated": cfx["truncated"]},
         }
 
 
@@ -581,10 +583,7 @@ def create_app(settings: Settings | None = None,
         found = [f for f in res["findings"]
                  if (type is None or f["type"] == type)
                  and (ns is None or any(o["namespace"] == ns for o in f["objects"]))]
-        counts: dict[str, int] = {}
-        for f in found:
-            counts[f["type"]] = counts.get(f["type"], 0) + 1
-        return {"findings": found, "counts": {"total": len(found), "byType": counts},
+        return {"findings": found, "counts": conflicts.summarize(found),
                 "truncated": res["truncated"], "skippedListeners": res["skippedListeners"],
                 "limits": res["limits"], "types": list(conflicts.TYPES)}
 
@@ -615,7 +614,7 @@ def create_app(settings: Settings | None = None,
                     meta.pop("annotations", None)
                 view = {**o, "metadata": meta}
                 okey = f"{kind}/{m.get('namespace')}/{name}"
-                found = (_conflicts(k)["byObject"].get(okey, ())
+                found = (_conflicts(k)["byObjectAll"].get(okey, ())
                          if kind in ("Gateway", "HTTPRoute", "GRPCRoute") else ())
                 return {"raw": view, "yaml": yaml.safe_dump(view, sort_keys=False, allow_unicode=True),
                     "conflicts": [conflicts.slim(f, okey) for f in found],

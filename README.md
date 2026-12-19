@@ -86,7 +86,7 @@ use built-in sample data.
   not applied); ReferenceGrants, filter behaviour and policy merging are not evaluated; TLSRoute and
   TCPRoute are not evaluated.
 - **Conflicting and shadowed routes**: a check across the routes attached to each listener, shown in
-  **Problems** as warnings, as a badge on the affected rows of the Routes list and as a **Conflicts**
+  **Problems** as warnings (allowed listener overlaps are only information in `/api/conflicts`), as a badge on the affected rows of the Routes list and as a **Conflicts**
   block in the route (and Gateway) detail panel that names the other object, links to it and, where one
   is easy to build, opens the Request tester with a request that shows the conflict. It reports
   **identical matches** (same route hostname and same path, method, headers and query parameters: the
@@ -594,8 +594,8 @@ a pattern that exceeds a limit is reported as not evaluated.
 the same authentication and group authorization as every other `/api/*` endpoint. `namespace` and `type`
 only narrow what is returned (a finding is kept when it names an object of that namespace); an unknown
 `type` is `400` with `code: invalid_parameter`. The response has `findings`, `counts` (`total`,
-`byType`), `truncated`, `skippedListeners`, `limits` and `types`. Each finding has a stable `id`, a
-`type`, `severity` (always `warn`), `title`, `message`, `gateway`, `listeners`, `hostnames`, `objects`
+`byType`, `bySeverity`), `truncated`, `skippedListeners`, `limits` and `types`. Each finding has a stable `id`, a
+`type`, `severity` (`warn`, or `info` for an allowed listener overlap), `title`, `message`, `gateway`, `listeners`, `hostnames`, `objects`
 (`kind`, `namespace`, `name`, `rule` and `match` as 0-based indexes, and a `role`: `winner`, `loser`,
 `shadowed`, `shadowing`, `claims`, `listener`), `tester` (the `/api/trace` parameters of a request that
 demonstrates it, or `null`) and, for listeners, `controller` with the agreement between the dashboard and
@@ -606,7 +606,7 @@ the controller's `Conflicted` condition (`agree`, `dashboard_only`, `controller_
 | `identical_match` | two rules on routes attached to the same listener with the same route hostname and the same match; `tieBreak` says which wins and why |
 | `shadowed_rule` | a rule whose every match is lost to matches of other rules; narrow by design, see above |
 | `cross_namespace_hostname` | one route hostname claimed by routes of two or more namespaces on a listener |
-| `listener_overlap` | listeners of one Gateway on the same port: `conflict: true` for the same protocol and hostname or incompatible protocols (HTTPS and TLS may share a port), otherwise an allowed overlap of hostnames. Also reported alone when the controller says `Conflicted=True` and the dashboard finds no cause |
+| `listener_overlap` | listeners of one Gateway on the same port: `conflict: true` (severity `warn`) for the same protocol and hostname or incompatible protocols (HTTPS and TLS may share a port); an overlap of hostnames that the specification allows is `conflict: false` with severity `info` (it stays in this endpoint only, and is not a problem, not counted in the overview or the badges) unless the controller reports it as `Conflicted=True`, which is a `warn` disagreement. Also reported alone when the controller says `Conflicted=True` and the dashboard finds no cause |
 | `too_many_routes` | the listener has more attached routes than the limit, so its routes were not compared |
 
 Limits: at most 2,000 attached routes are checked per listener (more produces one `too_many_routes`

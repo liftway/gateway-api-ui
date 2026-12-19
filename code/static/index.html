@@ -914,8 +914,8 @@
             <template x-for="f in drawer.conflicts" :key="f.id">
               <div class="listener-card conflict-card">
                 <div class="listener-head">
-                  <span class="hs" data-h="warn" aria-hidden="true"></span>
-                  <strong x-text="conflictLabel(f)"></strong>
+                  <span class="hs" :data-h="f.severity === 'info' ? 'unknown' : 'warn'" aria-hidden="true"></span>
+                  <strong x-text="conflictLabel(f) + (f.severity === 'info' ? ' (allowed)' : '')"></strong>
                   <span class="muted grow" x-text="'Gateway ' + f.gateway + ' · listener ' + f.listeners.join(', ')"></span>
                 </div>
                 <p class="cond-msg" x-text="f.message"></p>
