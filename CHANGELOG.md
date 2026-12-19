@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Stale status: an object whose conditions have an `observedGeneration` lower than `metadata.generation`
+  is no longer shown as healthy. An `ok` becomes `unknown` with a "Stale status" reason (a Learn case
+  and explanation are included); `error` and `warn` keep their level. A route whose `parentRefs` include
+  a Gateway that never reported is `unknown` too and the Problems list names it. The detail panel
+  shows both next to the conditions. The API adds
+  `generation`, `observedGeneration`, `stale` (all list and object views) and `unreportedParents`
+  (routes). Existing fields are unchanged. The Troubleshooting guide now has 23 cases.
+
 ## 2.2.0 - 2026-12-08
 
 Official logos for four more gateway controllers, and a single release workflow. No breaking changes

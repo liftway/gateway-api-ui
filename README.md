@@ -64,6 +64,10 @@ use built-in sample data.
   Empty states say why a list is empty.
 - **Detail panel** per object: status conditions, related objects (parents, routes, backends,
   policies, each with its own health), the raw YAML with copy buttons, and a `kubectl get` command.
+- **Stale status and silent parents**: an object whose conditions carry an `observedGeneration` lower
+  than `metadata.generation` is shown as `unknown` with a "Stale status" reason, because its status
+  describes an earlier version. A route with several `parentRefs` where one never reported (for
+  example a typo in the Gateway name) is `unknown` too, and the Problems list names the missing parent.
   On screens 1280 px wide or more it docks beside the list without blocking it; arrow keys in the
   table move the selection and the panel follows. On narrower screens it opens as a sheet with a
   focus trap. While it is docked, some optional table columns are hidden.
@@ -139,7 +143,7 @@ Six topics:
 - **Capabilities**: support levels and release channels, a filterable feature matrix, and what this
   cluster has installed (bundle version and channel, resources, features reported by each
   GatewayClass), read from `/api/capabilities`.
-- **Troubleshooting**: 21 cases. Start from the symptom (404, 503, a TLS error, a route that is not
+- **Troubleshooting**: 23 cases. Start from the symptom (404, 503, a TLS error, a route that is not
   attached) or from the condition reason. Each case animates the failing hop, shows what status
   says, the usual cause, the fix and the `kubectl` commands to confirm it. The Problems list and
   the detail panel link to the matching case.
@@ -502,7 +506,7 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 | `GET /api/context` | connection mode, context, Kubernetes version, effective write state |
 | `GET /api/overview`, `/api/graph` | overview and topology (optional `namespace`) |
 | `GET /api/routes`, `/api/gateways`, `/api/gatewayclasses`, `/api/policies` | filterable, sortable lists, see below |
-| `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health` (and `listenerConditions` for Gateways) |
+| `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health`, `stale`, `generation` and `observedGeneration` (and `listenerConditions` for Gateways, `unreportedParents` for routes) |
 | `GET /api/capabilities` | what the cluster serves: `bundle` (installed Gateway API version and channel, read from the CRD annotations; `null` when the CRDs cannot be read), `upstreamRelease` (the release the `channel` field refers to, currently v1.7.0), and per kind `version` (first served version found by probing, `null` when the CRD is missing or unreadable), `servedVersions` and `installedChannel` (from the CRD; `null` when unreadable), `channel` (`standard` for Gateway API kinds in the upstream release, `implementation` for Envoy Gateway / AI Gateway kinds); plus each GatewayClass's `supportedFeatures` |
 | `GET /api/related?kind=&name=&namespace=` | neighbours with health |
 | `GET /api/metrics/routes`, `/api/metrics/route`, `/api/metrics/check` | Prometheus-backed route metrics and diagnostics |
@@ -527,7 +531,8 @@ server, from the cached lists (no extra apiserver calls). All parameters are opt
 Every list response carries `counts: {all, error, warn, unknown, ok}`, computed over the `namespace`, `type`
 and `q` scope **before** the status filter (so filter chips can show how many of each exist), and `total`,
 the number of items after all filters. Items carry `health` and `createdAt` (RFC 3339, from
-`metadata.creationTimestamp`). Pagination applies after filtering and sorting.
+`metadata.creationTimestamp`), plus `generation`, `observedGeneration` and `stale` (and `unreportedParents`
+on routes). A stale item that would be `ok` is reported as `unknown`. Pagination applies after filtering and sorting.
 
 ## Development
 
