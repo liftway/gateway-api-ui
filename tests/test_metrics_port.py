@@ -74,8 +74,8 @@ def test_lifespan_starts_and_stops_the_listener(make):
 
 def test_start_fails_loudly_when_port_is_taken():
     with socket.socket() as s:
-        s.bind(("0.0.0.0", 0))
+        s.bind(("127.0.0.1", 0))
         s.listen()
         taken = s.getsockname()[1]
         with pytest.raises(RuntimeError, match="metrics listener did not start"):
-            MetricsServer(taken).start(timeout=3)
+            MetricsServer(taken, host="127.0.0.1").start(timeout=3)
