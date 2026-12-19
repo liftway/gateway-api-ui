@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- `AUTH_JWT_JWKS_CA_FILE` (chart value `auth.jwt.jwksCaFile`): PEM CA bundle used to verify an identity
+  provider behind a private CA. The app refuses to start if the file is missing or not a CA bundle.
+  Verification stays mandatory and cannot be disabled.
+
+### Security
+
+- A start-up warning is logged in `AUTH_MODE=jwt` when `AUTH_JWT_AUDIENCE` is empty, because any token
+  of the issuer is then accepted, including tokens issued to other applications.
+
 ## 2.2.0 - 2026-12-08
 
 Official logos for four more gateway controllers, and a single release workflow. No breaking changes

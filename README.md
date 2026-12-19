@@ -260,6 +260,7 @@ as values (right-hand column of each table).
 | `AUTH_JWT_JWKS_URL` | none | `auth.jwt.jwksUrl` | jwt mode, required: HTTPS URL of the JWKS document |
 | `AUTH_JWT_ISSUER` | none | `auth.jwt.issuer` | jwt mode, required: expected `iss` |
 | `AUTH_JWT_AUDIENCE` | empty | `auth.jwt.audience` | jwt mode: accepted `aud` values (comma-separated); empty means not checked |
+| `AUTH_JWT_JWKS_CA_FILE` | empty (public CAs) | `auth.jwt.jwksCaFile` | jwt mode: path to a PEM CA bundle for an identity provider behind a private CA; the app refuses to start if the file is missing or invalid. TLS verification cannot be turned off |
 | `AUTH_JWT_HEADER` | `Authorization` | `auth.jwt.header` | jwt mode: header carrying the token (`Bearer <jwt>` or the bare token) |
 | `AUTH_JWT_GROUPS_CLAIM` | `groups` | `auth.jwt.groupsClaim` | jwt mode: claim with the groups (list or comma-separated string; dotted paths such as `realm_access.roles` work) |
 | `AUTH_JWT_NAME_CLAIM` | `name` | `auth.jwt.nameClaim` | jwt mode: display-name claim |
@@ -320,7 +321,10 @@ the signature against the keys in `AUTH_JWT_JWKS_URL`, requires `exp`, checks th
 (optionally) the audience, and accepts only asymmetric algorithms: `none` and the `HS*` family are
 never accepted, which also rules out the "sign with the public key as an HMAC secret" attack. The
 JWKS is fetched over HTTPS with a timeout and cached; a token with an unknown `kid` triggers at most
-one refresh per 30 seconds. If the keys cannot be fetched, requests fail with `503`, never open. Because
+one refresh per 30 seconds. An identity provider behind a private CA is supported with
+`AUTH_JWT_JWKS_CA_FILE`; certificate verification is always on and cannot be disabled. Setting
+`AUTH_JWT_AUDIENCE` is strongly recommended: without it any token of the issuer is accepted, including
+tokens issued to other applications, and the app logs a warning at startup. If the keys cannot be fetched, requests fail with `503`, never open. Because
 the app does its own verification, forged identity headers are ignored and no network isolation is
 required. This works with Envoy Gateway's OIDC `forwardAccessToken` option and with oauth2-proxy
 configured to pass the token on in a header (point `AUTH_JWT_HEADER` at that header). Use this mode
