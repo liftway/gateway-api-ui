@@ -42,8 +42,16 @@ SECURITY
   proxy and cannot verify them. This is only safe when nothing but that proxy can
   reach the pod.
 {{- if include "gateway-api-ui.networkPolicyEnabled" . }}
+{{- if include "gateway-api-ui.sameNamespaceTrust" . }}
   A NetworkPolicy restricts ingress to the release namespace{{ if .Values.networkPolicy.from }} plus networkPolicy.from{{ end }}.
-{{- if not .Values.networkPolicy.from }}
+  WARNING: every pod in namespace {{ .Release.Namespace }} can reach the dashboard and present
+  identity headers, including a group from auth.writeGroups. Set networkPolicy.strict=true and
+  name your proxy in networkPolicy.from to trust only the proxy. (This will be the default in
+  the next major version.)
+{{- else }}
+  A NetworkPolicy restricts ingress to networkPolicy.from only (networkPolicy.strict=true).
+{{- end }}
+{{- if and (include "gateway-api-ui.sameNamespaceTrust" .) (not .Values.networkPolicy.from) }}
   WARNING: networkPolicy.from is empty. Add the namespace of your gateway's proxy
   pods, otherwise the dashboard is unreachable through the gateway.
 {{- end }}
@@ -52,6 +60,17 @@ SECURITY
   (networkPolicy.acknowledgeHeaderModeRisk=true). Make sure the pod is protected
   by other means. Consider auth.mode=jwt, which does not depend on network isolation.
 {{- end }}
+{{- end }}
+{{- if .Values.metrics.separatePort }}
+
+* /metrics is served on port {{ .Values.metrics.port }} (also the Service port), which the route and
+  Ingress do not use; the main port answers 404 for it.
+{{- else if or .Values.ingress.enabled .Values.httpRoute.enabled }}
+
+* WARNING: /metrics is served on the same port as the dashboard, so it is reachable on the
+  user-facing hostname without authentication (aggregate counts only). Set
+  metrics.separatePort=true to move it to a second port. (This will be the default in the
+  next major version.)
 {{- end }}
 {{- if .Values.write.enabled }}
 

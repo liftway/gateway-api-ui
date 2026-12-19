@@ -158,6 +158,13 @@ networkPolicy:
     #       app.kubernetes.io/name: prometheus
   # Also allow traffic from other pods in this release's namespace.
   allowSameNamespace: true
+  # Opt-in tighter trust for auth.mode=headers (the next major will make this the
+  # default). When true, same-namespace trust is switched off whatever
+  # allowSameNamespace says, so a pod next to the dashboard cannot present identity
+  # headers, and `from` MUST name the proxy: the render fails when it is empty.
+  # Remember to add your Prometheus namespace to `from` if it scrapes the pod.
+  # Has no effect with auth.mode=jwt.
+  strict: false
 
 extraEnv: []
   # - name: KUBE_CONTEXT
@@ -187,9 +194,18 @@ service:
   type: ClusterIP
   port: 80
 
-# Prometheus metrics are always served at /metrics on the http port. Enable the
-# ServiceMonitor and the PrometheusRule if you run the Prometheus Operator.
+# Prometheus metrics are served at /metrics on the http port by default, which is the
+# same port the HTTPRoute / Ingress send user traffic to. Enable the ServiceMonitor
+# and the PrometheusRule if you run the Prometheus Operator.
 metrics:
+  # Opt-in (the next major will make this the default): serve /metrics and /healthz on
+  # a second container and Service port that the HTTPRoute / Ingress never reference.
+  # The main port then answers 404 for /metrics. The ServiceMonitor follows the port.
+  # Add the port to your own scrape config or NetworkPolicy peers as needed; the
+  # chart's NetworkPolicy opens it too. Probes keep using the main port (/healthz is
+  # served there as well); you may point them at `port: metrics`.
+  separatePort: false
+  port: 8081
   serviceMonitor:
     enabled: false
     interval: 30s
