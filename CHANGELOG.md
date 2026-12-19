@@ -17,6 +17,11 @@ All notable changes to this project are documented here. The format follows
 - Chart: `topologySpreadConstraints` and `priorityClassName` for the pod spec.
 - Chart: `metrics.prometheusRule.*` renders a PrometheusRule with alerts for a failing scrape and for
   Gateways or routes in error (off by default).
+- The audit line now also records `time` (UTC), `subject` (the token's `sub` in jwt mode, null in headers
+  mode), `groups`, `client` (the connection's peer address and the unverified `X-Forwarded-For` entries)
+  and `requestId`. Existing keys are unchanged.
+- `X-Request-Id`: accepted when it is a short safe token, generated otherwise, returned on every
+  response and used in the audit line and in related server log lines.
 
 ### Changed
 
@@ -31,6 +36,7 @@ All notable changes to this project are documented here. The format follows
 
 - A start-up warning is logged in `AUTH_MODE=jwt` when `AUTH_JWT_AUDIENCE` is empty, because any token
   of the issuer is then accepted, including tokens issued to other applications.
+- `/api/me` no longer returns `allowedGroups` to callers who are not signed in.
 
 ## 2.2.0 - 2026-12-08
 

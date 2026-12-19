@@ -353,9 +353,9 @@ gateway. You can opt out of the policy with `networkPolicy.enabled=false` togeth
 acknowledgement the chart renders the policy anyway.
 
 `/healthz`, `/metrics` and the static files stay open (for probes, Prometheus and the single-page app);
-`/api/me` always answers so the UI can show its "access denied" screen. `/metrics` exposes counts of
-objects by health, not their names. A failed authorization answers `403` without echoing the caller's
-groups.
+`/api/me` always answers so the UI can show its "access denied" screen (without the allow-list, unless
+the caller is signed in). `/metrics` exposes counts of objects by health, not their names. A failed
+authorization answers `403` without echoing the caller's groups.
 
 Example for Envoy Gateway (header mode; adapt it for `forwardAccessToken` and `AUTH_MODE=jwt`):
 
@@ -402,8 +402,14 @@ of it:
 - cross-site requests are rejected ([below](#csrf-and-cross-site-requests));
 - a manifest is limited to 256 KiB and 20 documents, YAML anchors and aliases are rejected, and
   `kind`, names and namespaces are validated;
-- every attempt is logged at INFO on the `gateway-api-ui.audit` logger as one JSON line with actor,
-  verb, kind, namespace, name and result. Manifest contents are never logged;
+- every attempt is logged at INFO on the `gateway-api-ui.audit` logger as one JSON line (`audit {...}`)
+  with `actor`, `verb`, `kind`, `namespace`, `name`, `result`, `time` (UTC, RFC 3339, milliseconds),
+  `subject`, `groups` (sorted, at most 50), `client` and `requestId`. `subject` is the token's `sub`
+  claim in jwt mode and null in headers mode, where no identity is verified by the app. `client.peer` is
+  the address the connection came from (the proxy, when there is one); `client.forwardedFor` lists the
+  `X-Forwarded-For` entries (at most 5, each cleaned and cut to 64 characters) exactly as the proxy or
+  caller sent them: the app does not verify them. `requestId` matches the `X-Request-Id` response header
+  and the access log of your gateway. Manifest contents are never logged;
 - the ClusterRole receives write verbs only when `write.enabled` is set, and the chart refuses to render
   write mode without authentication.
 
@@ -462,6 +468,12 @@ deployment needs something different.
 - Error responses carry a short message and a stable `code`, never exception text, kubeconfig details,
   Prometheus URLs or group lists. Details are logged on the server. For apply and delete failures the
   response includes the apiserver's `reason` and `message`.
+- Every response carries an `X-Request-Id` header. A request's own `X-Request-Id` is kept when it is a
+  short safe token (1 to 64 characters of `A-Z a-z 0-9 . _ -`) and replaced by a generated id otherwise.
+  The id appears in the audit line and in the server log lines for blocked and failed requests.
+- `/api/me` does not disclose `AUTH_ALLOWED_GROUPS` to callers who are not signed in (`allowedGroups`
+  is empty). A signed-in user who is not allowed still gets the list, so the UI can say which groups
+  grant access.
 - `kind`, `name`, `namespace` and metrics `keys` parameters are validated against Kubernetes naming rules.
 - `/api/refresh` invalidates the cache at most once per second.
 - The Prometheus label for the request path is the matched route template, so random URLs cannot create
@@ -523,7 +535,7 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/me` | identity, `allowed`, `canWrite`, logout path |
+| `GET /api/me` | identity, `allowed`, `canWrite`, logout path; `allowedGroups` is empty for callers who are not signed in |
 | `GET /api/context` | connection mode, context, Kubernetes version, effective write state |
 | `GET /api/overview`, `/api/graph` | overview and topology (optional `namespace`) |
 | `GET /api/routes`, `/api/gateways`, `/api/gatewayclasses`, `/api/policies` | filterable, sortable lists, see below |

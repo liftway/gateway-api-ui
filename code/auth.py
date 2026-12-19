@@ -266,6 +266,8 @@ class Principal:
     email: str | None = None
     groups: tuple[str, ...] = ()
     error: AuthError | None = field(default=None, compare=False)
+    # Stable identity from the verified token's `sub` (jwt mode only; headers mode has none).
+    subject: str | None = None
 
     @property
     def display(self) -> str | None:
@@ -491,7 +493,8 @@ class JwtAuthenticator:
             # A valid token without any usable identity claim (e.g. a client
             # credentials token) is not a user session.
             return Principal(error=AuthError(401, "invalid_token", "token carries no user identity"))
-        return Principal(True, name, username, email, groups)
+        return Principal(True, name, username, email, groups,
+                         subject=_clean(claims.get("sub")))
 
 
 class OpenAuthenticator:
@@ -540,10 +543,7 @@ def has_write_group(cfg: AuthConfig, principal: Principal) -> bool:
 
 def identity_view(cfg: AuthConfig, principal: Principal, can_write: bool) -> dict:
     """The /api/me view model."""
-    if cfg.enabled and not principal.authenticated:
-        authenticated = False
-    else:
-        authenticated = True
+    authenticated = not (cfg.enabled and not principal.authenticated)
     return {
         "authEnabled": cfg.enabled,
         "authMode": cfg.mode if cfg.enabled else None,
@@ -554,6 +554,7 @@ def identity_view(cfg: AuthConfig, principal: Principal, can_write: bool) -> dic
         "username": principal.username,
         "email": principal.email,
         "groups": list(principal.groups),
-        "allowedGroups": list(cfg.allowed_groups),
+        # The allow-list is not disclosed to callers who are not signed in.
+        "allowedGroups": list(cfg.allowed_groups) if authenticated else [],
         "logoutUrl": cfg.logout_path,
     }
