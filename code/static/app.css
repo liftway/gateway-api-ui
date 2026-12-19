@@ -263,6 +263,9 @@ a.kpi-cell:hover{background:var(--panel-2)}
 .listener-card{border:1px solid var(--line);border-radius:.75rem;padding:.75rem .875rem;margin-bottom:.75rem;background:var(--panel)}
 .listener-head{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;padding-bottom:.375rem;border-bottom:1px solid var(--line)}
 .listener-card .cond{padding:.5rem 0}
+.cert-block{margin-top:.5rem;padding-top:.5rem;border-top:1px solid var(--line)}
+.cert-title{margin:0;font:600 .8125rem var(--font-sans, inherit);color:var(--muted)}
+.cert-block .detail-kv{margin:.375rem 0 0}
 .cond-bad .cond-head strong{color:var(--bad-fg)}
 .all-clear{display:flex;align-items:center;gap:.75rem;padding:1.25rem;color:var(--ok-fg);font-weight:600}
 .side-list{display:grid}

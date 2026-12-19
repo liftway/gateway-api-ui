@@ -61,7 +61,8 @@ a statement of intent, not a promise of dates.
 ## Next
 
 - **Debugging depth**: conflicting or duplicate hostnames and listener conflicts; cross-namespace
-  `ReferenceGrant` validation ("does this route actually have permission?"); per-object event
+  `ReferenceGrant` validation ("does this route actually have permission?", which would also let the
+  listener certificate view check a certificate in another namespace; it is "Not checked" today); per-object event
   timeline; more "why is this broken?" explanations (the common reasons are covered today).
 - **Live updates**: `watch`-based updates instead of polling.
 - **Request-path tester**: given host, path and method, show which listener, route and backend match.

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import auth
+import certs
 import metrics
 import model
 import prom
@@ -386,13 +387,27 @@ def create_app(settings: Settings | None = None,
         return {**shape_list(items, lq, q, limit, offset), "incomplete": k.incomplete([RID_CLASSES])}
 
 
+    def with_certificates(k: KubeClient, views: list[dict], namespace: str | None) -> list[dict]:
+        """Add the certificate state of every TLS-terminating listener to gateway views. The
+        Certificates are listed only when some listener has a certificateRef."""
+        items, state = ([], certs.READ_OK)
+        if any(certs.terminating_listeners(g) for g in views):
+            items, state = k.certificates(namespace)
+        index = certs.index_certificates(items)
+        now = certs.utcnow()
+        for g in views:
+            certs.annotate_gateway(g, index, state, now, settings.cert_warn_days)
+        return views
+
     @app.get("/api/gateways")
     def gateways(namespace: str | None = Depends(ns_param), lq: ListQuery = Depends(list_query),
                  q: str | None = Query(default=None, max_length=200),
                  limit: int | None = Query(default=None, ge=1, le=1000),
                  offset: int = Query(default=0, ge=0)):
         k = kube()
-        items = [model.gateway_view(o) for o in k.list_gateway("gateways", _ns(namespace))]
+        items = with_certificates(
+            k, [model.gateway_view(o) for o in k.list_gateway("gateways", _ns(namespace))],
+            _ns(namespace))
         return {**shape_list(items, lq, q, limit, offset),
                 "incomplete": k.incomplete([RID_GATEWAYS], _ns(namespace))}
 
@@ -453,7 +468,8 @@ def create_app(settings: Settings | None = None,
         k = kube()
         ns = _ns(namespace)
         classes = [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]
-        gws = [model.gateway_view(o) for o in k.list_gateway("gateways", ns)]
+        gws = with_certificates(
+            k, [model.gateway_view(o) for o in k.list_gateway("gateways", ns)], ns)
         rts = _all_routes(k, ns)
 
         def tally(items):
@@ -474,6 +490,7 @@ def create_app(settings: Settings | None = None,
                     # additive: full condition detail (incl. message and listener)
                     "details": details[:5],
                 })
+        _add_certificate_problems(problems, gws)
         problems.sort(key=lambda p: rank[p["health"]])  # stable: error, warn, unknown
 
         route_by_type: dict[str, int] = {}
@@ -494,6 +511,27 @@ def create_app(settings: Settings | None = None,
             "incomplete": k.incomplete([RID_CLASSES, RID_GATEWAYS, *RID_ROUTES], ns),
         }
 
+
+    def _add_certificate_problems(problems: list[dict], gws: list[dict]) -> None:
+        """Certificate problems (expired or not ready: error; expiring or the wrong hostname:
+        warn) join the entry of their Gateway, or open one. The entry takes the worse health."""
+        rank = {"error": 0, "warn": 1, "unknown": 2}
+        for g in gws:
+            details = certs.gateway_cert_details(g)
+            if not details:
+                continue
+            worst = min((d["severity"] for d in details), key=rank.__getitem__)
+            entry = next((p for p in problems if p["kind"] == "Gateway" and p["name"] == g["name"]
+                          and p["namespace"] == g.get("namespace")), None)
+            if entry is None:
+                entry = {"kind": "Gateway", "name": g["name"], "namespace": g.get("namespace"),
+                         "health": worst, "reasons": [], "details": []}
+                problems.append(entry)
+            elif rank[worst] < rank[entry["health"]]:
+                entry["health"] = worst
+            entry["reasons"] += [model.problem_reason(d) for d in details][:3]
+            entry["details"] += [{k: v for k, v in d.items() if k != "severity"}
+                                 for d in details][:5]
 
     # ---------------------------------------------------------------------------
     # topology graph
@@ -544,8 +582,13 @@ def create_app(settings: Settings | None = None,
                 else:
                     meta.pop("annotations", None)
                 view = {**o, "metadata": meta}
+                extra = {}
+                if kind == "Gateway":
+                    gv = with_certificates(k, [model.gateway_view(o)], m.get("namespace"))[0]
+                    extra["certificates"] = {ls["name"]: ls["certificates"]
+                                             for ls in gv["listeners"] if ls["certificates"]}
                 return {"raw": view, "yaml": yaml.safe_dump(view, sort_keys=False, allow_unicode=True),
-                    **model.object_health(kind, o)}
+                    **model.object_health(kind, o), **extra}
         reg = KIND_REGISTRY[kind]
         gaps = k.incomplete([resource_id(reg[0], reg[2])], _ns(namespace))
         if gaps:  # not found, or not readable: do not claim the object does not exist

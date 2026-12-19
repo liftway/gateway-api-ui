@@ -17,9 +17,29 @@ All notable changes to this project are documented here. The format follows
   with a link to Diagnostics. A forbidden or failing LIST no longer looks like "no routes" or "zero
   endpoints".
 - Metrics `gatewayapi_resource_readable{resource}` and `gatewayapi_list_failures_total{resource,class}`.
+- Listener certificates: for every HTTPS and TLS (Terminate) listener the detail panel shows the
+  certificate behind each `certificateRef`: names covered, issuer, `notAfter` and days left, the Ready
+  condition, and whether the names cover the listener hostname (a wildcard covers one label). The Gateways
+  list has a Certificate column with the nearest expiry. It reads cert-manager `Certificate` objects
+  (an optional CRD) and joins them to the listener's Secret by namespace and name; the dashboard still
+  does not read Secrets, because RBAC cannot limit a Secret `get` to `tls.crt`. Without cert-manager, with
+  no Certificate for the Secret, without permission, or for a cross-namespace reference (ReferenceGrants
+  are not checked yet) the view says the expiry is unknown and why.
+- Problems: an expired or not Ready listener certificate is an error; one that expires within
+  `CERT_EXPIRY_WARN_DAYS` or does not cover the listener hostname is a warning. They appear under the
+  Gateway in the Overview, with a plain-English explanation. The Gateway's own health is unchanged.
+- Setting `CERT_EXPIRY_WARN_DAYS` (chart `config.certExpiryWarnDays`, default 21, whole days 1 to 3650; an
+  invalid value stops the app from starting).
+- Metric `gatewayapi_listener_certificate_expiry_seconds{namespace,gateway,listener,secret}`: seconds until
+  `notAfter`, negative when expired, only for certificates that were found.
+- RBAC: the chart ClusterRole and `deploy/rbac.yaml` gain `get`, `list` and `watch` on
+  `certificates.cert-manager.io`, and nothing else. Diagnostics lists Certificate and prints the rule when it
+  is forbidden. With your own ClusterRole, add that rule; without it the certificate state is "Not allowed".
 
 ### Changed
 
+- In an empty state caused by data that could not be read ("Nothing could be shown", and the same in
+  Topology) the button is now "Open Diagnostics" instead of "Read the guide".
 - Topology and the Related tab tell "Service not found" (an error on the route) from "Services could not
   be listed" (unknown); the same for EndpointSlices. A backend whose Service is not in the listed
   namespace filter is no longer called missing. A backend with a Service that is not found is now `error`

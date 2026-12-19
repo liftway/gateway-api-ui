@@ -219,7 +219,7 @@ def test_diagnostics_separates_forbidden_absent_and_ok():
     assert row(rep, HTTPROUTES)["state"] == "forbidden"
     assert row(rep, k8s.resource_id("gateway.envoyproxy.io", "securitypolicies"))["state"] == "absent"
     assert row(rep, k8s.resource_id(GW, "gateways"))["state"] == "ok"
-    assert rep["summary"] == {"ok": 9, "absent": 5, "forbidden": 1, "error": 0, "unknown": 0}
+    assert rep["summary"] == {"ok": 9, "absent": 6, "forbidden": 1, "error": 0, "unknown": 0}
 
 
 def test_missing_rule_is_paste_ready_and_merged_per_group():

@@ -56,6 +56,10 @@ class FakeKube:
         self._resolved_version: dict = {}
         self.gaps: list[dict] = []          # what incomplete() reports, set by a test
         self.diag: dict = {"items": [], "summary": {}, "missingRulesYaml": None}
+        self.gateways: list[dict] | None = None     # replaces the default Gateway list when set
+        self.certs: list[dict] = []                 # cert-manager Certificates
+        self.cert_state = "absent"                  # how reading them went: ok/absent/forbidden/error
+        self.cert_reads: list[str | None] = []      # namespace of every certificates() call
 
     def incomplete(self, resources, namespace=None):
         return [g for g in self.gaps if g["resource"] in resources]
@@ -78,15 +82,23 @@ class FakeKube:
                     {"kind": "TCPRoute", "group": "gateway.networking.k8s.io", "version": None,
                      "channel": "standard", "installedChannel": None, "servedVersions": []}]}
 
+    def certificates(self, namespace=None):
+        self.cert_reads.append(namespace)
+        if self.cert_state != "ok":
+            return [], self.cert_state
+        return [c for c in self.certs if namespace in (None, c["metadata"].get("namespace"))], "ok"
+
     def list_gateway(self, plural, namespace=None):
-        data = {"gateways": [GW], "httproutes": [ROUTE], "gatewayclasses": [CLASS]}.get(plural, [])
+        gws = [GW] if self.gateways is None else self.gateways
+        data = {"gateways": gws, "httproutes": [ROUTE], "gatewayclasses": [CLASS]}.get(plural, [])
         return [o for o in data if namespace in (None, o["metadata"].get("namespace"))]
 
     def list_ai(self, plural, namespace=None):
         return []
 
     def list_kind(self, kind, namespace=None):
-        data = {"Gateway": [GW], "HTTPRoute": [ROUTE]}.get(kind, [])
+        data = {"Gateway": [GW] if self.gateways is None else self.gateways,
+                "HTTPRoute": [ROUTE]}.get(kind, [])
         return [o for o in data if namespace in (None, o["metadata"].get("namespace"))]
 
     def policy_available(self, kind):

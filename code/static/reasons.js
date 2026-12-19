@@ -65,6 +65,29 @@ window.GATEWAY_REASONS = {
     summary: 'The listener (or Gateway) is syntactically or semantically invalid and cannot be programmed.',
     fix: 'Look at the other conditions on the same listener (for example ResolvedRefs) for the cause and fix that first.',
   },
+  // The four below are raised by this dashboard, not by a controller: it reads each listener's
+  // certificateRefs and joins them to cert-manager Certificate objects (it never reads Secrets).
+  // `guide: false` means the Learn guide has no page for them.
+  CertificateExpired: {
+    spec: false, guide: false,
+    summary: 'The certificate behind a listener has passed its notAfter time. Clients refuse the TLS handshake, so the listener serves errors.',
+    fix: 'Look at the Certificate cert-manager manages for this Secret (kubectl describe certificate -n <namespace> <name>) and its CertificateRequest, Order and Challenge to see why renewal failed. Fix that and cert-manager issues a new certificate.',
+  },
+  CertificateNotReady: {
+    spec: false, guide: false,
+    summary: 'cert-manager reports that the Certificate behind a listener is not Ready, so the Secret may be missing, stale or about to stop working.',
+    fix: 'Read the Ready condition message shown above, then check the Certificate’s Issuer or ClusterIssuer and the CertificateRequest cert-manager created (kubectl describe certificate -n <namespace> <name>).',
+  },
+  CertificateExpiring: {
+    spec: false, guide: false,
+    summary: 'The certificate behind a listener expires within the warning window (CERT_EXPIRY_WARN_DAYS, 21 days by default). cert-manager normally renews at two thirds of the lifetime, so a certificate this close to expiry usually means a renewal is failing.',
+    fix: 'Check the Certificate’s status and its CertificateRequest for errors (kubectl describe certificate -n <namespace> <name>). If the certificate is managed outside cert-manager, renew it before the date shown.',
+  },
+  CertificateHostnameMismatch: {
+    spec: false, guide: false,
+    summary: 'The names on the certificate (spec.dnsNames of the cert-manager Certificate) do not include this listener’s hostname, so browsers will report a name mismatch. A wildcard name such as *.example.com covers exactly one label.',
+    fix: 'Add the listener hostname to the Certificate’s dnsNames, or change the listener hostname to one the certificate covers.',
+  },
   'No parent status': {
     spec: false,
     summary: 'No controller has written a status for this route. Its parent Gateway may not exist, or no controller handles that Gateway’s class.',

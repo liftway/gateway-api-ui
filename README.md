@@ -78,12 +78,19 @@ use built-in sample data.
   section instead of producing an error.
 - **Diagnostics**: tells "the dashboard is not allowed to read this" from "there is nothing there". For
   each resource it lists (GatewayClass, Gateway, the route kinds, the policy kinds, Namespace, Service,
-  EndpointSlice) it shows whether the CRD is installed and which version is served, whether LIST is
+  EndpointSlice, and cert-manager's Certificate) it shows whether the CRD is installed and which version is served, whether LIST is
   allowed, when it last succeeded and the class of the last error. For a resource it may not read it
   prints the missing ClusterRole rule, ready to paste. A view built from something that could not be
   read shows a banner naming it, with a link to Diagnostics; Topology and the Related tab say "Service
   not found" (an error) apart from "Services could not be listed" (unknown). See
   [Troubleshooting](#troubleshooting).
+- **Listener certificates**: for every HTTPS and TLS (Terminate) listener the detail panel shows the
+  certificate behind each `certificateRef`: the names it covers, its issuer, when it expires and how many
+  days are left, whether cert-manager reports it Ready, and whether the names cover the listener hostname
+  (`*.example.com` covers one label). The Gateways list shows the nearest expiry. An expired or not Ready
+  certificate is an error and one that expires within `CERT_EXPIRY_WARN_DAYS` (21 by default) or does not
+  match the hostname is a warning, both in the Overview's Problems list. It reads cert-manager
+  `Certificate` objects, never Secrets; see [Listener certificates](#listener-certificates).
 - **Providers**: the controller behind each GatewayClass is detected and shown with the project's
   official logo where one is shipped (Envoy, Cilium, Istio, Contour, Traefik, NGINX, Kong, HAProxy).
   Other controllers (GKE Gateway, AWS Gateway, unknown ones) show a neutral icon. See [Third-party assets](#third-party-assets).
@@ -245,6 +252,7 @@ as values (right-hand column of each table).
 | `KUBE_CONTEXT` | current context | | kubeconfig context (local mode only) |
 | `KUBECONFIG` | `~/.kube/config` | | kubeconfig path (local mode only) |
 | `CACHE_TTL_SECONDS` | `5` | `config.cacheTtlSeconds` | server-side cache TTL for apiserver reads (the LISTs are served from the apiserver watch cache, so data can trail the cluster by a moment on top of this) |
+| `CERT_EXPIRY_WARN_DAYS` | `21` | `config.certExpiryWarnDays` | a listener certificate that expires within this many days is a warning in Problems. Whole days, 1 to 3650; any other value stops the app from starting, so a typo cannot turn the warning off. See [Listener certificates](#listener-certificates) |
 | `CLUSTER_NAME` | `in-cluster` | `config.clusterName` | label shown in the UI when running in a pod |
 | `LOG_LEVEL` | `INFO` | `config.logLevel` | log verbosity |
 | `API_DOCS_ENABLED` | `false` | `config.apiDocsEnabled` | serve OpenAPI and Swagger UI at `/api/docs` (Swagger UI loads scripts from a CDN, which the default CSP blocks) |
@@ -315,7 +323,8 @@ The dashboard lists Gateway API objects, the supported policy CRDs, Services and
 CustomResourceDefinitions of those kinds to report the installed Gateway API version and channel; if that
 is denied the capabilities view simply shows less. Everyone who may use the dashboard sees
 all of them, including hostnames, backend names and the raw object YAML. It does not read Secrets
-(TLS certificate references are shown by name only). The raw object view drops `managedFields` and
+(TLS certificate references are shown by name only; see [Listener certificates](#listener-certificates)
+for how expiry is shown without reading them). The raw object view drops `managedFields` and
 the `kubectl.kubernetes.io/last-applied-configuration` annotation. If that visibility is too broad
 for your cluster, restrict who can reach the dashboard with `AUTH_ALLOWED_GROUPS`.
 
@@ -329,6 +338,45 @@ may open it, including a user without write rights. It shows which API groups an
 dashboard's ServiceAccount can list, the HTTP status and a short error class of a failed LIST (for example
 `forbidden`, `server_error`, `timeout`), and the RBAC rule to add. It never shows an apiserver error body,
 object names or other cluster data.
+
+### Listener certificates
+
+For each HTTPS or TLS (Terminate) listener the dashboard shows when its certificate expires, without
+reading any Secret. Kubernetes RBAC cannot limit a `get` on a Secret to its `tls.crt`, so a ServiceAccount
+that may read the certificate can read every private key in the namespace, or in the cluster. Instead the
+dashboard lists cert-manager `Certificate` objects (`cert-manager.io/v1`, read-only: `get`, `list` and
+`watch` on `certificates` and nothing else) and joins each one to the listener's `certificateRefs` by the
+Secret's namespace and name (`spec.secretName`). What it shows is what cert-manager says it issued into
+that Secret: `status.notAfter`, `status.notBefore`, the `Ready` condition, `spec.dnsNames` and
+`spec.issuerRef`. There is no opt-in mode that reads Secrets.
+
+Each certificate has one state:
+
+| State | Meaning | Problems |
+|---|---|---|
+| Valid | Ready, covers the listener hostname, expires later than the warning window | |
+| Expiring soon | expires within `CERT_EXPIRY_WARN_DAYS` (inclusive) | warning |
+| Hostname mismatch | none of the certificate's names covers the listener hostname. A wildcard such as `*.example.com` covers exactly one label (`a.example.com`, not `example.com` or `a.b.example.com`); a wildcard listener hostname needs the same wildcard name. A listener with no hostname is not compared | warning |
+| Expired | `notAfter` has passed | error |
+| Not ready | cert-manager reports the `Ready` condition false, or none yet; the condition message is shown | error |
+| No Certificate found | no Certificate in the Gateway's namespace has this Secret, so the expiry is unknown: the Secret may have been issued outside cert-manager | |
+| cert-manager not installed | the `Certificate` CRD is absent, so the expiry is unknown | |
+| Not allowed | the ServiceAccount may not list Certificates (Diagnostics prints the rule to add) | |
+| Could not be read | listing Certificates failed for another reason | |
+| Not checked | the reference points to a Secret in another namespace, which only works when a ReferenceGrant allows it, and the dashboard does not check ReferenceGrants yet; or it is not a core Secret reference | |
+
+The unknown states say nothing about the certificate and raise no problem. A certificate can have more
+than one problem (for example expired and not ready); the Problems list shows each of them under the
+Gateway. If several Certificates name the same Secret, the Ready one with the latest expiry is shown.
+The state describes the Certificate object: if someone replaces the Secret's contents by hand, cert-manager's
+status does not follow. The Gateway's own health is not changed by certificate problems.
+
+With the Helm chart the ClusterRole already has the `certificates` rule (`rbac.create=true`); with your own
+ClusterRole add it from `deploy/rbac.yaml`. A cluster without cert-manager needs nothing: the rule is
+harmless and the view says that expiry is unknown and why.
+
+The metric `gatewayapi_listener_certificate_expiry_seconds` (see [Metrics](#metrics)) carries the same
+number, for alerts that do not need the UI.
 
 ### Authentication modes
 
@@ -505,12 +553,14 @@ read from the cached client at scrape time:
 | `gatewayapi_policies` | `kind`, `health` | policies by kind and health |
 | `gatewayapi_listeners_total` | | Gateway listeners |
 | `gatewayapi_attached_routes_total` | | routes attached across all listeners |
+| `gatewayapi_listener_certificate_expiry_seconds` | `namespace`, `gateway`, `listener`, `secret` | seconds until the cert-manager Certificate behind a listener's `certificateRef` expires (`notAfter`), negative once expired. Only for certificates that were found: a listener whose certificate is unknown has no series |
 | `gatewayapi_resource_readable` | `resource` | 1 if the latest LIST of the resource succeeded (or its CRD is absent), 0 if it failed. `resource` is `<api group>/<plural>`, with `core` for the core group |
 | `gatewayapi_list_failures_total` | `resource`, `class` | failed LISTs since the process started, by error class: `forbidden`, `unauthorized`, `server_error`, `timeout`, `rate_limited`, `connection`, `tls`, `client_error`, `other` |
 | `gatewayapi_ui_http_requests_total` | `method`, `path`, `status` | requests; `path` is the route template or `other` |
 | `gatewayapi_ui_http_request_duration_seconds` | `method`, `path` | request latency |
 
-Example alerts: `sum(gatewayapi_routes{health="error"}) > 0`, and
+Example alerts: `sum(gatewayapi_routes{health="error"}) > 0`,
+`gatewayapi_listener_certificate_expiry_seconds < 14 * 86400` for a certificate that is close to expiry, and
 `gatewayapi_resource_readable == 0` for a dashboard that has lost a permission. With the Prometheus Operator, enable the
 ServiceMonitor with `--set metrics.serviceMonitor.enabled=true`.
 
@@ -524,7 +574,8 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 | `GET /api/context` | connection mode, context, Kubernetes version, effective write state |
 | `GET /api/overview`, `/api/graph` | overview and topology (optional `namespace`) |
 | `GET /api/routes`, `/api/gateways`, `/api/gatewayclasses`, `/api/policies` | filterable, sortable lists, see below |
-| `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health` (and `listenerConditions` for Gateways) |
+| `GET /api/gateways` (certificates) | each listener that terminates TLS carries `certificates`, one entry per `certificateRef`: `state`, `health`, `issues`, `secret`, `certificate`, `names`, `issuer`, `notBefore`, `notAfter`, `secondsLeft`, `daysLeft`, `ready`, `covered` and a `message`. The Gateway carries `certHealth` and `certExpiry` (the nearest expiry, or why it is unknown). Additive: the Gateway's `health` is unchanged |
+| `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health` (and `listenerConditions` and `certificates` by listener name, for Gateways) |
 | `GET /api/capabilities` | what the cluster serves: `bundle` (installed Gateway API version and channel, read from the CRD annotations; `null` when the CRDs cannot be read), `upstreamRelease` (the release the `channel` field refers to, currently v1.7.0), and per kind `version` (first served version found by probing, `null` when the CRD is missing or unreadable), `servedVersions` and `installedChannel` (from the CRD; `null` when unreadable), `channel` (`standard` for Gateway API kinds in the upstream release, `implementation` for Envoy Gateway / AI Gateway kinds); plus each GatewayClass's `supportedFeatures` |
 | `GET /api/related?kind=&name=&namespace=` | neighbours with health. A backend carries a `note` when its state is "Service not found" (health `error`) or "Services could not be listed" (health `unknown`) |
 | `GET /api/diagnostics` | per resource the dashboard lists: `state` (`ok`, `absent`, `forbidden`, `error`, `unknown`), `version` (served version, `null` if absent), `listAllowed` (`true`, `false`, or `null` when unknown), `lastSuccess`, `lastError` (`class`, HTTP `status`, time), `failingScopes`, and for a forbidden resource `rule` / `ruleYaml`; plus `summary` and `missingRulesYaml`, the rules to add to the ClusterRole. Probes with a one-item read, cached for `CACHE_TTL_SECONDS`. Same access as the other read endpoints |
@@ -574,6 +625,13 @@ use your own, or `rbac.create=false`, the rules are the read rules from `deploy/
 | Not installed | the CRD is absent | fine for optional kinds (policies, AI Gateway, TLS/TCP/UDP routes); install the CRDs for a required one |
 | Missing (a required resource) | GatewayClass, Gateway or HTTPRoute CRD is absent | install the Gateway API CRDs |
 | Error (`server_error`, `timeout`, `connection`) | the apiserver or the network failed | transient errors recover by themselves on the next read; if it persists check the apiserver and the NetworkPolicy |
+
+**A listener certificate says "expiry unknown".** The dashboard reads cert-manager `Certificate` objects, not
+Secrets, so it needs one for the Secret. "cert-manager not installed" means the `Certificate` CRD is absent;
+"No Certificate found" means cert-manager has no Certificate with that `spec.secretName` in the Gateway's
+namespace (a certificate issued by hand or by another tool); "Not allowed" means the ClusterRole lacks the
+`certificates` rule shown in Diagnostics; "Not checked" is a reference to a Secret in another namespace. None
+of these is a problem with the certificate itself.
 
 In Topology a backend whose Service is **not found** is an error, and one whose Service state is **unknown**
 means the Services (or EndpointSlices) could not be listed, which says nothing about the route itself.

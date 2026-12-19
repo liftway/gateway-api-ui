@@ -31,6 +31,10 @@ rbac:
 config:
   # Server-side cache TTL (seconds) to spare the apiserver on auto-refresh.
   cacheTtlSeconds: 5
+  # Warn about a listener certificate that expires within this many days (cert-manager
+  # Certificate status; Secrets are never read). Whole days, 1 to 3650. The app refuses to
+  # start on any other value.
+  certExpiryWarnDays: 21
   # Friendly cluster name shown in the UI. Defaults to the release name.
   clusterName: ""
   logLevel: INFO

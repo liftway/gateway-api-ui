@@ -34,6 +34,13 @@ rules:
   - apiGroups: ["aigateway.envoyproxy.io"]
     resources: ["aigatewayroutes", "aiservicebackends", "backendsecuritypolicies"]
     verbs: {{ $verbs | toJson }}
+  # Optional cert-manager: listener certificate expiry is read from Certificate objects (status
+  # only), joined to a listener's certificateRefs by Secret name. This grants NO access to
+  # Secrets: RBAC cannot limit a Secret `get` to tls.crt, so reading Secrets would expose every
+  # private key. Harmless if the group is absent.
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    verbs: ["get", "list", "watch"]
   # Capabilities view: read exactly these CRDs (get by name, no listing) to report the
   # installed Gateway API bundle version and channel. Optional; the app falls back to
   # probing when this is denied.
