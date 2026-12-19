@@ -1,0 +1,44 @@
+{{- if .Values.metrics.prometheusRule.enabled -}}
+{{- $sel := printf "job=%q,namespace=%q" (include "gateway-api-ui.fullname" .) .Release.Namespace -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "gateway-api-ui.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gateway-api-ui.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: gateway-api-ui
+      rules:
+        - alert: GatewayApiUiScrapeFailing
+          expr: '{{ printf `max(gatewayapi_scrape_ok{%s}) == 0` $sel }}'
+          for: {{ .Values.metrics.prometheusRule.for }}
+          labels:
+            severity: {{ .Values.metrics.prometheusRule.severity }}
+          annotations:
+            summary: "The Gateway API UI cannot read the Kubernetes API."
+            description: "gateway-api-ui reports that its last scrape of the apiserver failed, so the dashboard and the gatewayapi_* metrics are stale. Open the dashboard's Problems list."
+        - alert: GatewayApiGatewaysInError
+          expr: '{{ printf `max(gatewayapi_gateways{health="error",%s}) > 0` $sel }}'
+          for: {{ .Values.metrics.prometheusRule.for }}
+          labels:
+            severity: {{ .Values.metrics.prometheusRule.severity }}
+          annotations:
+            summary: "At least one Gateway is in error."
+            description: "One or more Gateways report an error health state. Open the dashboard's Problems list to see which ones."
+        - alert: GatewayApiRoutesInError
+          expr: '{{ printf `max by (type) (gatewayapi_routes{health="error",%s}) > 0` $sel }}'
+          for: {{ .Values.metrics.prometheusRule.for }}
+          labels:
+            severity: {{ .Values.metrics.prometheusRule.severity }}
+          annotations:
+            summary: "At least one route is in error."
+            description: "One or more routes report an error health state. Open the dashboard's Problems list to see which ones."
+        {{- with .Values.metrics.prometheusRule.extraRules }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}

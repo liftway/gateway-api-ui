@@ -13,7 +13,7 @@ spec:
     - Ingress
   ingress:
     - from:
-        {{- if .Values.networkPolicy.allowSameNamespace }}
+        {{- if include "gateway-api-ui.sameNamespaceTrust" . }}
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ .Release.Namespace }}
@@ -24,4 +24,8 @@ spec:
       ports:
         - protocol: TCP
           port: http
+        {{- if .Values.metrics.separatePort }}
+        - protocol: TCP
+          port: metrics
+        {{- end }}
 {{- end }}

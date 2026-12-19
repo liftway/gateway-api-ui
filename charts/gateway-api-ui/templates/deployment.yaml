@@ -36,13 +36,22 @@ spec:
       {{- end }}
       containers:
         - name: {{ .Chart.Name }}
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "gateway-api-ui.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
               containerPort: 8000
               protocol: TCP
+            {{- if .Values.metrics.separatePort }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+              protocol: TCP
+            {{- end }}
           env:
+            {{- if .Values.metrics.separatePort }}
+            - name: METRICS_PORT
+              value: {{ .Values.metrics.port | quote }}
+            {{- end }}
             - name: CACHE_TTL_SECONDS
               value: {{ .Values.config.cacheTtlSeconds | quote }}
             - name: CLUSTER_NAME
@@ -121,6 +130,10 @@ spec:
               value: {{ .Values.auth.jwt.usernameClaim | quote }}
             - name: AUTH_JWT_EMAIL_CLAIM
               value: {{ .Values.auth.jwt.emailClaim | quote }}
+            {{- with .Values.auth.jwt.jwksCaFile }}
+            - name: AUTH_JWT_JWKS_CA_FILE
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.auth.jwt.algorithms }}
             - name: AUTH_JWT_ALGORITHMS
               value: {{ join "," . | quote }}
@@ -174,4 +187,11 @@ spec:
       {{- with .Values.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
       {{- end }}

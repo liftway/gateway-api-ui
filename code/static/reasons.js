@@ -109,4 +109,9 @@ window.GATEWAY_REASONS = {
     summary: 'No controller has written a status for this route. Its parent Gateway may not exist, or no controller handles that Gateway’s class.',
     fix: 'Check the route’s parentRefs point to an existing Gateway, and that the Gateway’s GatewayClass has a running controller.',
   },
+  'Stale status': {
+    spec: true,
+    summary: 'The status shown was written for an earlier version of the object: the conditions’ observedGeneration is lower than metadata.generation. The conditions may not describe the current configuration.',
+    fix: 'Refresh after a few seconds. If it stays, check that the controller is running and reconciling, and that the object’s gatewayClassName or parentRefs still point at something that controller owns.',
+  },
 };

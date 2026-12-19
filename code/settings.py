@@ -29,8 +29,23 @@ DEFAULT_PERMISSIONS_POLICY = (
     "microphone=(), payment=(), usb=()"
 )
 
+MAIN_PORT = 8000
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_MANIFEST_DOCS = 20
+
+
+def _port(value: str | None) -> int:
+    """METRICS_PORT: empty/0 = off; otherwise a TCP port other than the main one (8000)."""
+    raw = (value or "").strip()
+    if not raw:
+        return 0
+    try:
+        port = int(raw)
+    except ValueError:
+        raise ValueError(f"METRICS_PORT must be a port number, got {raw!r}") from None
+    if port != 0 and (not 1 <= port <= 65535 or port == MAIN_PORT):
+        raise ValueError(f"METRICS_PORT must be 1-65535 and not {MAIN_PORT}, got {port}")
+    return port
 
 
 @dataclass(frozen=True)
@@ -46,6 +61,7 @@ class Settings:
     refresh_min_interval: float = 1.0
     max_manifest_bytes: int = MAX_MANIFEST_BYTES
     max_manifest_docs: int = MAX_MANIFEST_DOCS
+    metrics_port: int = 0
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -59,6 +75,7 @@ class Settings:
             csp=(env.get("CONTENT_SECURITY_POLICY") or "").strip() or DEFAULT_CSP,
             api_docs_enabled=env_bool(env.get("API_DOCS_ENABLED")),
             allowed_hosts=tuple(env_csv(env.get("ALLOWED_HOSTS"))),
+            metrics_port=_port(env.get("METRICS_PORT")),
         )
 
     @property
@@ -74,6 +91,11 @@ class Settings:
                 "AUTH_MODE=headers: identity is read from request headers that this app "
                 "cannot verify. This is only safe when nothing but the trusted proxy can "
                 "reach the pod (enable the NetworkPolicy) - otherwise use AUTH_MODE=jwt.")
+        if a.enabled and a.mode == "jwt" and not a.jwt_audience:
+            out.append(
+                "AUTH_MODE=jwt without AUTH_JWT_AUDIENCE: any token from the issuer is accepted, "
+                "including tokens issued to other applications. Set AUTH_JWT_AUDIENCE to this "
+                "application's client id.")
         if self.write_enabled and not self.write_effective:
             out.append(
                 "WRITE_ENABLED=true is ignored because AUTH_ENABLED=false: write mode needs "

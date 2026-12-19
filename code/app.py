@@ -15,12 +15,15 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import auth
 import conflicts
 import metrics
+import metrics_server
 import model
 import prom
 import request_tester
@@ -49,6 +52,22 @@ LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
 _NAME_RE = re.compile(r"^[a-z0-9]([a-z0-9.\-]*[a-z0-9])?$")
 _KIND_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,62}$")
 _KEYS_RE = re.compile(r"^[a-z0-9][a-z0-9.\-/,]*$")
+
+
+AUDIT_MAX_GROUPS = 50
+_FWD_MAX_ENTRIES = 5
+_FWD_MAX_LEN = 64
+
+
+def _forwarded_for(request: Request) -> list[str]:
+    """Entries of X-Forwarded-For, left to right: printable only, bounded, no empties."""
+    entries = []
+    for line in request.headers.getlist("x-forwarded-for"):
+        for part in line.split(","):
+            e = "".join(ch for ch in part if ch.isprintable()).strip()[:_FWD_MAX_LEN]
+            if e:
+                entries.append(e)
+    return entries[:_FWD_MAX_ENTRIES]
 
 
 class ApiError(HTTPException):
@@ -226,7 +245,21 @@ def create_app(settings: Settings | None = None,
         log.warning(warning)
 
     docs = settings.api_docs_enabled
-    app = FastAPI(title="Gateway API UI",
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        server = None
+        if settings.metrics_port:
+            server = metrics_server.MetricsServer(settings.metrics_port)
+            server.start()
+            log.info("serving /metrics and /healthz on port %d; /metrics is not served on the "
+                     "main port", settings.metrics_port)
+        try:
+            yield
+        finally:
+            if server:
+                server.stop()
+
+    app = FastAPI(title="Gateway API UI", lifespan=lifespan,
                   docs_url="/api/docs" if docs else None,
                   redoc_url=None,
                   openapi_url="/api/openapi.json" if docs else None)
@@ -238,7 +271,9 @@ def create_app(settings: Settings | None = None,
                             content={"detail": exc.detail, "code": exc.code, **exc.extra})
 
     # Middleware order: the LAST one added is the OUTERMOST.
-    # request -> security headers -> allowed hosts -> metrics -> guard -> router
+    # request -> request id -> security headers -> allowed hosts -> metrics -> guard -> router
+    # The request id is outermost so that every response, including the guard's 403/401
+    # and the 500 fallback of the security-headers layer, carries X-Request-Id.
     # Every decision below uses the ASGI scope path (never a URL rebuilt from the Host
     # or X-Forwarded-Host headers), so a forged Host cannot change what is authorized.
     app.add_middleware(GuardMiddleware, settings=settings, authenticator=authn)
@@ -246,6 +281,7 @@ def create_app(settings: Settings | None = None,
     if settings.allowed_hosts:
         app.add_middleware(security.AllowedHostsMiddleware, allowed_hosts=settings.allowed_hosts)
     app.add_middleware(security.SecurityHeadersMiddleware, csp=settings.csp)
+    app.add_middleware(security.RequestIdMiddleware)
 
     # ----- kube client (created lazily so the app starts without a cluster) -----
     holder: dict = {"kube": None}
@@ -271,10 +307,11 @@ def create_app(settings: Settings | None = None,
         return (settings.write_effective and auth.is_allowed(settings.auth, p)
                 and auth.has_write_group(settings.auth, p))
 
-    @app.get("/metrics")
-    def prometheus_metrics():
-        data, content_type = metrics.render()
-        return Response(content=data, media_type=content_type)
+    if not settings.metrics_port:      # with METRICS_PORT it moves to the second listener
+        @app.get("/metrics")
+        def prometheus_metrics():
+            data, content_type = metrics.render()
+            return Response(content=data, media_type=content_type)
 
     @app.get("/healthz", response_class=PlainTextResponse)
     def healthz():
@@ -678,10 +715,25 @@ def create_app(settings: Settings | None = None,
     # ---------------------------------------------------------------------
 
     def audit(request: Request, verb: str, kind, namespace, name, result: str) -> None:
-        """One structured line per write attempt. Never includes manifest contents."""
+        """One structured line per write attempt. Never includes manifest contents.
+
+        `subject` is the verified token `sub` (jwt mode; null in headers mode).
+        `client.peer` is the address the connection came from (the proxy, when there is
+        one). `client.forwardedFor` is X-Forwarded-For as sent by the caller or proxy:
+        the app does not verify it, so treat it as a claim, not a fact.
+        """
+        p = principal_of(request)
+        peer = request.scope.get("client")
         audit_log.info("audit %s", json.dumps({
-            "actor": principal_of(request).actor, "verb": verb, "kind": kind,
+            "actor": p.actor, "verb": verb, "kind": kind,
             "namespace": namespace, "name": name, "result": result,
+            "time": datetime.now(UTC).isoformat(timespec="milliseconds")
+                    .replace("+00:00", "Z"),
+            "subject": p.subject,
+            "groups": sorted(p.groups)[:AUDIT_MAX_GROUPS],
+            "client": {"peer": peer[0] if peer else None,
+                       "forwardedFor": _forwarded_for(request)},
+            "requestId": security.request_id_of(request.scope),
         }, sort_keys=True, default=str))
 
 
@@ -701,8 +753,9 @@ def create_app(settings: Settings | None = None,
         status = getattr(exc, "status", None)
         reason, message = _api_status(exc)
         audit(request, verb, kind, namespace, name, f"error:{status or type(exc).__name__}")
-        log.warning("%s failed for %s %s/%s: %s", label, kind, namespace, name,
-                    f"{status} {reason}" if status else type(exc).__name__)
+        log.warning("%s failed for %s %s/%s: %s (request id %s)", label, kind, namespace, name,
+                    f"{status} {reason}" if status else type(exc).__name__,
+                    security.request_id_of(request.scope))
         detail = f"{label} failed" + (f": {message}" if message else "")
         fields = dict(extra)
         if reason:
@@ -1077,7 +1130,8 @@ class GuardMiddleware:
         if scope["method"] not in security.SAFE_METHODS:
             reason = security.csrf_violation(headers, s.trusted_origins)
             if reason:
-                log.warning("blocked %s %s: %s", scope["method"], path, reason)
+                log.warning("blocked %s %s: %s (request id %s)", scope["method"], path, reason,
+                            security.request_id_of(scope))
                 await self._reject(scope, receive, send, 403, "cross-site request blocked",
                                    "csrf_blocked")
                 return

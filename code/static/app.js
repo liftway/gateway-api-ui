@@ -101,7 +101,7 @@ function gatewayUI() {
 
     hoverId: null,
     related: new Set(),
-    drawer: { open: false, tab: 'summary', kind: '', name: '', namespace: '', yaml: '', raw: null, loading: false, error: '', health: '', related: [], relatedLoading: false,
+    drawer: { open: false, tab: 'summary', kind: '', name: '', namespace: '', yaml: '', raw: null, loading: false, error: '', health: '', stale: false, generation: null, observedGeneration: null, unreportedParents: [], related: [], relatedLoading: false,
               charts: { loading: false, window: 30, loaded: false, rps: [], p95Ms: [], errorRate: [], hover: {} } },
     routeMetrics: {},
     routeMetricsLoaded: false,
@@ -829,7 +829,7 @@ function gatewayUI() {
       const defs = [
         { key: 'error', label: 'Errors', hint: 'Traffic is failing or a resource was rejected' },
         { key: 'warn', label: 'Warnings', hint: 'Working, but degraded' },
-        { key: 'unknown', label: 'Unknown', hint: 'No controller has reported a status yet' },
+        { key: 'unknown', label: 'Unknown', hint: 'Not confirmed by a controller for the current spec' },
       ];
       return defs.map(d => ({ ...d, items: p.filter(x => x.health === d.key) })).filter(g => g.items.length);
     },
@@ -857,6 +857,7 @@ function gatewayUI() {
     reasonToken(t) {
       const s = String(t || '');
       if (/^no parent status/i.test(s)) return 'No parent status';
+      if (/^stale status/i.test(s)) return 'Stale status';
       const m = s.match(/([A-Za-z]+)\)?\s*$/);
       return m ? m[1] : s;
     },
@@ -871,6 +872,7 @@ function gatewayUI() {
       if (!reason) return null;
       const r = String(reason);
       if (/^no parent status/i.test(r)) return this.explainKey('No parent status');
+      if (/^stale status/i.test(r)) return this.explainKey('Stale status');
       return this.explainKey(r);
     },
 
@@ -926,7 +928,7 @@ function gatewayUI() {
       if (!['summary', 'metrics', 'related', 'yaml'].includes(keepTab)) keepTab = 'summary';
       const win = this.drawer.charts ? this.drawer.charts.window : 30;
       const sameObj = this.drawer.open && this.drawer.name === o.name && this.drawer.namespace === (o.namespace || '');
-      this.drawer = { open: true, tab: keepTab, kind: o.kind, name: o.name, namespace: o.namespace || '', yaml: '', raw: null, loading: true, error: '', health: sameObj ? this.drawer.health : '', related: [], relatedLoading: true, conflicts: [],
+      this.drawer = { open: true, tab: keepTab, kind: o.kind, name: o.name, namespace: o.namespace || '', yaml: '', raw: null, loading: true, error: '', health: sameObj ? this.drawer.health : '', stale: false, generation: null, observedGeneration: null, unreportedParents: [], related: [], relatedLoading: true, conflicts: [],
                       charts: { loading: false, window: win, loaded: false, rps: [], p95Ms: [], errorRate: [], hover: {} } };
       const token = this._drawerToken = (this._drawerToken || 0) + 1;
       if (keepTab === 'metrics') this.loadCharts();
@@ -949,6 +951,11 @@ function gatewayUI() {
       this.drawer.raw = found.d.raw; this.drawer.yaml = found.d.yaml; this.drawer.conflicts = found.d.conflicts || [];
       // prefer the health the backend computed; fall back to a client-side estimate on older backends
       this.drawer.health = found.d.health || this.rowHealth(found.kind, o) || this.drawerHealth();
+      // status freshness, computed by the backend (absent on older backends)
+      this.drawer.stale = !!found.d.stale;
+      this.drawer.generation = found.d.generation ?? null;
+      this.drawer.observedGeneration = found.d.observedGeneration ?? null;
+      this.drawer.unreportedParents = found.d.unreportedParents || [];
       this.drawer.loading = false;
       this.api('/api/related?' + found.base)
         .then(d => { if (this._drawerToken === token) this.drawer.related = d.items; })

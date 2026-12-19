@@ -70,8 +70,6 @@ kbd{font:500 .75rem var(--font-mono);padding:.125rem .3125rem;border:1px solid v
 
 /* ---------- brand ---------- */
 .brand-mark{width:1.875rem;height:1.875rem;flex-shrink:0}
-.brand-mark rect{fill:#a6e35a}
-.brand-mark path{fill:none;stroke:#123d22;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
 .brand{display:flex;align-items:center;gap:.625rem;font-size:1.312rem;font-weight:650;letter-spacing:-.03em;padding:.125rem .25rem;border-radius:.5rem;border:0;background:none;color:var(--text);text-align:left;width:100%}
 .brand span{white-space:nowrap}
 

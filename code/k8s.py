@@ -21,6 +21,16 @@ from typing import Any
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 
+# resourceVersion=0 lets the apiserver answer a LIST from its watch cache instead of a quorum
+# read from etcd. Cheaper on large clusters; the data can trail etcd by a moment. Used for
+# the dashboard's read LISTs only, never for writes or the read before a replace.
+WATCH_CACHE = {"resource_version": "0"}
+
+# After this app has written an object, or the cache was invalidated on request, the next
+# reads must show the result. The watch cache gives no such guarantee, so reads are exact
+# (quorum) for this many seconds after an invalidation.
+EXACT_READS_AFTER_INVALIDATE = 10.0
+
 GROUP = "gateway.networking.k8s.io"
 AI_GROUP = "aigateway.envoyproxy.io"
 ENVOY_GW_GROUP = "gateway.envoyproxy.io"
@@ -110,6 +120,7 @@ class KubeClient:
         self._keylocks: dict[str, threading.Lock] = {}  # per-key singleflight locks
         # Remember which (plural -> version) actually works so we don't probe twice.
         self._resolved_version: dict[str, str | None] = {}
+        self._exact_until = 0.0  # monotonic time until which reads skip the watch cache
 
         self.in_cluster = False
         self.context_name: str | None = None
@@ -166,6 +177,12 @@ class KubeClient:
     def invalidate(self) -> None:
         with self._lock:
             self._cache.clear()
+            self._exact_until = time.monotonic() + EXACT_READS_AFTER_INVALIDATE
+
+    def _read_opts(self) -> dict:
+        """Keyword arguments for a read LIST: the watch cache, or an exact read shortly
+        after an invalidation (see EXACT_READS_AFTER_INVALIDATE)."""
+        return {} if time.monotonic() < self._exact_until else WATCH_CACHE
 
     # ----- generic custom-object reader -----------------------------------
 
@@ -178,12 +195,14 @@ class KubeClient:
         for version in order:
             try:
                 if plural in CLUSTER_SCOPED:
-                    resp = self.custom.list_cluster_custom_object(group, version, plural)
+                    resp = self.custom.list_cluster_custom_object(
+                        group, version, plural, **self._read_opts())
                 elif namespace:
                     resp = self.custom.list_namespaced_custom_object(
-                        group, version, namespace, plural)
+                        group, version, namespace, plural, **self._read_opts())
                 else:
-                    resp = self.custom.list_cluster_custom_object(group, version, plural)
+                    resp = self.custom.list_cluster_custom_object(
+                        group, version, plural, **self._read_opts())
                 self._resolved_version[plural] = version
                 return resp.get("items", [])
             except ApiException as exc:
@@ -241,6 +260,7 @@ class KubeClient:
         or not readable. Lists a single item, so it is cheap."""
         for version in versions:
             try:
+                # Never the watch cache here: the apiserver ignores limit for resourceVersion=0.
                 self.custom.list_cluster_custom_object(group, version, plural, limit=1)
                 return version
             except ApiException as exc:
@@ -356,7 +376,7 @@ class KubeClient:
     def list_namespaces(self) -> list[str]:
         def _do() -> list[str]:
             try:
-                items = self.core.list_namespace().items
+                items = self.core.list_namespace(**self._read_opts()).items
                 return sorted(ns.metadata.name for ns in items)
             except ApiException:
                 # In-cluster SA may not be allowed to list namespaces cluster-wide;
@@ -385,9 +405,11 @@ class KubeClient:
             out: dict[str, dict] = {}
             try:
                 if namespace:
-                    resp = self.core.list_namespaced_service(namespace, _preload_content=False)
+                    resp = self.core.list_namespaced_service(
+                        namespace, _preload_content=False, **self._read_opts())
                 else:
-                    resp = self.core.list_service_for_all_namespaces(_preload_content=False)
+                    resp = self.core.list_service_for_all_namespaces(
+                        _preload_content=False, **self._read_opts())
             except ApiException:
                 return out
             for svc in json.loads(resp.data).get("items", []):
@@ -415,9 +437,11 @@ class KubeClient:
             disc = client.DiscoveryV1Api()
             try:
                 if namespace:
-                    resp = disc.list_namespaced_endpoint_slice(namespace, _preload_content=False)
+                    resp = disc.list_namespaced_endpoint_slice(
+                        namespace, _preload_content=False, **self._read_opts())
                 else:
-                    resp = disc.list_endpoint_slice_for_all_namespaces(_preload_content=False)
+                    resp = disc.list_endpoint_slice_for_all_namespaces(
+                        _preload_content=False, **self._read_opts())
             except ApiException:
                 return counts
             for sl in json.loads(resp.data).get("items", []):

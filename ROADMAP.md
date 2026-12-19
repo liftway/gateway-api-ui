@@ -85,6 +85,16 @@ a statement of intent, not a promise of dates.
   (Firefox and Safari are untested) and has not been tested with a screen reader.
 - **Chart as an OCI artifact** on GHCR in addition to the GitHub Pages repository.
 
+## Planned default change (next major)
+
+Two opt-in chart values from 2.x become the default in the next major version, with a migration note
+in its release notes (changing them in 2.x would break existing installs):
+
+- `metrics.separatePort=true`: `/metrics` moves off the user-facing port. Scrape configs that use the
+  main port must switch to the `metrics` Service port.
+- `networkPolicy.strict=true`: header mode trusts only `networkPolicy.from`; installs that rely on
+  same-namespace trust must name their proxy there.
+
 ## Left out on purpose (for now)
 
 These were considered and consciously deferred; each one is a candidate for a future release.
