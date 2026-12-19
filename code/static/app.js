@@ -31,7 +31,7 @@ function gatewayUI() {
     SHORTCUTS: [
       { title: 'Go to', items: [
         { k: ['g', 'o'], d: 'Overview' }, { k: ['g', 't'], d: 'Topology' }, { k: ['g', 'c'], d: 'Gateway Classes' }, { k: ['g', 'g'], d: 'Gateways' },
-        { k: ['g', 'r'], d: 'Routes' }, { k: ['g', 'p'], d: 'Policies' }, { k: ['g', 'l'], d: 'Gateway API guide' } ] },
+        { k: ['g', 'r'], d: 'Routes' }, { k: ['g', 'p'], d: 'Policies' }, { k: ['g', 'q'], d: 'Request tester' }, { k: ['g', 'l'], d: 'Gateway API guide' } ] },
       { title: 'Lists', items: [
         { k: ['/'], d: 'Focus the list filter' }, { k: ['↑'], d: 'Previous row (table focused)' },
         { k: ['↓'], d: 'Next row (table focused)' }, { k: ['Enter'], d: 'Open the selected row' }, { k: ['Esc'], d: 'Close the detail panel' } ] },
@@ -68,6 +68,8 @@ function gatewayUI() {
     shortcuts: { open: false },
     chord: false,
     learn: { topic: '', anchor: '', mounted: false, missing: false },
+    // Request tester: the form mirrors the hash (#/tester?host=&path=&method=&scheme=&port=&header=Name:Value)
+    tester: { host: '', path: '/', method: 'GET', scheme: 'http', port: '', headers: [], busy: false, error: '', result: null, ran: '', open: {} },
 
     ctx: { connected: false },
     me: { authEnabled: false, authenticated: true, allowed: true, name: '', email: '', username: '', groups: [], allowedGroups: [], logoutUrl: '/logout' },
@@ -163,7 +165,7 @@ function gatewayUI() {
     countText(k) { return this.countsReady ? (this.counts[k] ?? 0) : ''; },
 
     // ---- hash routing: #/<view>[/<namespace>/<name>][?kind=&tab=&status=&q=&sort=&type=] ----
-    VIEWS: ['overview', 'topology', 'gatewayclasses', 'gateways', 'routes', 'policies', 'ai', 'learn'],
+    VIEWS: ['overview', 'topology', 'tester', 'gatewayclasses', 'gateways', 'routes', 'policies', 'ai', 'learn'],
     VIEW_OF_KIND: { GatewayClass: 'gatewayclasses', Gateway: 'gateways', HTTPRoute: 'routes', GRPCRoute: 'routes', TLSRoute: 'routes', TCPRoute: 'routes',
       AIGatewayRoute: 'ai', SecurityPolicy: 'policies', ClientTrafficPolicy: 'policies', BackendTrafficPolicy: 'policies', BackendSecurityPolicy: 'policies' },
     parseHash() {
@@ -189,6 +191,7 @@ function gatewayUI() {
         sort: { key: ['name', 'namespace', 'status', 'age'].includes(sortParts[0]) ? sortParts[0] : 'status', dir: sortParts[1] === 'desc' ? 'desc' : 'asc' },
         type: ['http', 'grpc', 'tls', 'tcp'].includes(type) ? type : 'all',
         learn: view === 'learn' ? { topic: seg[1] || '', anchor: seg.slice(2).join('/') } : null,
+        tester: view === 'tester' ? q : null,
       };
     },
     // list state mirrors the URL: a nav link without params resets filters
@@ -246,6 +249,7 @@ function gatewayUI() {
     },
     afterRoute(r, focusIt) {
       if (r.view === 'learn') this.mountLearn(r);
+      if (r.view === 'tester') this.testerFromHash(r.tester);
       if (r.view === 'topology') this.afterGraphChange();
       if (!r.obj) return;
       this.selKey = this.keyOf(r.obj);
@@ -265,6 +269,7 @@ function gatewayUI() {
       const m = {
         overview: ['Dashboard', 'Overview', 'Health of your gateways and routes at a glance.', null],
         topology: ['Dashboard', 'Topology', 'How classes, gateways, routes and backends connect.', null],
+        tester: ['Dashboard', 'Request tester', 'Describe a request and see which listener, route and backend would answer it. Nothing is sent.', null],
         gatewayclasses: ['Resources', 'Gateway Classes', 'Controllers registered in the cluster.', this.viewLoaded.gatewayclasses ? (this.listAll('gatewayclasses') ?? this.counts.gatewayClasses) : null],
         gateways: ['Resources', 'Gateways', 'Listeners, addresses and their attached routes.', this.viewLoaded.gateways ? (this.listAll('gateways') ?? this.counts.gateways) : null],
         routes: ['Resources', 'Routes', 'HTTP, gRPC, TLS and TCP routes and where they point.', this.viewLoaded.routes ? (this.listAll('routes') ?? this.counts.routes) : null],
@@ -304,6 +309,65 @@ function gatewayUI() {
       this.sidebarOpen = true;
       this.$nextTick(() => { const a = document.querySelector('#sidebar .nav.active, #sidebar .brand'); a && a.focus(); });
     },
+
+    // ---- Request tester (GET /api/trace; the matching logic lives in code/request_tester.py) ----
+    TESTER_METHODS: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT'],
+    testerQuery() {
+      const f = this.tester, q = new URLSearchParams();
+      q.set('host', f.host.trim());
+      if (f.path.trim() && f.path.trim() !== '/') q.set('path', f.path.trim());
+      if (f.method !== 'GET') q.set('method', f.method);
+      if (f.scheme !== 'http') q.set('scheme', f.scheme);
+      if (String(f.port).trim()) q.set('port', String(f.port).trim());
+      for (const h of f.headers) if (h.n.trim()) q.append('header', h.n.trim() + ':' + h.v.trim());
+      return q;
+    },
+    testerFromHash(q) {
+      const f = this.tester;
+      if (!q || !q.get('host')) {
+        // plain #/tester: keep what the user typed, drop a stale result of another request
+        if (!q || ![...q.keys()].length) { f.result = null; f.error = ''; f.ran = ''; }
+        return;
+      }
+      f.host = q.get('host') || ''; f.path = q.get('path') || '/'; f.method = this.TESTER_METHODS.includes(q.get('method')) ? q.get('method') : 'GET';
+      f.scheme = q.get('scheme') === 'https' ? 'https' : 'http'; f.port = q.get('port') || '';
+      f.headers = q.getAll('header').slice(0, 20).map(x => { const i = x.indexOf(':'); return { n: i < 0 ? x : x.slice(0, i), v: i < 0 ? '' : x.slice(i + 1).trim() }; });
+      const sig = this.testerQuery().toString();
+      if (sig !== f.ran) this.runTester();
+    },
+    testerSubmit() {
+      const f = this.tester;
+      if (!f.host.trim()) { f.error = 'Enter a host, for example app.example.com.'; f.result = null; return; }
+      const hash = '#/tester?' + this.testerQuery().toString();
+      if (location.hash === hash) this.runTester(); else location.hash = hash;
+    },
+    async runTester() {
+      const f = this.tester, sig = this.testerQuery().toString();
+      f.busy = true; f.error = ''; f.ran = sig;
+      try { f.result = await this.api('/api/trace?' + sig); f.open = {}; }
+      catch (e) { f.result = null; f.error = String(e.message || e); }
+      finally { f.busy = false; }
+    },
+    testerAddHeader() { if (this.tester.headers.length < 20) this.tester.headers.push({ n: '', v: '' }); },
+    testerReset() { this.tester = { ...this.tester, host: '', path: '/', method: 'GET', scheme: 'http', port: '', headers: [], error: '', result: null, ran: '' }; if (location.hash !== '#/tester') location.hash = '#/tester'; },
+    testerCopyLink() { this.copy(location.origin + location.pathname + '#/tester?' + this.testerQuery().toString(), 'Link copied'); },
+    // outcome and verdict wording; the server sends stable codes, this maps them to badges
+    TESTER_OUTCOME: { matched: ['ok', 'Matched'], no_rule: ['error', '404: no rule matches'], no_route: ['error', '404: no route attached'],
+                      no_listener: ['error', 'No listener accepts it'], no_gateway: ['unknown', 'No Gateways'] },
+    testerOutcome(o) { return (this.TESTER_OUTCOME[o] || ['unknown', o || ''])[0]; },
+    testerOutcomeLabel(o) { return (this.TESTER_OUTCOME[o] || ['unknown', o || ''])[1]; },
+    TESTER_VERDICT: { winner: ['ok', 'Winner'], candidate: ['ok', 'Accepts the request'], outranked: ['warn', 'Matches, outranked'],
+                      no_match: ['error', 'No rule matches'], rejected: ['unknown', 'Rejected'], not_evaluated: ['unknown', 'Not evaluated'] },
+    testerVerdictClass(v) { return (this.TESTER_VERDICT[v] || ['unknown'])[0]; },
+    testerVerdictLabel(v) { return (this.TESTER_VERDICT[v] || ['unknown', v])[1]; },
+    testerGateways() { const r = this.tester.result; return r ? (r.gateways || []).filter(g => g.outcome !== 'no_listener' || (r.gateways || []).length === 1) : []; },
+    testerHiddenGateways() { const r = this.tester.result; return r ? (r.gateways || []).filter(g => g.outcome === 'no_listener' && (r.gateways || []).length > 1) : []; },
+    testerKey(g) { return g.namespace + '/' + g.name; },
+    testerToggle(k) { this.tester.open = { ...this.tester.open, [k]: !this.tester.open[k] }; },
+    testerRouteHref(r) { return '#/routes/' + encodeURIComponent(r.namespace) + '/' + encodeURIComponent(r.name) + (r.kind !== 'HTTPRoute' ? '?kind=' + encodeURIComponent(r.kind) : ''); },
+    testerGatewayHref(g) { return '#/gateways/' + encodeURIComponent(g.namespace) + '/' + encodeURIComponent(g.name); },
+    testerShare(b) { return b.weight === 0 ? '0%' : (b.share + '%'); },
+    testerEndpoints(b) { return b.readyEndpoints === null || b.readyEndpoints === undefined ? '?' : b.readyEndpoints; },
 
     // ---- Learn guide (module lives in code/static/learn/) ----
     learnCtx() {
@@ -1566,7 +1630,7 @@ function gatewayUI() {
       if (this.dialogOpen()) return;
       if (this.chord) {
         this.chord = false; clearTimeout(this._chordT);
-        const go = { o: 'overview', t: 'topology', g: 'gateways', r: 'routes', p: 'policies', l: 'learn', c: 'gatewayclasses' }[e.key.toLowerCase()];
+        const go = { o: 'overview', t: 'topology', g: 'gateways', r: 'routes', p: 'policies', l: 'learn', c: 'gatewayclasses', q: 'tester' }[e.key.toLowerCase()];
         if (go) { e.preventDefault(); location.hash = '#/' + go; }
         return;
       }

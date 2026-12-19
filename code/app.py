@@ -25,6 +25,7 @@ import metrics
 import metrics_server
 import model
 import prom
+import request_tester
 import security
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
@@ -529,6 +530,33 @@ def create_app(settings: Settings | None = None,
         endpoints = k.endpoint_counts(ns)
         return model.build_graph(classes, gws, rts, services, endpoints)
 
+
+    # ---------------------------------------------------------------------
+    # request tester: judges a described request, sends nothing
+    # ---------------------------------------------------------------------
+
+    @app.get("/api/trace")
+    def trace_request(host: str = Query(default=""), path: str = Query(default="/"),
+                      method: str = Query(default="GET"), scheme: str = Query(default="http"),
+                      port: str | None = Query(default=None), header: list[str] = Query(default=[])):
+        """Which listener, route, rule and backend would answer this request (no traffic is sent).
+
+        Same validation and authorization as the other endpoints (`400 invalid_parameter`
+        names the parameter). Judged over the whole cluster from the cached lists;
+        the UI's namespace filter does not apply.
+        """
+        try:
+            req = request_tester.parse_request(host, path, method, scheme, port, header)
+        except request_tester.RequestError as exc:
+            raise _invalid(exc.param) from exc
+        k = kube()
+        gws = [model.gateway_view(o) for o in k.list_gateway("gateways")]
+        rts = _all_routes(k, None)
+        pols = []
+        for pk in POLICY_KINDS:
+            pols.extend(model.policy_view(o, pk) for o in k.list_kind(pk))
+        return request_tester.trace(req, gws, rts, namespace_labels=k.namespace_labels(),
+                           services=k.list_services(), endpoints=k.endpoint_counts(), policies=pols)
 
     # ---------------------------------------------------------------------
     # detail (raw object + yaml)

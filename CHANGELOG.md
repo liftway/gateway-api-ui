@@ -29,6 +29,17 @@ All notable changes to this project are documented here. The format follows
   shows both next to the conditions. The API adds
   `generation`, `observedGeneration`, `stale` (all list and object views) and `unreportedParents`
   (routes). Existing fields are unchanged. The Troubleshooting guide now has 23 cases.
+- Request tester (`#/tester`, sidebar and `g` then `q`): a form for host, path and query, method, scheme,
+  optional port and headers that shows which listener, route, rule and backend would answer the request,
+  hop by hop, and why every other listener and route lost. It follows the Gateway API v1.7.0 text for
+  hostname wildcards, `allowedRoutes` and rule precedence (HTTPRoute and GRPCRoute). The result carries the
+  winner's backends (weights, ready endpoints), filters and the policies that target it. The request is in the
+  URL, so it can be shared. Nothing is sent to any gateway. Regular expressions are evaluated with Python's
+  `re` in a bounded child process and marked approximate.
+- `GET /api/trace?host=&path=&method=&scheme=&port=&header=Name:Value`, with the same authentication and
+  validation as the other endpoints (limits are in the README).
+- Additive fields: `allowedKinds` on Gateway listeners and `name` and `matchSpecs` (structured matches) on
+  route rules.
 
 ### Changed
 
@@ -44,9 +55,6 @@ All notable changes to this project are documented here. The format follows
 - A start-up warning is logged in `AUTH_MODE=jwt` when `AUTH_JWT_AUDIENCE` is empty, because any token
   of the issuer is then accepted, including tokens issued to other applications.
 - `/api/me` no longer returns `allowedGroups` to callers who are not signed in.
-
-### Security
-
 - Chart: `networkPolicy.strict=true` (opt-in) makes header mode trust only `networkPolicy.from`: the
   same-namespace peer is dropped, and the render fails when `networkPolicy.from` is empty or the policy
   is disabled. The default is unchanged and becomes the default in the next major version.

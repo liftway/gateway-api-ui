@@ -243,6 +243,9 @@ def gateway_view(obj: dict) -> dict:
             "tlsMode": tls.get("mode"),
             "tlsRefs": [r.get("name") for r in (tls.get("certificateRefs") or [])],
             "allowedRoutes": (ls.get("allowedRoutes") or {}).get("namespaces", {}),
+            # additive: allowedRoutes.kinds as {group, kind} (empty = decided by the protocol)
+            "allowedKinds": [{"group": k.get("group") or "gateway.networking.k8s.io", "kind": k.get("kind")}
+                             for k in ((ls.get("allowedRoutes") or {}).get("kinds") or [])],
             "attachedRoutes": sl.get("attachedRoutes", 0),
             "conditions": lconds,
             "health": _health_from_conditions(lconds),
@@ -296,6 +299,38 @@ def _http_matches(rule: dict) -> list[dict]:
             "queryParams": [f"{q.get('name')}={q.get('value')}" for q in (m.get("queryParams") or [])],
         })
     return out or [{"path": "PathPrefix:/", "method": None, "headers": [], "queryParams": []}]
+
+
+def _match_specs(rule: dict, rtype: str) -> list[dict]:
+    """Structured copy of `rule.matches` for the request tester (see trace.py).
+
+    The display fields of `_http_matches` flatten types away; this keeps them, with the
+    API defaults applied (PathPrefix "/", header and query type Exact). An empty list
+    means the rule has no `matches` (it matches every request).
+    """
+    def _typed(items) -> list[dict]:
+        return [{"type": i.get("type") or "Exact", "name": i.get("name"), "value": i.get("value")}
+                for i in (items or [])]
+
+    out = []
+    for m in (rule.get("matches") or []):
+        if rtype == "grpc":
+            meth = m.get("method")
+            out.append({
+                "method": ({"type": meth.get("type") or "Exact", "service": meth.get("service"),
+                            "method": meth.get("method")} if meth else None),
+                "headers": _typed(m.get("headers")),
+            })
+        else:
+            path = m.get("path")
+            out.append({
+                "path": {"type": path.get("type") or "PathPrefix", "value": path.get("value") or "/"}
+                if path else None,
+                "method": m.get("method"),
+                "headers": _typed(m.get("headers")),
+                "queryParams": _typed(m.get("queryParams")),
+            })
+    return out
 
 
 def _http_filters(rule: dict) -> list[str]:
@@ -352,6 +387,8 @@ def route_view(obj: dict, rtype: str) -> dict:
         if rtype in ("http", "grpc"):
             rule["matches"] = _http_matches(r)
             rule["filters"] = _http_filters(r)
+            rule["name"] = r.get("name")
+            rule["matchSpecs"] = _match_specs(r, rtype)
         rules.append(rule)
 
     # Route status conditions are nested per-parent under status.parents[].conditions

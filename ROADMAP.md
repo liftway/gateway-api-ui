@@ -58,13 +58,17 @@ a statement of intent, not a promise of dates.
 - Official provider logos (Envoy, Cilium, Istio, Contour) and Lucide icon files.
 - List filtering by status, sorting and shareable URLs; docked detail panel; topology controls.
 
+### 2.3 (in progress)
+
+- Request tester: given host, path, method, headers, scheme and port, show which listener, route, rule and
+  backend answer, and why the others lose (Gateway API v1.7.0 precedence; regular expressions approximate).
+
 ## Next
 
 - **Debugging depth**: conflicting or duplicate hostnames and listener conflicts; cross-namespace
   `ReferenceGrant` validation ("does this route actually have permission?"); per-object event
   timeline; more "why is this broken?" explanations (the common reasons are covered today).
 - **Live updates**: `watch`-based updates instead of polling.
-- **Request-path tester**: given host, path and method, show which listener, route and backend match.
 - **Deep links** to Hubble, Grafana or Kiali for the selected route.
 - **ListenerSet support.** ListenerSets (standard channel since Gateway API v1.7) let other teams attach
   listeners to a Gateway. They are detected today (capabilities, read-only RBAC) but have no list, detail
