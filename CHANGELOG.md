@@ -40,6 +40,15 @@ All notable changes to this project are documented here. The format follows
   validation as the other endpoints (limits are in the README).
 - Additive fields: `allowedKinds` on Gateway listeners and `name` and `matchSpecs` (structured matches) on
   route rules.
+- Conflicting and shadowed routes: identical matches (the specification's tie-break names the winner), rules
+  that can never be selected, hostnames claimed by routes of different namespaces, and overlapping or
+  conflicting listeners of one Gateway cross-checked with the controller's `Conflicted` condition. Shown in
+  Problems as warnings (with their own explanations), as a badge on the Routes list, and as a Conflicts block
+  in the route and Gateway detail panel that links the other object and opens the Request tester with a
+  request that demonstrates it. Listener overlaps the specification allows (wildcard versus exact hostname) are `info` findings in `/api/conflicts` only, not problems. A listener with more than 2,000 attached routes is not checked and says so.
+- `GET /api/conflicts?namespace=&type=` (same authentication and validation as the other endpoints). The
+  findings are also in `/api/overview` (`problems`, `conflicts`), a `conflicts` count on `/api/routes` items
+  and `conflicts` in `/api/object` for routes and Gateways.
 
 ### Changed
 
@@ -49,6 +58,12 @@ All notable changes to this project are documented here. The format follows
   large clusters. Shown data can trail the cluster by a moment in addition to `CACHE_TTL_SECONDS`.
   Writes and the read before a replace are unchanged, and for 10 seconds after a write made through
   the dashboard or a requested refresh the reads are exact, so a change is visible at once.
+
+### Fixed
+
+- Negative-polarity conditions (`Conflicted`, `Detached`, `OverlappingTLSConfig` on Gateways and listeners,
+  `PartiallyInvalid` on routes) were read with the wrong sign: the healthy `Conflicted=False` showed as a
+  warning and `Conflicted=True` was not flagged. `True` is now the problem and `False` is healthy.
 
 ### Security
 

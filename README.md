@@ -89,6 +89,21 @@ use built-in sample data.
   so a result can be shared. Limits: the port is the Gateway listener port (load balancer mappings are
   not applied); ReferenceGrants, filter behaviour and policy merging are not evaluated; TLSRoute and
   TCPRoute are not evaluated.
+- **Conflicting and shadowed routes**: a check across the routes attached to each listener, shown in
+  **Problems** as warnings (allowed listener overlaps are only information in `/api/conflicts`), as a badge on the affected rows of the Routes list and as a **Conflicts**
+  block in the route (and Gateway) detail panel that names the other object, links to it and, where one
+  is easy to build, opens the Request tester with a request that shows the conflict. It reports
+  **identical matches** (same route hostname and same path, method, headers and query parameters: the
+  specification keeps the oldest route, then the alphabetically first `namespace/name`, and inside one
+  route the first rule, so the other rule is silently ignored), **shadowed rules** (every match of a rule
+  is lost to other rules), **hostnames claimed by routes of different namespaces**, and **overlapping or
+  conflicting listeners** of one Gateway, cross-checked with the `Conflicted` condition the controller
+  reports (the finding says when dashboard and controller disagree). Only what can be proved is
+  reported: a broader rule never shadows a narrower one, because the narrower match ranks higher, and
+  regular expressions are compared by identical text only and never reported as shadowed. Routes are
+  grouped by listener and route hostname first; a listener with more than 2,000 attached routes is not
+  checked and gets one "too many routes" finding. Results are computed from the cached objects, like
+  the Request tester.
 - **Policies**: Envoy Gateway `SecurityPolicy`, `ClientTrafficPolicy` and
   `BackendTrafficPolicy`, and Envoy AI Gateway `BackendSecurityPolicy`, with resolved targets and
   status. `AIGatewayRoute` objects have their own view.
@@ -590,6 +605,7 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 | `GET /api/capabilities` | what the cluster serves: `bundle` (installed Gateway API version and channel, read from the CRD annotations; `null` when the CRDs cannot be read), `upstreamRelease` (the release the `channel` field refers to, currently v1.7.0), and per kind `version` (first served version found by probing, `null` when the CRD is missing or unreadable), `servedVersions` and `installedChannel` (from the CRD; `null` when unreadable), `channel` (`standard` for Gateway API kinds in the upstream release, `implementation` for Envoy Gateway / AI Gateway kinds); plus each GatewayClass's `supportedFeatures` |
 | `GET /api/related?kind=&name=&namespace=` | neighbours with health |
 | `GET /api/trace?host=&path=&method=&scheme=&port=&header=Name:Value` | the request tester: every Gateway, listener and route considered with its verdict and reason, the winning rule, its backends (weight, share, ready endpoints) and the policies in effect, see below |
+| `GET /api/conflicts?namespace=&type=` | conflicting and shadowed routes and overlapping listeners (findings with both objects, a stable `id` and the winner), see below. The same findings are folded into `/api/overview` (`problems`, `conflicts`), `/api/routes` (a `conflicts` count per route) and `/api/object` (`conflicts` for routes and Gateways) |
 | `GET /api/metrics/routes`, `/api/metrics/route`, `/api/metrics/check` | Prometheus-backed route metrics and diagnostics |
 | `POST /api/apply`, `DELETE /api/object` | write mode only. `POST /api/apply?dryRun=true` has the apiserver validate the manifest (server-side dry run) and changes nothing; it needs the same authorization and is audit-logged with a `(dry-run)` verb suffix |
 | `POST /api/refresh` | drop the server-side cache (rate limited) |
@@ -639,6 +655,35 @@ with a `reason`; rule and match checks for attached routes) and the `winner` (li
 does not exist. Regular expressions run in a short-lived child process (`python -I -S`) with a 0.1 s
 timer per expression, a 1.5 s limit per request, at most 200 expressions and 512 characters per pattern;
 a pattern that exceeds a limit is reported as not evaluated.
+
+### Conflicts endpoint
+
+`GET /api/conflicts` analyses the whole cluster from the cached objects and writes nothing. It needs
+the same authentication and group authorization as every other `/api/*` endpoint. `namespace` and `type`
+only narrow what is returned (a finding is kept when it names an object of that namespace); an unknown
+`type` is `400` with `code: invalid_parameter`. The response has `findings`, `counts` (`total`,
+`byType`, `bySeverity`), `truncated`, `skippedListeners`, `limits` and `types`. Each finding has a stable `id`, a
+`type`, `severity` (`warn`, or `info` for an allowed listener overlap), `title`, `message`, `gateway`, `listeners`, `hostnames`, `objects`
+(`kind`, `namespace`, `name`, `rule` and `match` as 0-based indexes, and a `role`: `winner`, `loser`,
+`shadowed`, `shadowing`, `claims`, `listener`), `tester` (the `/api/trace` parameters of a request that
+demonstrates it, or `null`) and, for listeners, `controller` with the agreement between the dashboard and
+the controller's `Conflicted` condition (`agree`, `dashboard_only`, `controller_only`).
+
+| Type | Meaning |
+|---|---|
+| `identical_match` | two rules on routes attached to the same listener with the same route hostname and the same match; `tieBreak` says which wins and why |
+| `shadowed_rule` | a rule whose every match is lost to matches of other rules; narrow by design, see above |
+| `cross_namespace_hostname` | one route hostname claimed by routes of two or more namespaces on a listener |
+| `listener_overlap` | listeners of one Gateway on the same port: `conflict: true` (severity `warn`) for the same protocol and hostname or incompatible protocols (HTTPS and TLS may share a port); an overlap of hostnames that the specification allows is `conflict: false` with severity `info` (it stays in this endpoint only, and is not a problem, not counted in the overview or the badges) unless the controller reports it as `Conflicted=True`, which is a `warn` disagreement. Also reported alone when the controller says `Conflicted=True` and the dashboard finds no cause |
+| `too_many_routes` | the listener has more attached routes than the limit, so its routes were not compared |
+
+Limits: at most 2,000 attached routes are checked per listener (more produces one `too_many_routes`
+finding), at most 1,000 findings are returned (`truncated` counts the rest), a hostname claim names at
+most 10 routes and a shadowed rule at most 5 shadowing rules. Matching is linear in the number of
+matches (canonical keys in a dictionary), so 2,000 routes on one listener are analysed in well under a
+second. Routes that omit `hostnames` are grouped apart from routes that name the listener's hostname,
+and a wildcard hostname is a different group from an exact one: the specification ranks the more
+specific hostname before any match is looked at, so those rules never compete.
 
 ## Development
 

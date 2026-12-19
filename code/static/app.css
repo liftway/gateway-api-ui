@@ -740,3 +740,11 @@ details[open] .sum-chev{transform:rotate(180deg)}
 @media(max-width:600px){.tester-grid{grid-template-columns:minmax(0,1fr)}.hops{grid-template-columns:minmax(0,1fr)}.hop::after{display:none}}
 .tester-sec .data-table thead th{position:static}
 .tester-grid .select-native{min-width:0;width:100%}
+
+/* conflict findings (issue #18) */
+.conflict-badge{display:inline-flex;align-items:center;gap:.25rem;margin-top:.25rem;text-decoration:none;font:500 .75rem var(--font-sans, inherit)}
+.conflict-badge .icon{width:.875rem;height:.875rem;color:inherit}
+.conflict-objs{list-style:none;margin:.25rem 0 .5rem;padding:0;display:grid;gap:.25rem;font-size:.875rem}
+.conflict-objs li{display:flex;flex-wrap:wrap;align-items:center;gap:.375rem}
+.conflict-card .cond-msg{margin:.25rem 0 .5rem}
+.conflict-where{margin:.125rem 0 .5rem;text-align:left}

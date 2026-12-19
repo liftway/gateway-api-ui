@@ -49,6 +49,23 @@ def _conditions(obj: dict) -> list[dict]:
 
 _RELEVANT = ("Accepted", "Programmed", "ResolvedRefs")
 
+# Negative-polarity condition types: `True` is the problem and `False` is healthy (they are normally
+# only present when they are true). Taken from the Gateway API v1.7.0 `apis/v1` types and GEP-3567;
+# every other type the specification defines for GatewayClass, Gateway, listeners and routes
+# (Accepted, Programmed, Ready, ResolvedRefs, SupportedVersion, ...) is positive.
+#   Conflicted           listener (ListenerConditionConflicted): the listener conflicts with another
+#   Detached             listener (ListenerConditionDetached, deprecated): the listener is not attached
+#   OverlappingTLSConfig Gateway/listener (GEP-3567): TLS configuration overlaps across listeners
+#   PartiallyInvalid     route (RouteConditionPartiallyInvalid): parts of the route are invalid
+NEGATIVE_CONDITIONS = frozenset({"Conflicted", "Detached", "OverlappingTLSConfig", "PartiallyInvalid"})
+
+
+def condition_is_bad(c: dict) -> bool:
+    """A condition that reports a problem: `False` for normal types, `True` for negative-polarity ones."""
+    if c.get("type") in NEGATIVE_CONDITIONS:
+        return c.get("status") == "True"
+    return c.get("status") == "False"
+
 
 def _health_from_conditions(conds: list[dict], required: tuple[str, ...] = ()) -> str:
     """Roll a set of conditions into ok | warn | error | unknown.
@@ -64,7 +81,7 @@ def _health_from_conditions(conds: list[dict], required: tuple[str, ...] = ()) -
         return "unknown"
     if any(c.get("status") == "False" and c.get("type") in _RELEVANT for c in conds):
         return "error"
-    if any(c.get("status") == "False" for c in conds):
+    if any(condition_is_bad(c) for c in conds):
         return "warn"
     relevant = [c for c in conds if c.get("type") in _RELEVANT]
     present = {c.get("type") for c in conds}
@@ -126,7 +143,8 @@ def problem_details(item: dict) -> list[dict]:
     """
     out = []
     for c in list(item.get("conditions") or []) + list(item.get("listenerConditions") or []):
-        if c.get("status") != "True":
+        ok_status = "False" if c.get("type") in NEGATIVE_CONDITIONS else "True"
+        if c.get("status") != ok_status:
             out.append({"listener": c.get("listener"), "type": c.get("type"),
                         "status": c.get("status"), "reason": c.get("reason"),
                         "message": c.get("message")})
