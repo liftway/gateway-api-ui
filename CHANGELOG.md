@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The sidebar brand mark and the favicon use the new Liftway logo. The README screenshots show it.
 - Read LISTs (gateway and policy objects, namespaces, Services, EndpointSlices) are served from the
   apiserver watch cache (`resourceVersion=0`) instead of a quorum read from etcd, which is cheaper on
   large clusters. Shown data can trail the cluster by a moment in addition to `CACHE_TTL_SECONDS`.
