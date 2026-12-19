@@ -125,6 +125,19 @@ auth:
     nameClaim: name
     usernameClaim: preferred_username
     emailClaim: email
+    # Optional. Path inside the container to a PEM CA bundle used to verify the identity
+    # provider's TLS certificate when it is issued by a private CA (default: public CAs
+    # only). The file must exist in the container: mount it with extraVolumes /
+    # extraVolumeMounts. TLS verification cannot be turned off. Example with a ConfigMap:
+    #   extraVolumes:
+    #     - name: idp-ca
+    #       configMap: {name: idp-ca}
+    #   extraVolumeMounts:
+    #     - name: idp-ca
+    #       mountPath: /etc/idp-ca
+    #       readOnly: true
+    #   auth.jwt.jwksCaFile: /etc/idp-ca/ca.crt
+    jwksCaFile: ""
     # Accepted signature algorithms (asymmetric only). Empty = RS256/384/512, ES256/384/512.
     algorithms: []
 

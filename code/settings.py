@@ -91,6 +91,11 @@ class Settings:
                 "AUTH_MODE=headers: identity is read from request headers that this app "
                 "cannot verify. This is only safe when nothing but the trusted proxy can "
                 "reach the pod (enable the NetworkPolicy) - otherwise use AUTH_MODE=jwt.")
+        if a.enabled and a.mode == "jwt" and not a.jwt_audience:
+            out.append(
+                "AUTH_MODE=jwt without AUTH_JWT_AUDIENCE: any token from the issuer is accepted, "
+                "including tokens issued to other applications. Set AUTH_JWT_AUDIENCE to this "
+                "application's client id.")
         if self.write_enabled and not self.write_effective:
             out.append(
                 "WRITE_ENABLED=true is ignored because AUTH_ENABLED=false: write mode needs "

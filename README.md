@@ -64,6 +64,10 @@ use built-in sample data.
   Empty states say why a list is empty.
 - **Detail panel** per object: status conditions, related objects (parents, routes, backends,
   policies, each with its own health), the raw YAML with copy buttons, and a `kubectl get` command.
+- **Stale status and silent parents**: an object whose conditions carry an `observedGeneration` lower
+  than `metadata.generation` is shown as `unknown` with a "Stale status" reason, because its status
+  describes an earlier version. A route with several `parentRefs` where one never reported (for
+  example a typo in the Gateway name) is `unknown` too, and the Problems list names the missing parent.
   On screens 1280 px wide or more it docks beside the list without blocking it; arrow keys in the
   table move the selection and the panel follows. On narrower screens it opens as a sheet with a
   focus trap. While it is docked, some optional table columns are hidden.
@@ -139,7 +143,7 @@ Six topics:
 - **Capabilities**: support levels and release channels, a filterable feature matrix, and what this
   cluster has installed (bundle version and channel, resources, features reported by each
   GatewayClass), read from `/api/capabilities`.
-- **Troubleshooting**: 21 cases. Start from the symptom (404, 503, a TLS error, a route that is not
+- **Troubleshooting**: 23 cases. Start from the symptom (404, 503, a TLS error, a route that is not
   attached) or from the condition reason. Each case animates the failing hop, shows what status
   says, the usual cause, the fix and the `kubectl` commands to confirm it. The Problems list and
   the detail panel link to the matching case.
@@ -241,7 +245,7 @@ as values (right-hand column of each table).
 |---|---|---|---|
 | `KUBE_CONTEXT` | current context | | kubeconfig context (local mode only) |
 | `KUBECONFIG` | `~/.kube/config` | | kubeconfig path (local mode only) |
-| `CACHE_TTL_SECONDS` | `5` | `config.cacheTtlSeconds` | server-side cache TTL for apiserver reads |
+| `CACHE_TTL_SECONDS` | `5` | `config.cacheTtlSeconds` | server-side cache TTL for apiserver reads (the LISTs are served from the apiserver watch cache, so data can trail the cluster by a moment on top of this) |
 | `CLUSTER_NAME` | `in-cluster` | `config.clusterName` | label shown in the UI when running in a pod |
 | `LOG_LEVEL` | `INFO` | `config.logLevel` | log verbosity |
 | `API_DOCS_ENABLED` | `false` | `config.apiDocsEnabled` | serve OpenAPI and Swagger UI at `/api/docs` (Swagger UI loads scripts from a CDN, which the default CSP blocks) |
@@ -266,6 +270,7 @@ as values (right-hand column of each table).
 | `AUTH_JWT_JWKS_URL` | none | `auth.jwt.jwksUrl` | jwt mode, required: HTTPS URL of the JWKS document |
 | `AUTH_JWT_ISSUER` | none | `auth.jwt.issuer` | jwt mode, required: expected `iss` |
 | `AUTH_JWT_AUDIENCE` | empty | `auth.jwt.audience` | jwt mode: accepted `aud` values (comma-separated); empty means not checked |
+| `AUTH_JWT_JWKS_CA_FILE` | empty (public CAs) | `auth.jwt.jwksCaFile` | jwt mode: path to a PEM CA bundle for an identity provider behind a private CA; the app refuses to start if the file is missing or invalid. TLS verification cannot be turned off |
 | `AUTH_JWT_HEADER` | `Authorization` | `auth.jwt.header` | jwt mode: header carrying the token (`Bearer <jwt>` or the bare token) |
 | `AUTH_JWT_GROUPS_CLAIM` | `groups` | `auth.jwt.groupsClaim` | jwt mode: claim with the groups (list or comma-separated string; dotted paths such as `realm_access.roles` work) |
 | `AUTH_JWT_NAME_CLAIM` | `name` | `auth.jwt.nameClaim` | jwt mode: display-name claim |
@@ -323,6 +328,11 @@ all of them, including hostnames, backend names and the raw object YAML. It does
 the `kubectl.kubernetes.io/last-applied-configuration` annotation. If that visibility is too broad
 for your cluster, restrict who can reach the dashboard with `AUTH_ALLOWED_GROUPS`.
 
+Reads are LISTs served from the apiserver's watch cache (`resourceVersion=0`), so what is shown can
+trail the cluster by a moment in addition to the cache TTL. Writes, and the read made before a
+replace, go to the apiserver directly and are exact. For 10 seconds after a write made through the
+dashboard, or after **Refresh**, reads skip the watch cache as well, so the change is visible at once.
+
 ### Authentication modes
 
 Authentication is off by default. Turn it on with `AUTH_ENABLED=true` and choose a mode.
@@ -332,7 +342,10 @@ the signature against the keys in `AUTH_JWT_JWKS_URL`, requires `exp`, checks th
 (optionally) the audience, and accepts only asymmetric algorithms: `none` and the `HS*` family are
 never accepted, which also rules out the "sign with the public key as an HMAC secret" attack. The
 JWKS is fetched over HTTPS with a timeout and cached; a token with an unknown `kid` triggers at most
-one refresh per 30 seconds. If the keys cannot be fetched, requests fail with `503`, never open. Because
+one refresh per 30 seconds. An identity provider behind a private CA is supported with
+`AUTH_JWT_JWKS_CA_FILE`; certificate verification is always on and cannot be disabled. Setting
+`AUTH_JWT_AUDIENCE` is strongly recommended: without it any token of the issuer is accepted, including
+tokens issued to other applications, and the app logs a warning at startup. If the keys cannot be fetched, requests fail with `503`, never open. Because
 the app does its own verification, forged identity headers are ignored and no network isolation is
 required. This works with Envoy Gateway's OIDC `forwardAccessToken` option and with oauth2-proxy
 configured to pass the token on in a header (point `AUTH_JWT_HEADER` at that header). Use this mode
@@ -359,11 +372,11 @@ default in the next major version). It switches the same-namespace peer off, req
 weaker setting is in effect.
 
 `/healthz`, `/metrics` and the static files stay open (for probes, Prometheus and the single-page app);
-`/api/me` always answers so the UI can show its "access denied" screen. `/metrics` exposes counts of
-objects by health, not their names. By default it is served on the same port as the dashboard, so a
-route or Ingress that sends every path to the Service exposes it on the user-facing hostname; set
-`metrics.separatePort=true` to move it to a second port (see [Metrics](#metrics)). A failed authorization answers `403` without echoing the caller's
-groups.
+`/api/me` always answers so the UI can show its "access denied" screen (without the allow-list, unless
+the caller is signed in). `/metrics` exposes counts of objects by health, not their names. By default it
+is served on the same port as the dashboard, so a route or Ingress that sends every path to the Service
+exposes it on the user-facing hostname; set `metrics.separatePort=true` to move it to a second port (see
+[Metrics](#metrics)). A failed authorization answers `403` without echoing the caller's groups.
 
 Example for Envoy Gateway (header mode; adapt it for `forwardAccessToken` and `AUTH_MODE=jwt`):
 
@@ -410,8 +423,14 @@ of it:
 - cross-site requests are rejected ([below](#csrf-and-cross-site-requests));
 - a manifest is limited to 256 KiB and 20 documents, YAML anchors and aliases are rejected, and
   `kind`, names and namespaces are validated;
-- every attempt is logged at INFO on the `gateway-api-ui.audit` logger as one JSON line with actor,
-  verb, kind, namespace, name and result. Manifest contents are never logged;
+- every attempt is logged at INFO on the `gateway-api-ui.audit` logger as one JSON line (`audit {...}`)
+  with `actor`, `verb`, `kind`, `namespace`, `name`, `result`, `time` (UTC, RFC 3339, milliseconds),
+  `subject`, `groups` (sorted, at most 50), `client` and `requestId`. `subject` is the token's `sub`
+  claim in jwt mode and null in headers mode, where no identity is verified by the app. `client.peer` is
+  the address the connection came from (the proxy, when there is one); `client.forwardedFor` lists the
+  `X-Forwarded-For` entries (at most 5, each cleaned and cut to 64 characters) exactly as the proxy or
+  caller sent them: the app does not verify them. `requestId` matches the `X-Request-Id` response header
+  and the access log of your gateway. Manifest contents are never logged;
 - the ClusterRole receives write verbs only when `write.enabled` is set, and the chart refuses to render
   write mode without authentication.
 
@@ -470,6 +489,12 @@ deployment needs something different.
 - Error responses carry a short message and a stable `code`, never exception text, kubeconfig details,
   Prometheus URLs or group lists. Details are logged on the server. For apply and delete failures the
   response includes the apiserver's `reason` and `message`.
+- Every response carries an `X-Request-Id` header. A request's own `X-Request-Id` is kept when it is a
+  short safe token (1 to 64 characters of `A-Z a-z 0-9 . _ -`) and replaced by a generated id otherwise.
+  The id appears in the audit line and in the server log lines for blocked and failed requests.
+- `/api/me` does not disclose `AUTH_ALLOWED_GROUPS` to callers who are not signed in (`allowedGroups`
+  is empty). A signed-in user who is not allowed still gets the list, so the UI can say which groups
+  grant access.
 - `kind`, `name`, `namespace` and metrics `keys` parameters are validated against Kubernetes naming rules.
 - `/api/refresh` invalidates the cache at most once per second.
 - The Prometheus label for the request path is the matched route template, so random URLs cannot create
@@ -540,11 +565,11 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/me` | identity, `allowed`, `canWrite`, logout path |
+| `GET /api/me` | identity, `allowed`, `canWrite`, logout path; `allowedGroups` is empty for callers who are not signed in |
 | `GET /api/context` | connection mode, context, Kubernetes version, effective write state |
 | `GET /api/overview`, `/api/graph` | overview and topology (optional `namespace`) |
 | `GET /api/routes`, `/api/gateways`, `/api/gatewayclasses`, `/api/policies` | filterable, sortable lists, see below |
-| `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health` (and `listenerConditions` for Gateways) |
+| `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health`, `stale`, `generation` and `observedGeneration` (and `listenerConditions` for Gateways, `unreportedParents` for routes) |
 | `GET /api/capabilities` | what the cluster serves: `bundle` (installed Gateway API version and channel, read from the CRD annotations; `null` when the CRDs cannot be read), `upstreamRelease` (the release the `channel` field refers to, currently v1.7.0), and per kind `version` (first served version found by probing, `null` when the CRD is missing or unreadable), `servedVersions` and `installedChannel` (from the CRD; `null` when unreadable), `channel` (`standard` for Gateway API kinds in the upstream release, `implementation` for Envoy Gateway / AI Gateway kinds); plus each GatewayClass's `supportedFeatures` |
 | `GET /api/related?kind=&name=&namespace=` | neighbours with health |
 | `GET /api/metrics/routes`, `/api/metrics/route`, `/api/metrics/check` | Prometheus-backed route metrics and diagnostics |
@@ -569,7 +594,8 @@ server, from the cached lists (no extra apiserver calls). All parameters are opt
 Every list response carries `counts: {all, error, warn, unknown, ok}`, computed over the `namespace`, `type`
 and `q` scope **before** the status filter (so filter chips can show how many of each exist), and `total`,
 the number of items after all filters. Items carry `health` and `createdAt` (RFC 3339, from
-`metadata.creationTimestamp`). Pagination applies after filtering and sorting.
+`metadata.creationTimestamp`), plus `generation`, `observedGeneration` and `stale` (and `unreportedParents`
+on routes). A stale item that would be `ok` is reported as `unknown`. Pagination applies after filtering and sorting.
 
 ## Development
 
