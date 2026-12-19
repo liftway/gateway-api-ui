@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Request tester (`#/tester`, sidebar and `g` then `q`): a form for host, path and query, method, scheme,
+  optional port and headers that shows which listener, route, rule and backend would answer the request,
+  hop by hop, and why every other listener and route lost. It follows the Gateway API v1.7.0 text for
+  hostname wildcards, `allowedRoutes` and rule precedence (HTTPRoute and GRPCRoute). The result carries the
+  winner's backends (weights, ready endpoints), filters and the policies that target it. The request is in the
+  URL, so it can be shared. Nothing is sent to any gateway. Regular expressions are evaluated with Python's
+  `re` in a bounded child process and marked approximate.
+- `GET /api/trace?host=&path=&method=&scheme=&port=&header=Name:Value`, with the same authentication and
+  validation as the other endpoints (limits are in the README).
+- Additive fields: `allowedKinds` on Gateway listeners and `name` and `matchSpecs` (structured matches) on
+  route rules.
+
 ## 2.2.0 - 2026-12-08
 
 Official logos for four more gateway controllers, and a single release workflow. No breaking changes

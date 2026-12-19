@@ -364,6 +364,17 @@ class KubeClient:
                 return []
         return self._cached("namespaces", _do)
 
+    def namespace_labels(self) -> dict[str, dict[str, str]] | None:
+        """{namespace: labels} for the `allowedRoutes` selector check, or None when the
+        namespaces cannot be listed (no RBAC): callers must not treat None as "no labels"."""
+        def _do() -> dict[str, dict[str, str]] | None:
+            try:
+                items = self.core.list_namespace().items
+            except ApiException:
+                return None
+            return {ns.metadata.name: dict(ns.metadata.labels or {}) for ns in items}
+        return self._cached("namespace-labels", _do)
+
     def list_services(self, namespace: str | None = None) -> dict[str, dict]:
         """Return {"<ns>/<name>": service_dict} for backend resolution.
 

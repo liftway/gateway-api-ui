@@ -37,6 +37,9 @@
       <a class="nav" href="#/topology" :class="view==='topology' && 'active'" :aria-current="view==='topology' ? 'page' : null" @click="sidebarOpen=false">
         <span class="icon" style="--icon:url(/icons/git-fork.svg)" aria-hidden="true"></span><span class="nav-label">Topology</span>
       </a>
+      <a class="nav" href="#/tester" :class="view==='tester' && 'active'" :aria-current="view==='tester' ? 'page' : null" @click="sidebarOpen=false">
+        <span class="icon" style="--icon:url(/icons/compass.svg)" aria-hidden="true"></span><span class="nav-label">Request tester</span>
+      </a>
     </section>
     <section class="nav-group" aria-labelledby="g-res">
       <h2 class="nav-group-title" id="g-res">Resources</h2>
@@ -595,6 +598,177 @@
             <button class="btn btn-primary" type="button" x-show="canWrite() && view==='routes'" @click="openCreate()"><span class="icon" style="--icon:url(/icons/plus.svg)" aria-hidden="true"></span>New route</button>
             <a class="btn btn-secondary" href="#/learn"><span class="icon" style="--icon:url(/icons/book-open.svg)" aria-hidden="true"></span>Read the guide</a>
           </div>
+        </div>
+      </div>
+
+      <!-- ============ REQUEST TESTER ============ -->
+      <div x-show="view==='tester' && viewReady()">
+        <form class="panel" @submit.prevent="testerSubmit()" aria-labelledby="tester-h" novalidate>
+          <div class="panel-head">
+            <h2 id="tester-h">Request</h2>
+            <span class="hint">Judged against the cached Gateways and routes of the whole cluster. No traffic is sent.</span>
+          </div>
+          <div class="tester-body">
+            <div class="tester-grid">
+              <div class="ffield t-host"><label for="t-host">Host</label>
+                <input id="t-host" class="input" type="text" x-model="tester.host" placeholder="app.example.com" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="259" aria-required="true" /></div>
+              <div class="ffield"><label for="t-scheme">Scheme</label>
+                <div class="select-wrap"><select id="t-scheme" class="select-native" x-model="tester.scheme"><option value="http">http</option><option value="https">https</option></select><span class="sel-chev"><span class="icon icon-sm" style="--icon:url(/icons/chevron-down.svg)" aria-hidden="true"></span></span></div></div>
+              <div class="ffield"><label for="t-port">Port <span class="fopt">(optional)</span></label>
+                <input id="t-port" class="input" type="number" min="1" max="65535" inputmode="numeric" x-model="tester.port" placeholder="any" /></div>
+              <div class="ffield"><label for="t-method">Method</label>
+                <div class="select-wrap"><select id="t-method" class="select-native" x-model="tester.method"><template x-for="m in TESTER_METHODS" :key="m"><option :value="m" x-text="m"></option></template></select><span class="sel-chev"><span class="icon icon-sm" style="--icon:url(/icons/chevron-down.svg)" aria-hidden="true"></span></span></div></div>
+              <div class="ffield t-path"><label for="t-path">Path and query</label>
+                <input id="t-path" class="input mono" type="text" x-model="tester.path" placeholder="/api/users?id=7" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" /></div>
+            </div>
+            <div class="fsection">Headers <span class="fopt">(optional, up to 20; Content-Type: application/grpc makes it a gRPC request)</span></div>
+            <template x-for="(h,i) in tester.headers" :key="i">
+              <div class="frow">
+                <input class="input mono" type="text" x-model="h.n" placeholder="X-Env" :aria-label="'Header '+(i+1)+' name'" autocomplete="off" spellcheck="false" maxlength="100" />
+                <input class="input mono" type="text" x-model="h.v" placeholder="canary" :aria-label="'Header '+(i+1)+' value'" autocomplete="off" spellcheck="false" maxlength="1024" />
+                <button class="icon-button ghost" type="button" @click="tester.headers.splice(i,1)" :aria-label="'Remove header '+(i+1)" title="Remove header"><span class="icon" style="--icon:url(/icons/x.svg)" aria-hidden="true"></span></button>
+              </div>
+            </template>
+            <div class="tester-actions">
+              <button class="btn btn-primary" type="submit" :disabled="tester.busy" :class="tester.busy && 'busy'"><span class="icon" :style="'--icon:url(/icons/'+(tester.busy ? 'loader-circle' : 'play')+'.svg)'" aria-hidden="true"></span>Test request</button>
+              <button class="btn btn-secondary" type="button" @click="testerAddHeader()" :disabled="tester.headers.length>=20"><span class="icon" style="--icon:url(/icons/plus.svg)" aria-hidden="true"></span>Add header</button>
+              <button class="btn btn-ghost" type="button" @click="testerReset()">Reset</button>
+              <button class="btn btn-ghost" type="button" x-show="tester.host.trim()" @click="testerCopyLink()"><span class="icon" style="--icon:url(/icons/copy.svg)" aria-hidden="true"></span>Copy link</button>
+            </div>
+            <p class="tester-error" role="alert" x-show="tester.error" x-text="tester.error"></p>
+          </div>
+        </form>
+
+        <div class="empty" x-show="!tester.result && !tester.error && !tester.busy" style="margin-top:1.125rem">
+          <span class="icon icon-lg" style="--icon:url(/icons/compass.svg)" aria-hidden="true"></span>
+          <h3>Which route answers this request?</h3>
+          <p>Enter a host and a path. The tester walks the request through the listeners, routes, rules and backends the way the Gateway API specification says a controller must, and tells you why each loser lost.</p>
+        </div>
+
+        <div x-show="tester.result" x-cloak aria-live="polite" class="tester-result">
+          <section class="panel" aria-labelledby="tester-res-h">
+            <div class="panel-head">
+              <h2 id="tester-res-h">Result</h2>
+              <span class="badge" :class="testerOutcome(tester.result?.outcome)"><span class="hs" :data-h="testerOutcome(tester.result?.outcome)" aria-hidden="true"></span><span x-text="testerOutcomeLabel(tester.result?.outcome)"></span></span>
+              <span class="badge warn" x-show="tester.result?.approximate" title="A regular expression (implementation-specific) or an unreadable namespace label took part in this result. Python's re is not your controller's regex engine."><span class="hs" data-h="warn" aria-hidden="true"></span>Approximate</span>
+              <span class="hint grow mono" x-text="'Gateway API '+(tester.result?.specVersion||'')"></span>
+            </div>
+            <p class="tester-summary" x-text="tester.result?.summary"></p>
+          </section>
+
+          <template x-for="g in testerGateways()" :key="testerKey(g)">
+            <section class="panel tester-gw" :aria-label="'Gateway '+testerKey(g)">
+              <div class="panel-head">
+                <span class="icon" style="--icon:url(/icons/door-open.svg)" aria-hidden="true"></span>
+                <h2><a class="text-link" :href="testerGatewayHref(g)" x-text="g.namespace+'/'+g.name"></a></h2>
+                <span class="badge" :class="testerOutcome(g.outcome)"><span class="hs" :data-h="testerOutcome(g.outcome)" aria-hidden="true"></span><span x-text="testerOutcomeLabel(g.outcome)"></span></span>
+                <span class="hint grow" x-text="g.summary"></span>
+              </div>
+
+              <ol class="hops" x-show="g.winner" aria-label="Path of the request">
+                <li class="hop"><span class="hop-k">Listener</span>
+                  <strong class="mono" x-text="g.winner?.listener.name"></strong>
+                  <small class="mono" x-text="g.winner?.listener.protocol+' :'+g.winner?.listener.port+' · '+(g.winner?.listener.hostname || 'any host')"></small></li>
+                <li class="hop"><span class="hop-k">Route</span>
+                  <a class="text-link mono" :href="g.winner ? testerRouteHref(g.winner.route) : '#'" x-text="g.winner?.route.name"></a>
+                  <small class="mono" x-text="g.winner?.route.kind+' · '+g.winner?.route.namespace"></small></li>
+                <li class="hop"><span class="hop-k">Rule</span>
+                  <strong x-text="'#'+((g.winner?.ruleIndex ?? 0)+1)+(g.winner?.ruleName ? ' ('+g.winner.ruleName+')' : '')"></strong>
+                  <small class="mono" x-text="g.winner?.matchSummary"></small></li>
+                <li class="hop"><span class="hop-k">Backends</span>
+                  <template x-for="b in (g.winner?.backends||[])" :key="b.namespace+'/'+b.name+':'+b.port">
+                    <span class="hop-be"><span class="hs" :data-h="b.health" aria-hidden="true"></span><span class="mono" x-text="b.name+':'+b.port"></span><small x-text="testerShare(b)+' · '+testerEndpoints(b)+' ready'"></small></span>
+                  </template>
+                  <small x-show="g.winner && !(g.winner.backends||[]).length" x-text="g.winner?.backendNote"></small></li>
+              </ol>
+
+              <div class="tester-sec" x-show="g.winner && (g.winner.backends||[]).length">
+                <h3>Backends</h3>
+                <div class="table-wrap"><table class="data-table" aria-label="Backends of the winning rule">
+                  <thead><tr><th scope="col">Backend</th><th scope="col">Weight</th><th scope="col">Share</th><th scope="col">Ready endpoints</th><th scope="col">Notes</th></tr></thead>
+                  <tbody><template x-for="b in (g.winner?.backends||[])" :key="b.namespace+'/'+b.name+':'+b.port">
+                    <tr><td><span class="hs" :data-h="b.health" aria-hidden="true"></span> <span class="cell-mono" x-text="b.kind+' '+b.namespace+'/'+b.name+':'+b.port"></span></td>
+                      <td class="cell-mono" x-text="b.weight"></td><td class="cell-mono" x-text="testerShare(b)"></td><td class="cell-mono" x-text="testerEndpoints(b)"></td>
+                      <td class="muted" x-text="(b.notes||[]).join('; ') || '—'"></td></tr>
+                  </template></tbody></table></div>
+              </div>
+
+              <div class="tester-sec" x-show="g.winner && ((g.winner.policies||[]).length || (g.winner.filters||[]).length)">
+                <h3>In effect on the winning rule</h3>
+                <div class="row-wrap" x-show="(g.winner?.filters||[]).length"><span class="muted">Filters</span><template x-for="f in (g.winner?.filters||[])" :key="f"><span class="badge" x-text="f"></span></template></div>
+                <div class="stack" x-show="(g.winner?.policies||[]).length"><template x-for="p in (g.winner?.policies||[])" :key="p.kind+p.namespace+p.name">
+                  <div class="row-wrap"><span class="hs" :data-h="p.health" aria-hidden="true"></span><span class="cell-mono" x-text="p.kind+' '+p.namespace+'/'+p.name"></span><span class="badge" x-text="p.scope"></span><span class="muted" x-text="'targets '+p.target"></span></div>
+                </template><p class="hint">Policies are listed by what they target. Their precedence and merging are not evaluated.</p></div>
+              </div>
+
+              <div class="tester-sec" x-show="g.winner">
+                <h3>Why this rule wins</h3>
+                <dl class="prec"><template x-for="p in (g.winner?.precedence||[])" :key="p.label"><div><dt x-text="p.label"></dt><dd class="mono" x-text="p.value"></dd></div></template></dl>
+              </div>
+
+              <div class="tester-sec">
+                <h3>Listeners</h3>
+                <div class="table-wrap"><table class="data-table" aria-label="Listeners considered">
+                  <thead><tr><th scope="col">Listener</th><th scope="col">Verdict</th><th scope="col">Why</th></tr></thead>
+                  <tbody><template x-for="l in g.listeners" :key="l.name">
+                    <tr><td><span class="cell-title" x-text="l.name"></span><span class="cell-sub" x-text="l.protocol+' :'+l.port+' · '+(l.hostname||'any host')"></span></td>
+                      <td><span class="badge" :class="testerVerdictClass(l.verdict)"><span class="hs" :data-h="testerVerdictClass(l.verdict)" aria-hidden="true"></span><span x-text="testerVerdictLabel(l.verdict)"></span></span></td>
+                      <td class="muted"><span x-text="l.reason"></span><span class="cell-sub" x-show="(l.warnings||[]).length" x-text="'Status: '+(l.warnings||[]).join(', ')"></span><span class="cell-sub" x-show="l.verdict==='candidate'" x-text="l.attachedRoutes+' route(s) attach for this request'"></span></td></tr>
+                  </template></tbody></table></div>
+              </div>
+
+              <div class="tester-sec">
+                <h3>Routes considered <span class="count" x-text="g.routes.length + (g.routesTruncated ? '+' + g.routesTruncated : '')"></span></h3>
+                <p class="hint" x-show="!g.routes.length">No route has this Gateway as a parent.</p>
+                <ul class="rlist">
+                  <template x-for="r in g.routes" :key="r.kind+r.namespace+r.name">
+                    <li class="ritem" :class="'v-'+r.verdict">
+                      <div class="rhead">
+                        <span class="badge" :class="testerVerdictClass(r.verdict)"><span class="hs" :data-h="testerVerdictClass(r.verdict)" aria-hidden="true"></span><span x-text="testerVerdictLabel(r.verdict)"></span></span>
+                        <a class="text-link mono" :href="testerRouteHref(r)" x-text="r.namespace+'/'+r.name"></a>
+                        <span class="muted" x-text="r.kind"></span>
+                        <span class="badge warn" x-show="r.approximate">approximate</span>
+                        <button class="btn btn-ghost btn-sm" type="button" x-show="r.rules" @click="testerToggle(testerKey(g)+'|'+r.namespace+'/'+r.name)" :aria-expanded="!!tester.open[testerKey(g)+'|'+r.namespace+'/'+r.name]"><span x-text="tester.open[testerKey(g)+'|'+r.namespace+'/'+r.name] ? 'Hide rules' : 'Show rules'"></span></button>
+                      </div>
+                      <p class="why" x-text="r.reason"></p>
+                      <p class="why sub" x-show="r.attachReason && r.verdict!=='rejected'" x-text="'Attached: '+r.attachReason"></p>
+                      <div class="rules" x-show="r.rules && tester.open[testerKey(g)+'|'+r.namespace+'/'+r.name]">
+                        <template x-for="ru in (r.rules||[])" :key="ru.index">
+                          <div class="rrule"><strong x-text="'Rule #'+(ru.index+1)+(ru.name ? ' ('+ru.name+')' : '')"></strong> <span class="badge" :class="ru.matched ? 'ok' : 'unknown'" x-text="ru.matched ? 'matches' : 'no match'"></span>
+                            <template x-for="m in ru.matches" :key="m.index">
+                              <div class="rmatch"><span class="mono" x-text="m.summary"></span>
+                                <ul><template x-for="(c,ci) in m.checks" :key="ci"><li :class="c.ok ? 'ok' : 'bad'"><span class="hs" :data-h="c.ok ? 'ok' : 'error'" aria-hidden="true"></span><span x-text="c.detail"></span></li></template></ul>
+                              </div>
+                            </template>
+                          </div>
+                        </template>
+                      </div>
+                    </li>
+                  </template>
+                </ul>
+              </div>
+            </section>
+          </template>
+
+          <section class="panel" x-show="testerHiddenGateways().length">
+            <div class="panel-head"><h2>Other Gateways</h2><span class="hint">None of their listeners accepts this request.</span></div>
+            <ul class="rlist"><template x-for="g in testerHiddenGateways()" :key="testerKey(g)">
+              <li class="ritem"><a class="text-link mono" :href="testerGatewayHref(g)" x-text="testerKey(g)"></a>
+                <ul class="plain"><template x-for="l in g.listeners" :key="l.name"><li class="why"><span class="mono" x-text="l.name"></span>: <span x-text="l.reason"></span></li></template></ul></li>
+            </template></ul>
+          </section>
+
+          <section class="panel" x-show="(tester.result?.otherRoutes||[]).length">
+            <div class="panel-head"><h2>Routes that do not reach a Gateway</h2><span class="count" x-text="(tester.result?.otherRoutes||[]).length"></span></div>
+            <ul class="rlist"><template x-for="r in (tester.result?.otherRoutes||[])" :key="r.kind+r.namespace+r.name">
+              <li class="ritem"><a class="text-link mono" :href="testerRouteHref(r)" x-text="r.namespace+'/'+r.name"></a> <span class="muted" x-text="r.kind"></span><p class="why" x-text="r.reason"></p></li>
+            </template></ul>
+          </section>
+
+          <section class="panel" x-show="(tester.result?.notes||[]).length">
+            <div class="panel-head"><h2>Notes</h2></div>
+            <ul class="tester-notes"><template x-for="(n,i) in (tester.result?.notes||[])" :key="i"><li x-text="n"></li></template></ul>
+          </section>
         </div>
       </div>
 

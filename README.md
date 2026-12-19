@@ -71,6 +71,20 @@ use built-in sample data.
   taken from EndpointSlices (it catches "the route is fine but has zero endpoints"). Controls:
   **Only problems**, a gateway filter, zoom and fit-to-view, and a legend. Hovering or focusing a
   node highlights its path (ancestors and descendants) and dims the rest; Enter opens the node.
+- **Request tester**: describe a request (host, path and query, method, scheme, optional port and
+  headers) and see which listener, route, rule and backend would answer it, hop by hop, and why every
+  other candidate lost (wrong port or protocol, hostname without intersection, `allowedRoutes`
+  namespace or kind, no matching rule, or outranked on a named precedence step). It follows the Gateway
+  API v1.7.0 text: listener and route hostname wildcard rules, `allowedRoutes`, and the rule precedence of
+  HTTPRoute (Exact path, longest prefix, method, header matches, query param matches, oldest route,
+  `namespace/name`) and GRPCRoute (service, method, headers). The winner shows its backends with
+  weights, traffic share and ready endpoints, its filters and the policies that target it. Nothing is
+  sent to any gateway; the result is computed from the cached objects. `RegularExpression` matches are
+  implementation-specific, so they are evaluated with Python's `re` in a bounded sandbox and the result
+  is labelled **approximate**. The URL carries the request (`#/tester?host=shop.example.com&path=/cart`),
+  so a result can be shared. Limits: the port is the Gateway listener port (load balancer mappings are
+  not applied); ReferenceGrants, filter behaviour and policy merging are not evaluated; TLSRoute and
+  TCPRoute are not evaluated.
 - **Policies**: Envoy Gateway `SecurityPolicy`, `ClientTrafficPolicy` and
   `BackendTrafficPolicy`, and Envoy AI Gateway `BackendSecurityPolicy`, with resolved targets and
   status. `AIGatewayRoute` objects have their own view.
@@ -108,7 +122,7 @@ Press `?` in the app to see this list.
 | `⌘K` / `Ctrl K` | Open the command palette: search gateways, routes and policies in every namespace |
 | `/` | Focus the list filter |
 | `g` then `o`, `t`, `g`, `r`, `p`, `l` | Go to Overview, Topology, Gateways, Routes, Policies, the guide |
-| `g` then `c` | Go to Gateway Classes |
+| `g` then `c`, `q` | Go to Gateway Classes, the Request tester |
 | `↑` `↓` | Move the selection in a focused table |
 | `Enter` | Open the selected row |
 | `Esc` | Close the detail panel, palette or dialog |
@@ -449,6 +463,9 @@ deployment needs something different.
   response includes the apiserver's `reason` and `message`.
 - `kind`, `name`, `namespace` and metrics `keys` parameters are validated against Kubernetes naming rules.
 - `/api/refresh` invalidates the cache at most once per second.
+- The request tester validates every input (see its limits) and never sends traffic. Regular expressions
+  from route objects are run in a short-lived child process with time, CPU and count limits, so a
+  catastrophic pattern cannot stall the server.
 - The Prometheus label for the request path is the matched route template, so random URLs cannot create
   unlimited metric series.
 - Dependencies are pinned with hashes (`code/requirements.txt`) and the base image is pinned by digest.
@@ -505,6 +522,7 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 | `GET /api/object?kind=&name=&namespace=` | one object as JSON and YAML, plus its rolled-up `health` (and `listenerConditions` for Gateways) |
 | `GET /api/capabilities` | what the cluster serves: `bundle` (installed Gateway API version and channel, read from the CRD annotations; `null` when the CRDs cannot be read), `upstreamRelease` (the release the `channel` field refers to, currently v1.7.0), and per kind `version` (first served version found by probing, `null` when the CRD is missing or unreadable), `servedVersions` and `installedChannel` (from the CRD; `null` when unreadable), `channel` (`standard` for Gateway API kinds in the upstream release, `implementation` for Envoy Gateway / AI Gateway kinds); plus each GatewayClass's `supportedFeatures` |
 | `GET /api/related?kind=&name=&namespace=` | neighbours with health |
+| `GET /api/trace?host=&path=&method=&scheme=&port=&header=Name:Value` | the request tester: every Gateway, listener and route considered with its verdict and reason, the winning rule, its backends (weight, share, ready endpoints) and the policies in effect, see below |
 | `GET /api/metrics/routes`, `/api/metrics/route`, `/api/metrics/check` | Prometheus-backed route metrics and diagnostics |
 | `POST /api/apply`, `DELETE /api/object` | write mode only. `POST /api/apply?dryRun=true` has the apiserver validate the manifest (server-side dry run) and changes nothing; it needs the same authorization and is audit-logged with a `(dry-run)` verb suffix |
 | `POST /api/refresh` | drop the server-side cache (rate limited) |
@@ -528,6 +546,31 @@ Every list response carries `counts: {all, error, warn, unknown, ok}`, computed 
 and `q` scope **before** the status filter (so filter chips can show how many of each exist), and `total`,
 the number of items after all filters. Items carry `health` and `createdAt` (RFC 3339, from
 `metadata.creationTimestamp`). Pagination applies after filtering and sorting.
+
+### Request tester endpoint
+
+`GET /api/trace` judges a described request against the cached objects of the whole cluster (the
+namespace filter does not apply) and sends no traffic. It needs the same authentication and group
+authorization as every other `/api/*` endpoint. Invalid input is `400` with `code: invalid_parameter`
+and `detail: "invalid <parameter>"`.
+
+| Parameter | Meaning and limits |
+|---|---|
+| `host` | required; a hostname (the port of a `host:port` is ignored, as the specification says), at most 253 characters |
+| `path` | default `/`; must start with `/`, printable ASCII without spaces or `#`, at most 2048 characters. A `?query` part is parsed (at most 100 parameters) |
+| `method` | default `GET`; one of GET, HEAD, POST, PUT, DELETE, CONNECT, OPTIONS, TRACE, PATCH |
+| `scheme` | `http` (default) or `https`; selects HTTP or HTTPS listeners |
+| `port` | optional listener port, 1 to 65535; without it every port is considered |
+| `header` | repeatable `Name:Value`, at most 20, name at most 100 characters (token characters), value at most 1024 printable ASCII characters. `Content-Type: application/grpc` makes it a gRPC request, which is matched against GRPCRoutes only |
+
+The response has `outcome` (`matched`, `no_rule`, `no_route`, `no_listener`, `no_gateway`), a `summary`,
+`approximate`, `notes`, and per Gateway: its `listeners` (verdict `candidate` or `rejected` with a `code`
+and `reason`), its `routes` (verdict `winner`, `outranked`, `no_match`, `not_evaluated` or `rejected`
+with a `reason`; rule and match checks for attached routes) and the `winner` (listener, route, rule,
+`precedence` values, `backends`, `filters`, `policies`). `otherRoutes` lists routes whose parent Gateway
+does not exist. Regular expressions run in a short-lived child process (`python -I -S`) with a 0.1 s
+timer per expression, a 1.5 s limit per request, at most 200 expressions and 512 characters per pattern;
+a pattern that exceeds a limit is reported as not evaluated.
 
 ## Development
 
