@@ -749,3 +749,4 @@ details[open] .sum-chev{transform:rotate(180deg)}
 .conflict-objs{list-style:none;margin:.25rem 0 .5rem;padding:0;display:grid;gap:.25rem;font-size:.875rem}
 .conflict-objs li{display:flex;flex-wrap:wrap;align-items:center;gap:.375rem}
 .conflict-card .cond-msg{margin:.25rem 0 .5rem}
+.conflict-where{margin:.125rem 0 .5rem;text-align:left}

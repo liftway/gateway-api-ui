@@ -916,8 +916,8 @@
                 <div class="listener-head">
                   <span class="hs" :data-h="f.severity === 'info' ? 'unknown' : 'warn'" aria-hidden="true"></span>
                   <strong x-text="conflictLabel(f) + (f.severity === 'info' ? ' (allowed)' : '')"></strong>
-                  <span class="muted grow" x-text="'Gateway ' + f.gateway + ' · listener ' + f.listeners.join(', ')"></span>
                 </div>
+                <p class="hint conflict-where" x-text="'Gateway ' + f.gateway + ' · listener ' + f.listeners.join(', ')"></p>
                 <p class="cond-msg" x-text="f.message"></p>
                 <ul class="conflict-objs">
                   <template x-for="(o,oi) in f.others" :key="oi">
