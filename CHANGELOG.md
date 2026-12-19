@@ -8,12 +8,29 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `AUTH_JWT_JWKS_CA_FILE` (chart value `auth.jwt.jwksCaFile`): PEM CA bundle used to verify an identity
+  provider behind a private CA. The app refuses to start if the file is missing or not a CA bundle.
+  Verification stays mandatory and cannot be disabled.
 - Chart: `image.digest` pins the image as `repository@digest` (the tag is then ignored); a malformed
   digest fails the render.
 - Chart: `podDisruptionBudget.*` renders a PodDisruptionBudget (off by default).
 - Chart: `topologySpreadConstraints` and `priorityClassName` for the pod spec.
 - Chart: `metrics.prometheusRule.*` renders a PrometheusRule with alerts for a failing scrape and for
   Gateways or routes in error (off by default).
+
+### Changed
+
+- The sidebar brand mark and the favicon use the new Liftway logo. The README screenshots show it.
+- Read LISTs (gateway and policy objects, namespaces, Services, EndpointSlices) are served from the
+  apiserver watch cache (`resourceVersion=0`) instead of a quorum read from etcd, which is cheaper on
+  large clusters. Shown data can trail the cluster by a moment in addition to `CACHE_TTL_SECONDS`.
+  Writes and the read before a replace are unchanged, and for 10 seconds after a write made through
+  the dashboard or a requested refresh the reads are exact, so a change is visible at once.
+
+### Security
+
+- A start-up warning is logged in `AUTH_MODE=jwt` when `AUTH_JWT_AUDIENCE` is empty, because any token
+  of the issuer is then accepted, including tokens issued to other applications.
 
 ## 2.2.0 - 2026-12-08
 
