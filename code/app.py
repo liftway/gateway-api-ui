@@ -530,8 +530,7 @@ def create_app(settings: Settings | None = None,
             elif rank[worst] < rank[entry["health"]]:
                 entry["health"] = worst
             entry["reasons"] += [model.problem_reason(d) for d in details][:3]
-            entry["details"] += [{k: v for k, v in d.items() if k != "severity"}
-                                 for d in details][:5]
+            entry["details"] += details[:5]    # each row keeps its own `severity` (error or warn)
 
     # ---------------------------------------------------------------------------
     # topology graph

@@ -289,7 +289,7 @@
                           </div>
                           <template x-for="(r,ri) in problemRows(p)" :key="ri">
                             <div class="preason">
-                              <span class="reason" :class="p.health==='warn' ? 'warn' : (p.health==='unknown' && 'unknown')" x-text="r.text"></span>
+                              <span class="reason" :class="r.level==='warn' ? 'warn' : (r.level==='unknown' && 'unknown')" x-text="r.text"></span>
                               <span class="reason-msg clamp2" x-show="r.msg" :title="r.msg" x-text="r.msg"></span>
                             </div>
                           </template>

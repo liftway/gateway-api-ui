@@ -431,7 +431,7 @@ def test_problem_entries(make, cert, health, reason):
     d = next(x for x in p["details"] if x["reason"] == reason)
     assert d["listener"] == "https" and d["type"] == "Certificate" and d["status"] == "False"
     assert "Certificate team-a/web" in d["message"]
-    assert "severity" not in d
+    assert d["severity"] == health          # each row carries its own level
 
 
 def test_expired_and_not_ready_are_two_rows_under_one_entry(make):
@@ -791,3 +791,22 @@ def test_chart_accepts_the_bounds_of_the_warning_window(value):
     cmd = ["helm", "template", "t", str(ROOT / "charts" / "gateway-api-ui"),
            "--set", f"config.certExpiryWarnDays={value}"]
     assert subprocess.run(cmd, capture_output=True, text=True).returncode == 0  # noqa: S603
+
+
+def test_a_warning_row_keeps_its_level_under_an_error_gateway(make):
+    gw = gateway()
+    gw["status"]["conditions"][1] = {"type": "Programmed", "status": "False", "reason": "Invalid",
+                                     "message": "no address"}
+    c = setup(make, [gw], [certificate(left=timedelta(days=3))])
+    (p,) = problems_of(c)
+    assert p["health"] == "error"
+    cert_row = next(d for d in p["details"] if d["type"] == "Certificate")
+    assert cert_row["severity"] == "warn"
+    assert not any("severity" in d for d in p["details"] if d["type"] != "Certificate")
+
+
+def test_overview_draws_each_reason_at_its_own_level():
+    html, js, _r = _ui()
+    assert """:class="r.level==='warn' ? 'warn'""" in html
+    assert "p.health==='warn' ? 'warn' : (p.health==='unknown'" not in html
+    assert "level: d.severity || p.health" in js

@@ -780,12 +780,14 @@ function gatewayUI() {
           rows.push({
             text: d.type ? (d.listener ? 'listener ' + d.listener + ' · ' : '') + d.type + ': ' + (d.reason || d.status) : (d.reason || 'Condition not met'),
             msg: d.message || '', exp: this.explain(d.reason || d.message),
+            // a row with its own severity (certificate issues) is drawn at that level, whatever the parent's health
+            level: d.severity || p.health,
           });
         }
       } else {
-        for (const t of (p.reasons || [])) rows.push({ text: t, msg: '', exp: this.explain(this.reasonToken(t)) });
+        for (const t of (p.reasons || [])) rows.push({ text: t, msg: '', exp: this.explain(this.reasonToken(t)), level: p.health });
       }
-      if (!rows.length) rows.push({ text: p.health === 'unknown' ? 'Not reported by a controller' : 'Condition not met', msg: '', exp: null });
+      if (!rows.length) rows.push({ text: p.health === 'unknown' ? 'Not reported by a controller' : 'Condition not met', msg: '', exp: null, level: p.health });
       return rows;
     },
     reasonToken(t) {
