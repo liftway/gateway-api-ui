@@ -693,7 +693,7 @@ def _rules(docs):
 
 
 def _only_certificates(rules):
-    hits = [r for r in rules if "cert-manager.io" in r["apiGroups"]]
+    hits = [r for r in rules if any(g == "cert-manager.io" for g in r["apiGroups"])]
     assert len(hits) == 1
     assert hits[0] == {"apiGroups": ["cert-manager.io"], "resources": ["certificates"], "verbs": READ}
     for r in rules:                       # no rule anywhere reaches Secrets, or everything
