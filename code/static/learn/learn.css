@@ -141,6 +141,8 @@ section h3{font-size:1.125rem;font-weight:605;margin:0 0 .25rem}
 
 /* ---------- Request flow: stage card ---------- */
 .lg-stage{padding:1rem 1.25rem 1.125rem;background:var(--panel-2)}
+.lg-controls+.lg-stage{margin-top:1rem}
+.lg-flow-ui>.lg-stage{margin-top:0}
 .lg-stage-top{display:flex;justify-content:space-between;align-items:flex-start;gap:1rem 1.5rem;flex-wrap:wrap;margin-bottom:.5rem}
 .lg-cap-wrap{flex:1 1 22rem;min-height:3.25rem}
 .lg-capstep{display:block;margin-bottom:.1875rem;font-size:.6875rem;letter-spacing:.06em;text-transform:uppercase;color:var(--subtle);min-height:1em}
