@@ -895,7 +895,7 @@
                              :id="'node-'+cssId(n.id)" role="link" tabindex="0" :aria-label="n.type+' '+n.label+', '+healthLabel(n.health)"
                              @mouseenter="hover(n.id)" @mouseleave="unhover()" @focus="hover(n.id)" @blur="unhover()"
                              @click="openNode(n)" @keydown.enter="openNode(n)" @keydown.space.prevent="openNode(n)">
-                          <div class="nt"><span class="icon icon-sm" :style="'--icon:url(/icons/'+(nodeIcon(n.type))+'.svg)'" aria-hidden="true"></span><span x-text="n.type"></span><span class="hs" :data-h="n.health" aria-hidden="true"></span></div>
+                          <div class="nt"><span class="icon icon-sm" :style="'--icon:url(/icons/'+(nodeIcon(n.type))+'.svg)'" aria-hidden="true"></span><span x-text="nodeKind(n.type)"></span><span class="hs" :data-h="n.health" aria-hidden="true"></span></div>
                           <div class="nl" x-text="n.label"></div>
                           <div class="ns" x-text="n.sub"></div>
                           <div class="ns node-note" x-show="n.type==='backend' && n.serviceState==='missing'">Service not found</div>

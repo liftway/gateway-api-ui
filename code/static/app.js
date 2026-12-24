@@ -1541,6 +1541,7 @@ function gatewayUI() {
       ].join('\n');
     },
     // ---- topology: filters, zoom, per-edge routing, directional path highlight ----
+    nodeKind(t) { return { gatewayclass: 'Gateway class', gateway: 'Gateway', route: 'Route', backend: 'Backend' }[t] || t; },
     nodeIcon(t) { return { gatewayclass: 'box', gateway: 'door-open', route: 'route', backend: 'server' }[t] || 'circle'; },
     cssId(id) { return String(id).replace(/[^a-zA-Z0-9_-]/g, '_'); },
     graphGateways() { return (this.graph.nodes || []).filter(n => n.type === 'gateway'); },
