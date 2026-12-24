@@ -249,7 +249,7 @@
         <div class="kpi-strip" x-show="view==='overview'">
           <template x-for="i in 4" :key="i"><div class="kpi-cell"><div class="skeleton sk-sm"></div><div class="skeleton sk-lg"></div><div class="skeleton sk-sm"></div></div></template>
         </div>
-        <div class="panel" :style="view==='overview' ? 'margin-top:1.125rem' : ''"><div class="skeleton-stack">
+        <div class="panel section-flat" :style="view==='overview' ? 'margin-top:1.125rem' : ''"><div class="skeleton-stack">
           <template x-for="i in 6" :key="i"><div class="skeleton"></div></template>
         </div></div>
       </div>
@@ -266,14 +266,14 @@
 
         <div x-show="!isEmptyCluster()">
           <div class="kpi-strip" aria-label="Summary">
-            <a class="kpi-cell" href="#/gateways"><span>Gateways</span><strong x-text="overview.counts?.gateways ?? 0"></strong><small><span x-text="overview.counts?.listeners ?? 0"></span> listeners</small></a>
-            <a class="kpi-cell" href="#/routes"><span>Routes</span><strong x-text="overview.counts?.routes ?? 0"></strong><small><span x-text="overview.counts?.attachedRoutes ?? 0"></span> attached</small></a>
-            <a class="kpi-cell" href="#/gatewayclasses"><span>Classes</span><strong x-text="overview.counts?.gatewayClasses ?? 0"></strong><small>controllers</small></a>
-            <a class="kpi-cell" :href="firstProblemHref()"><span>Healthy</span><strong :class="healthyPct()<100 && 'bad'" x-text="healthyPct()+'%'"></strong><small x-text="problemCounts().fix || problemCounts().unknown ? 'show what needs attention' : 'gateways and routes'"></small></a>
+            <a class="kpi-cell" href="#/gateways"><span><span class="icon" style="--icon:url(/icons/door-open.svg)" aria-hidden="true"></span>Gateways</span><strong x-text="overview.counts?.gateways ?? 0"></strong><small><span x-text="overview.counts?.listeners ?? 0"></span> listeners</small></a>
+            <a class="kpi-cell" href="#/routes"><span><span class="icon" style="--icon:url(/icons/route.svg)" aria-hidden="true"></span>Routes</span><strong x-text="overview.counts?.routes ?? 0"></strong><small><span x-text="overview.counts?.attachedRoutes ?? 0"></span> attached</small></a>
+            <a class="kpi-cell" href="#/gatewayclasses"><span><span class="icon" style="--icon:url(/icons/box.svg)" aria-hidden="true"></span>Classes</span><strong x-text="overview.counts?.gatewayClasses ?? 0"></strong><small>controllers</small></a>
+            <a class="kpi-cell" :href="firstProblemHref()"><span><span class="icon" style="--icon:url(/icons/shield-check.svg)" aria-hidden="true"></span>Healthy</span><strong :class="healthyPct()<100 && 'bad'" x-text="healthyPct()+'%'"></strong><small x-text="problemCounts().fix || problemCounts().unknown ? 'show what needs attention' : 'gateways and routes'"></small></a>
           </div>
 
           <div class="overview-grid">
-            <section class="panel" aria-labelledby="problems-h">
+            <section class="panel section-flat" aria-labelledby="problems-h">
               <div class="panel-head">
                 <h2 id="problems-h">Problems</h2>
                 <span class="badge" :class="problemCounts().fix ? 'error' : 'ok'"><span class="hs" :data-h="problemCounts().fix ? 'error' : 'ok'" aria-hidden="true"></span><span x-text="problemCounts().fix ? (problemCounts().fix + ' to fix') : 'None to fix'"></span></span>
@@ -330,7 +330,7 @@
             </section>
 
             <div style="display:grid;gap:1.125rem;min-width:0">
-              <section class="panel" aria-labelledby="bytype-h">
+              <section class="panel section-flat" aria-labelledby="bytype-h">
                 <div class="panel-head"><h2 id="bytype-h">Routes by type</h2></div>
                 <div class="side-list">
                   <template x-for="(n,t) in (overview.routesByType||{})" :key="t">
@@ -341,7 +341,7 @@
                   <div class="side-row hint" x-show="!Object.keys(overview.routesByType||{}).length">No routes in scope</div>
                 </div>
               </section>
-              <section class="panel" aria-labelledby="prov-h" x-show="providers.length">
+              <section class="panel section-flat" aria-labelledby="prov-h" x-show="providers.length">
                 <div class="panel-head"><h2 id="prov-h">Providers</h2></div>
                 <div class="side-list">
                   <template x-for="p in providersShown()" :key="p.key">
