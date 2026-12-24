@@ -32,9 +32,6 @@
     </svg>
     <span>Gateway API UI</span>
   </a>
-  <button class="palette-open" type="button" @click="sidebarOpen=false; openPalette()" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
-    <span class="icon" style="--icon:url(/icons/search.svg)" aria-hidden="true"></span><span>Search everything…</span><kbd>⌘K</kbd>
-  </button>
 
   <nav class="sidebar-nav" aria-label="Main navigation">
     <section class="nav-group" aria-labelledby="g-dash">
@@ -87,27 +84,6 @@
   </nav>
 
   <div class="sidebar-status">
-    <div class="system-status">
-      <span class="status-dot" :class="!loaded ? '' : (ctx.connected ? 'ok' : 'bad')" aria-hidden="true"></span>
-      <span class="status-copy">
-        <strong role="status" x-text="!loaded ? 'Connecting…' : (ctx.connected ? 'Cluster connected' : 'Cluster unreachable')"></strong>
-        <small x-show="loaded" x-text="ctx.context || (ctx.connected ? (ctx.inCluster ? 'in-cluster' : 'cluster') : 'no connection')"></small>
-        <small x-show="ctx.connected && ctx.serverVersion" x-text="'Kubernetes ' + ctx.serverVersion"></small>
-        <span class="status-badges pop-anchor" x-show="ctx.connected" @click.outside="openMenu==='access' && (openMenu=null)" @keydown.escape.stop="openMenu==='access' && (openMenu=null)">
-          <button type="button" class="badge plain badge-btn" :class="canWrite() && 'write'" @click="toggleMenu('access')" :aria-expanded="openMenu==='access'" aria-haspopup="dialog"
-                  :title="canWrite() ? 'Write mode: you can change resources. Click for details.' : 'Read-only: you cannot change resources. Click to see why.'">
-            <span x-show="canWrite()"><span class="icon icon-sm" style="--icon:url(/icons/pencil.svg)" aria-hidden="true"></span></span><span x-show="!canWrite()"><span class="icon icon-sm" style="--icon:url(/icons/eye.svg)" aria-hidden="true"></span></span>
-            <span x-text="canWrite() ? 'Write' : 'Read-only'"></span>
-          </button>
-          <div class="pop pop-up" role="dialog" aria-label="Access mode" x-show="openMenu==='access'" x-cloak>
-            <strong x-text="canWrite() ? 'Write mode' : 'Read-only'"></strong>
-            <p x-show="canWrite()">You can create, edit and delete Gateway API resources here. What actually succeeds is limited by the Kubernetes permissions of the account this dashboard runs as.</p>
-            <p x-show="!canWrite() && !ctx.writeEnabled">The server runs in read-only mode, so nobody can change the cluster from this dashboard. An administrator turns write mode on with the <span class="mono">WRITE_ENABLED</span> setting.</p>
-            <p x-show="!canWrite() && ctx.writeEnabled">Write mode is on for the server, but your account is not allowed to change resources. Ask an administrator for write access.</p>
-          </div>
-        </span>
-      </span>
-    </div>
     <div class="byline">
       <span>by</span><a href="https://liftway.dev" target="_blank" rel="noopener noreferrer">Liftway</a>
     </div>
@@ -127,6 +103,30 @@
     <div class="progress" x-show="loading" role="progressbar" aria-label="Loading"></div>
 
     <div class="header-tools">
+      <div class="system-status">
+        <span class="status-dot" :class="!loaded ? '' : (ctx.connected ? 'ok' : 'bad')" aria-hidden="true"></span>
+        <strong role="status" x-text="!loaded ? 'Connecting…' : (ctx.connected ? 'Cluster connected' : 'Cluster unreachable')"></strong>
+        <span class="status-badges pop-anchor" x-show="ctx.connected" @click.outside="openMenu==='access' && (openMenu=null)" @keydown.escape.stop="openMenu==='access' && (openMenu=null)">
+          <button type="button" class="badge plain badge-btn" :class="canWrite() && 'write'" @click="toggleMenu('access')" :aria-expanded="openMenu==='access'" aria-haspopup="dialog"
+                  :title="canWrite() ? 'Write mode: you can change resources. Click for details.' : 'Read-only: you cannot change resources. Click to see why.'">
+            <span x-show="canWrite()"><span class="icon icon-sm" style="--icon:url(/icons/pencil.svg)" aria-hidden="true"></span></span><span x-show="!canWrite()"><span class="icon icon-sm" style="--icon:url(/icons/eye.svg)" aria-hidden="true"></span></span>
+            <span x-text="canWrite() ? 'Write' : 'Read-only'"></span>
+          </button>
+          <div class="pop pop-up" role="dialog" aria-label="Access mode" x-show="openMenu==='access'" x-cloak>
+            <small x-show="loaded" x-text="ctx.context || (ctx.connected ? (ctx.inCluster ? 'in-cluster' : 'cluster') : 'no connection')"></small>
+            <small x-show="ctx.connected && ctx.serverVersion" x-text="'Kubernetes ' + ctx.serverVersion"></small>
+            <strong x-text="canWrite() ? 'Write mode' : 'Read-only'"></strong>
+            <p x-show="canWrite()">You can create, edit and delete Gateway API resources here. What actually succeeds is limited by the Kubernetes permissions of the account this dashboard runs as.</p>
+            <p x-show="!canWrite() && !ctx.writeEnabled">The server runs in read-only mode, so nobody can change the cluster from this dashboard. An administrator turns write mode on with the <span class="mono">WRITE_ENABLED</span> setting.</p>
+            <p x-show="!canWrite() && ctx.writeEnabled">Write mode is on for the server, but your account is not allowed to change resources. Ask an administrator for write access.</p>
+          </div>
+        </span>
+      </div>
+
+      <button class="palette-open" type="button" @click="sidebarOpen=false; openPalette()" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search everything">
+        <span class="icon" style="--icon:url(/icons/search.svg)" aria-hidden="true"></span><span>Search</span><kbd>⌘K</kbd>
+      </button>
+
       <div class="menu-anchor" @keydown.escape.stop="nsPicker.open=false" @click.outside="nsPicker.open=false">
         <button class="ctl" type="button" @click="toggleNsPicker()" :aria-expanded="nsPicker.open" aria-haspopup="listbox" aria-label="Namespace filter">
           <span class="icon" style="--icon:url(/icons/layers.svg)" aria-hidden="true"></span>
@@ -158,10 +158,9 @@
       </div>
 
       <div class="menu-anchor" @click.outside="openMenu==='refresh' && (openMenu=null)" @keydown.escape.stop="openMenu==='refresh' && (openMenu=null)">
-        <button class="ctl" type="button" @click="toggleMenu('refresh')" :aria-expanded="openMenu==='refresh'" aria-haspopup="menu" :class="refreshSecs && 'ctl-on'">
+        <button class="ctl ctl-quiet" type="button" @click="toggleMenu('refresh')" :aria-expanded="openMenu==='refresh'" aria-haspopup="menu" :aria-label="'Auto-refresh: ' + (refreshSecs ? refreshSecs + 's' : 'Off')" :class="refreshSecs && 'ctl-on'">
           <span class="icon" style="--icon:url(/icons/timer.svg)" aria-hidden="true"></span>
-          <span class="ctl-text" x-text="'Auto-refresh: ' + (refreshSecs ? refreshSecs + 's' : 'Off')"></span>
-          <span class="icon icon-sm" style="--icon:url(/icons/chevron-down.svg)" aria-hidden="true"></span>
+          <span class="ctl-text" x-text="refreshSecs ? refreshSecs + 's' : 'Off'"></span>
         </button>
         <div class="pop pop-right menu-pop" role="menu" aria-label="Auto-refresh interval" x-show="openMenu==='refresh'" x-cloak>
           <template x-for="s in REFRESH_OPTIONS" :key="s">
@@ -250,7 +249,7 @@
         <div class="kpi-strip" x-show="view==='overview'">
           <template x-for="i in 4" :key="i"><div class="kpi-cell"><div class="skeleton sk-sm"></div><div class="skeleton sk-lg"></div><div class="skeleton sk-sm"></div></div></template>
         </div>
-        <div class="panel" :style="view==='overview' ? 'margin-top:1.125rem' : ''"><div class="skeleton-stack">
+        <div class="panel section-flat" :style="view==='overview' ? 'margin-top:1.125rem' : ''"><div class="skeleton-stack">
           <template x-for="i in 6" :key="i"><div class="skeleton"></div></template>
         </div></div>
       </div>
@@ -267,14 +266,14 @@
 
         <div x-show="!isEmptyCluster()">
           <div class="kpi-strip" aria-label="Summary">
-            <a class="kpi-cell" href="#/gateways"><span>Gateways</span><strong x-text="overview.counts?.gateways ?? 0"></strong><small><span x-text="overview.counts?.listeners ?? 0"></span> listeners</small></a>
-            <a class="kpi-cell" href="#/routes"><span>Routes</span><strong x-text="overview.counts?.routes ?? 0"></strong><small><span x-text="overview.counts?.attachedRoutes ?? 0"></span> attached</small></a>
-            <a class="kpi-cell" href="#/gatewayclasses"><span>Classes</span><strong x-text="overview.counts?.gatewayClasses ?? 0"></strong><small>controllers</small></a>
-            <a class="kpi-cell" :href="firstProblemHref()"><span>Healthy</span><strong :class="healthyPct()<100 && 'bad'" x-text="healthyPct()+'%'"></strong><small x-text="problemCounts().fix || problemCounts().unknown ? 'show what needs attention' : 'gateways and routes'"></small></a>
+            <a class="kpi-cell" href="#/gateways"><span><span class="icon" style="--icon:url(/icons/door-open.svg)" aria-hidden="true"></span>Gateways</span><strong x-text="overview.counts?.gateways ?? 0"></strong><small><span x-text="overview.counts?.listeners ?? 0"></span> listeners</small></a>
+            <a class="kpi-cell" href="#/routes"><span><span class="icon" style="--icon:url(/icons/route.svg)" aria-hidden="true"></span>Routes</span><strong x-text="overview.counts?.routes ?? 0"></strong><small><span x-text="overview.counts?.attachedRoutes ?? 0"></span> attached</small></a>
+            <a class="kpi-cell" href="#/gatewayclasses"><span><span class="icon" style="--icon:url(/icons/box.svg)" aria-hidden="true"></span>Classes</span><strong x-text="overview.counts?.gatewayClasses ?? 0"></strong><small>controllers</small></a>
+            <a class="kpi-cell" :href="firstProblemHref()"><span><span class="icon" style="--icon:url(/icons/shield-check.svg)" aria-hidden="true"></span>Healthy</span><strong :class="healthyPct()<100 && 'bad'" x-text="healthyPct()+'%'"></strong><small x-text="problemCounts().fix || problemCounts().unknown ? 'show what needs attention' : 'gateways and routes'"></small></a>
           </div>
 
           <div class="overview-grid">
-            <section class="panel" aria-labelledby="problems-h">
+            <section class="panel section-flat" aria-labelledby="problems-h">
               <div class="panel-head">
                 <h2 id="problems-h">Problems</h2>
                 <span class="badge" :class="problemCounts().fix ? 'error' : 'ok'"><span class="hs" :data-h="problemCounts().fix ? 'error' : 'ok'" aria-hidden="true"></span><span x-text="problemCounts().fix ? (problemCounts().fix + ' to fix') : 'None to fix'"></span></span>
@@ -331,7 +330,7 @@
             </section>
 
             <div style="display:grid;gap:1.125rem;min-width:0">
-              <section class="panel" aria-labelledby="bytype-h">
+              <section class="panel section-flat" aria-labelledby="bytype-h">
                 <div class="panel-head"><h2 id="bytype-h">Routes by type</h2></div>
                 <div class="side-list">
                   <template x-for="(n,t) in (overview.routesByType||{})" :key="t">
@@ -342,7 +341,7 @@
                   <div class="side-row hint" x-show="!Object.keys(overview.routesByType||{}).length">No routes in scope</div>
                 </div>
               </section>
-              <section class="panel" aria-labelledby="prov-h" x-show="providers.length">
+              <section class="panel section-flat" aria-labelledby="prov-h" x-show="providers.length">
                 <div class="panel-head"><h2 id="prov-h">Providers</h2></div>
                 <div class="side-list">
                   <template x-for="p in providersShown()" :key="p.key">
@@ -368,12 +367,6 @@
       <!-- ============ LIST VIEWS (shared toolbar) ============ -->
       <div x-show="isListView() && viewReady()">
         <div class="toolbar" role="search" x-ref="listBar">
-          <label class="search-field">
-            <span class="sr-only" x-text="filterLabel()"></span>
-            <span class="icon icon-sm" style="--icon:url(/icons/funnel.svg)" aria-hidden="true"></span>
-            <input id="list-filter" class="input" type="search" :placeholder="filterLabel()" x-model="search" @input.debounce.200ms="onFilterInput()" aria-keyshortcuts="/" />
-            <kbd class="kbd-hint" aria-hidden="true">/</kbd>
-          </label>
           <div class="chips" role="group" aria-label="Filter by status" x-show="view!=='ai'">
             <template x-for="c in STATUS_CHIPS" :key="c.k">
               <button type="button" class="chip" :class="status===c.k && 'on'" :aria-pressed="status===c.k" @click="setStatus(c.k)">
@@ -389,10 +382,16 @@
             </template>
           </div>
           <span class="result-count" role="status" x-text="resultCount()"></span>
+          <label class="search-field">
+            <span class="sr-only" x-text="filterLabel()"></span>
+            <span class="icon icon-sm" style="--icon:url(/icons/funnel.svg)" aria-hidden="true"></span>
+            <input id="list-filter" class="input" type="search" :placeholder="filterLabel()" x-model="search" @input.debounce.200ms="onFilterInput()" aria-keyshortcuts="/" />
+            <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+          </label>
         </div>
 
         <!-- ============ GATEWAY CLASSES ============ -->
-        <div class="panel" x-show="view==='gatewayclasses' && rows().length">
+        <div class="panel list-flat" x-show="view==='gatewayclasses' && rows().length">
           <table class="data-table" role="grid" aria-label="Gateway classes" tabindex="0" @keydown="onTableKey($event)" @focus="onTableFocus()">
             <thead><tr>
               <th scope="col" class="" :aria-sort="ariaSort('name')"><button type="button" class="th-btn" @click="sortBy('name')"><span>Name</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('name'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="col-opt">Controller</th><th scope="col" class="hide-md col-opt">Description</th>
@@ -413,7 +412,7 @@
         </div>
 
         <!-- ============ GATEWAYS ============ -->
-        <div class="panel" x-show="view==='gateways' && rows().length">
+        <div class="panel list-flat" x-show="view==='gateways' && rows().length">
           <table class="data-table" role="grid" aria-label="Gateways" tabindex="0" @keydown="onTableKey($event)" @focus="onTableFocus()">
             <thead><tr>
               <th scope="col" class="" :aria-sort="ariaSort('name')"><button type="button" class="th-btn" @click="sortBy('name')"><span>Name</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('name'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-sm" :aria-sort="ariaSort('namespace')"><button type="button" class="th-btn" @click="sortBy('namespace')"><span>Namespace</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('namespace'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-md col-opt">Class</th>
@@ -472,7 +471,7 @@
         </div>
 
         <!-- ============ ROUTES ============ -->
-        <div class="panel" x-show="view==='routes' && rows().length">
+        <div class="panel list-flat" x-show="view==='routes' && rows().length">
           <table class="data-table" role="grid" aria-label="Routes" tabindex="0" @keydown="onTableKey($event)" @focus="onTableFocus()">
             <thead><tr>
               <th scope="col" class="" :aria-sort="ariaSort('name')"><button type="button" class="th-btn" @click="sortBy('name')"><span>Name</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('name'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-sm" :aria-sort="ariaSort('namespace')"><button type="button" class="th-btn" @click="sortBy('namespace')"><span>Namespace</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('namespace'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-md col-opt col-dock">Type</th>
@@ -546,7 +545,7 @@
         </div>
 
         <!-- ============ POLICIES ============ -->
-        <div class="panel" x-show="view==='policies' && rows().length">
+        <div class="panel list-flat" x-show="view==='policies' && rows().length">
           <table class="data-table" role="grid" aria-label="Policies" tabindex="0" @keydown="onTableKey($event)" @focus="onTableFocus()">
             <thead><tr>
               <th scope="col" class="" :aria-sort="ariaSort('name')"><button type="button" class="th-btn" @click="sortBy('name')"><span>Name</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('name'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-sm" :aria-sort="ariaSort('namespace')"><button type="button" class="th-btn" @click="sortBy('namespace')"><span>Namespace</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('namespace'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-md col-opt col-dock">Kind</th><th scope="col" class="col-opt">Targets</th>
@@ -578,7 +577,7 @@
         </div>
 
         <!-- ============ AI GATEWAY ============ -->
-        <div class="panel" x-show="view==='ai' && rows().length">
+        <div class="panel list-flat" x-show="view==='ai' && rows().length">
           <table class="data-table" role="grid" aria-label="AI Gateway routes" tabindex="0" @keydown="onTableKey($event)" @focus="onTableFocus()">
             <thead><tr><th scope="col" class="" :aria-sort="ariaSort('name')"><button type="button" class="th-btn" @click="sortBy('name')"><span>Name</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('name'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-sm" :aria-sort="ariaSort('namespace')"><button type="button" class="th-btn" @click="sortBy('namespace')"><span>Namespace</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('namespace'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-md col-opt">Parents</th><th scope="col" class="col-opt">Rules</th><th scope="col" class="hide-md col-opt">Request costs</th><th scope="col" class="hide-sm col-age" :aria-sort="ariaSort('age')"><button type="button" class="th-btn" @click="sortBy('age')"><span>Age</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('age'))+'.svg)'" aria-hidden="true"></span></button></th></tr></thead>
             <tbody>
@@ -641,7 +640,7 @@
           <span x-show="!diagProblems()"><strong>Everything the dashboard lists can be read.</strong> A resource marked Not installed is an optional CRD that this cluster does not have.</span>
         </div>
 
-        <section class="panel" aria-labelledby="diag-h">
+        <section class="panel diag-flat" aria-labelledby="diag-h">
           <div class="panel-head"><h2 id="diag-h">Resources</h2>
             <span class="hint grow">Checked by listing one item of each resource, cluster-wide.</span>
           </div>
@@ -668,7 +667,7 @@
             </table>
         </section>
 
-        <section class="panel" style="margin-top:1.125rem" aria-labelledby="rules-h" x-show="diagRuleLines().length">
+        <section class="panel diag-flat" style="margin-top:1.125rem" aria-labelledby="rules-h" x-show="diagRuleLines().length">
           <div class="panel-head"><h2 id="rules-h">Missing permissions</h2></div>
           <div class="panel-body">
             <p class="hint">The ServiceAccount this dashboard runs as is not allowed to list these resources. Add the rules below to its ClusterRole (they are the read rules of the chart's own ClusterRole), then press Refresh. With the Helm chart, <span class="mono">rbac.create=true</span> already grants them; if you manage RBAC yourself, <span class="mono">rbac.extraRules</span> takes the same entries.</p>
@@ -687,7 +686,7 @@
 
       <!-- ============ REQUEST TESTER ============ -->
       <div x-show="view==='tester' && viewReady()">
-        <form class="panel" @submit.prevent="testerSubmit()" aria-labelledby="tester-h" novalidate>
+        <form class="panel form-flat" @submit.prevent="testerSubmit()" aria-labelledby="tester-h" novalidate>
           <div class="panel-head">
             <h2 id="tester-h">Request</h2>
             <span class="hint">Judged against the cached Gateways and routes of the whole cluster. No traffic is sent.</span>
@@ -737,7 +736,7 @@
               <span class="badge warn" x-show="tester.result?.approximate" title="A regular expression (implementation-specific) or an unreadable namespace label took part in this result. Python's re is not your controller's regex engine."><span class="hs" data-h="warn" aria-hidden="true"></span>Approximate</span>
               <span class="hint grow mono" x-text="'Gateway API '+(tester.result?.specVersion||'')"></span>
             </div>
-            <p class="tester-summary" x-text="tester.result?.summary"></p>
+            <p class="tester-summary"><span class="hs" :data-h="testerOutcome(tester.result?.outcome)" aria-hidden="true"></span><span x-text="tester.result?.summary"></span></p>
           </section>
 
           <template x-for="g in testerGateways()" :key="testerKey(g)">
@@ -896,7 +895,7 @@
                              :id="'node-'+cssId(n.id)" role="link" tabindex="0" :aria-label="n.type+' '+n.label+', '+healthLabel(n.health)"
                              @mouseenter="hover(n.id)" @mouseleave="unhover()" @focus="hover(n.id)" @blur="unhover()"
                              @click="openNode(n)" @keydown.enter="openNode(n)" @keydown.space.prevent="openNode(n)">
-                          <div class="nt"><span class="icon icon-sm" :style="'--icon:url(/icons/'+(nodeIcon(n.type))+'.svg)'" aria-hidden="true"></span><span x-text="n.type"></span><span class="hs" :data-h="n.health" aria-hidden="true"></span></div>
+                          <div class="nt"><span class="icon icon-sm" :style="'--icon:url(/icons/'+(nodeIcon(n.type))+'.svg)'" aria-hidden="true"></span><span x-text="nodeKind(n.type)"></span><span class="hs" :data-h="n.health" aria-hidden="true"></span></div>
                           <div class="nl" x-text="n.label"></div>
                           <div class="ns" x-text="n.sub"></div>
                           <div class="ns node-note" x-show="n.type==='backend' && n.serviceState==='missing'">Service not found</div>
@@ -1173,7 +1172,7 @@
 <div class="dialog-scrim center" x-show="accessDenied()" x-cloak style="z-index:90;background:var(--bg)">
   <div class="dialog narrow denied-card" role="alertdialog" aria-modal="true" aria-labelledby="denied-h">
     <div class="confirm-icon"><span class="icon icon-lg" style="--icon:url(/icons/shield-x.svg)" aria-hidden="true"></span></div>
-    <h2 id="denied-h" style="font-size:1.312rem;letter-spacing:-.02em">Access denied</h2>
+    <h2 id="denied-h" style="font-size:1.25rem;font-weight:605;letter-spacing:-.028em">Access denied</h2>
     <p style="margin:0">You are signed in, but your account is not in a group that is allowed to use this dashboard.</p>
     <div class="denied-who">
       <span class="avatar lg" x-text="userInitials()" aria-hidden="true"></span>

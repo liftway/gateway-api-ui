@@ -1541,6 +1541,7 @@ function gatewayUI() {
       ].join('\n');
     },
     // ---- topology: filters, zoom, per-edge routing, directional path highlight ----
+    nodeKind(t) { return { gatewayclass: 'Gateway class', gateway: 'Gateway', route: 'Route', backend: 'Backend' }[t] || t; },
     nodeIcon(t) { return { gatewayclass: 'box', gateway: 'door-open', route: 'route', backend: 'server' }[t] || 'circle'; },
     cssId(id) { return String(id).replace(/[^a-zA-Z0-9_-]/g, '_'); },
     graphGateways() { return (this.graph.nodes || []).filter(n => n.type === 'gateway'); },
@@ -1662,7 +1663,7 @@ function gatewayUI() {
         p.id = `edge-${this.cssId(e.source)}__${this.cssId(e.target)}`;
         p.setAttribute('d', `M${ax},${ay} C${ax + k},${ay} ${bx - k},${by} ${bx},${by}`);
         p.setAttribute('fill', 'none');
-        p.style.stroke = 'var(--control-border)';
+        p.style.stroke = 'var(--line-strong)';
         p.setAttribute('stroke-width', '1.4');
         svg.appendChild(p);
       }
@@ -1674,7 +1675,7 @@ function gatewayUI() {
       for (const p of svg.querySelectorAll('path')) {
         const [s, t] = p.id.replace('edge-', '').split('__');
         const active = on && this.isRelatedEdge(s, t);
-        p.style.stroke = active ? 'var(--accent)' : 'var(--control-border)';
+        p.style.stroke = active ? 'var(--accent)' : 'var(--line-strong)';
         p.setAttribute('stroke-width', active ? '2.5' : '1.25');
         p.setAttribute('opacity', on ? (active ? '1' : '0.08') : '0.85');
       }
