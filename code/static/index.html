@@ -367,12 +367,6 @@
       <!-- ============ LIST VIEWS (shared toolbar) ============ -->
       <div x-show="isListView() && viewReady()">
         <div class="toolbar" role="search" x-ref="listBar">
-          <label class="search-field">
-            <span class="sr-only" x-text="filterLabel()"></span>
-            <span class="icon icon-sm" style="--icon:url(/icons/funnel.svg)" aria-hidden="true"></span>
-            <input id="list-filter" class="input" type="search" :placeholder="filterLabel()" x-model="search" @input.debounce.200ms="onFilterInput()" aria-keyshortcuts="/" />
-            <kbd class="kbd-hint" aria-hidden="true">/</kbd>
-          </label>
           <div class="chips" role="group" aria-label="Filter by status" x-show="view!=='ai'">
             <template x-for="c in STATUS_CHIPS" :key="c.k">
               <button type="button" class="chip" :class="status===c.k && 'on'" :aria-pressed="status===c.k" @click="setStatus(c.k)">
@@ -388,10 +382,16 @@
             </template>
           </div>
           <span class="result-count" role="status" x-text="resultCount()"></span>
+          <label class="search-field">
+            <span class="sr-only" x-text="filterLabel()"></span>
+            <span class="icon icon-sm" style="--icon:url(/icons/funnel.svg)" aria-hidden="true"></span>
+            <input id="list-filter" class="input" type="search" :placeholder="filterLabel()" x-model="search" @input.debounce.200ms="onFilterInput()" aria-keyshortcuts="/" />
+            <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+          </label>
         </div>
 
         <!-- ============ GATEWAY CLASSES ============ -->
-        <div class="panel" x-show="view==='gatewayclasses' && rows().length">
+        <div class="panel list-flat" x-show="view==='gatewayclasses' && rows().length">
           <table class="data-table" role="grid" aria-label="Gateway classes" tabindex="0" @keydown="onTableKey($event)" @focus="onTableFocus()">
             <thead><tr>
               <th scope="col" class="" :aria-sort="ariaSort('name')"><button type="button" class="th-btn" @click="sortBy('name')"><span>Name</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('name'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="col-opt">Controller</th><th scope="col" class="hide-md col-opt">Description</th>
@@ -412,7 +412,7 @@
         </div>
 
         <!-- ============ GATEWAYS ============ -->
-        <div class="panel" x-show="view==='gateways' && rows().length">
+        <div class="panel list-flat" x-show="view==='gateways' && rows().length">
           <table class="data-table" role="grid" aria-label="Gateways" tabindex="0" @keydown="onTableKey($event)" @focus="onTableFocus()">
             <thead><tr>
               <th scope="col" class="" :aria-sort="ariaSort('name')"><button type="button" class="th-btn" @click="sortBy('name')"><span>Name</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('name'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-sm" :aria-sort="ariaSort('namespace')"><button type="button" class="th-btn" @click="sortBy('namespace')"><span>Namespace</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('namespace'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-md col-opt">Class</th>
@@ -471,7 +471,7 @@
         </div>
 
         <!-- ============ ROUTES ============ -->
-        <div class="panel" x-show="view==='routes' && rows().length">
+        <div class="panel list-flat" x-show="view==='routes' && rows().length">
           <table class="data-table" role="grid" aria-label="Routes" tabindex="0" @keydown="onTableKey($event)" @focus="onTableFocus()">
             <thead><tr>
               <th scope="col" class="" :aria-sort="ariaSort('name')"><button type="button" class="th-btn" @click="sortBy('name')"><span>Name</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('name'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-sm" :aria-sort="ariaSort('namespace')"><button type="button" class="th-btn" @click="sortBy('namespace')"><span>Namespace</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('namespace'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-md col-opt col-dock">Type</th>
@@ -545,7 +545,7 @@
         </div>
 
         <!-- ============ POLICIES ============ -->
-        <div class="panel" x-show="view==='policies' && rows().length">
+        <div class="panel list-flat" x-show="view==='policies' && rows().length">
           <table class="data-table" role="grid" aria-label="Policies" tabindex="0" @keydown="onTableKey($event)" @focus="onTableFocus()">
             <thead><tr>
               <th scope="col" class="" :aria-sort="ariaSort('name')"><button type="button" class="th-btn" @click="sortBy('name')"><span>Name</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('name'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-sm" :aria-sort="ariaSort('namespace')"><button type="button" class="th-btn" @click="sortBy('namespace')"><span>Namespace</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('namespace'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-md col-opt col-dock">Kind</th><th scope="col" class="col-opt">Targets</th>
@@ -577,7 +577,7 @@
         </div>
 
         <!-- ============ AI GATEWAY ============ -->
-        <div class="panel" x-show="view==='ai' && rows().length">
+        <div class="panel list-flat" x-show="view==='ai' && rows().length">
           <table class="data-table" role="grid" aria-label="AI Gateway routes" tabindex="0" @keydown="onTableKey($event)" @focus="onTableFocus()">
             <thead><tr><th scope="col" class="" :aria-sort="ariaSort('name')"><button type="button" class="th-btn" @click="sortBy('name')"><span>Name</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('name'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-sm" :aria-sort="ariaSort('namespace')"><button type="button" class="th-btn" @click="sortBy('namespace')"><span>Namespace</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('namespace'))+'.svg)'" aria-hidden="true"></span></button></th><th scope="col" class="hide-md col-opt">Parents</th><th scope="col" class="col-opt">Rules</th><th scope="col" class="hide-md col-opt">Request costs</th><th scope="col" class="hide-sm col-age" :aria-sort="ariaSort('age')"><button type="button" class="th-btn" @click="sortBy('age')"><span>Age</span><span class="icon icon-sm" :style="'--icon:url(/icons/'+(sortIcon('age'))+'.svg)'" aria-hidden="true"></span></button></th></tr></thead>
             <tbody>
@@ -1172,7 +1172,7 @@
 <div class="dialog-scrim center" x-show="accessDenied()" x-cloak style="z-index:90;background:var(--bg)">
   <div class="dialog narrow denied-card" role="alertdialog" aria-modal="true" aria-labelledby="denied-h">
     <div class="confirm-icon"><span class="icon icon-lg" style="--icon:url(/icons/shield-x.svg)" aria-hidden="true"></span></div>
-    <h2 id="denied-h" style="font-size:1.312rem;letter-spacing:-.02em">Access denied</h2>
+    <h2 id="denied-h" style="font-size:1.25rem;font-weight:605;letter-spacing:-.028em">Access denied</h2>
     <p style="margin:0">You are signed in, but your account is not in a group that is allowed to use this dashboard.</p>
     <div class="denied-who">
       <span class="avatar lg" x-text="userInitials()" aria-hidden="true"></span>
