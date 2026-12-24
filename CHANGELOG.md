@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Changed
+
+- New look, the same as the Liftway console 0.7: a grey sidebar next to a white work area, one-line page
+  headings, a single strip of numbers on the Overview, sections and tables divided by thin lines instead
+  of cards, softer borders, 14px text and the console's palette in both themes. Nothing else changes:
+  every page, link, keyboard shortcut and API answer works as before.
+- Search and the cluster status moved from the sidebar to the top bar. The context name and the
+  Kubernetes version are in the pop-up of the access badge ("Read-only" or "Write").
+
 ## 2.3.0 - 2026-12-19
 
 A request tester, a conflict finder for routes and listeners, a Diagnostics view that tells "not allowed"
