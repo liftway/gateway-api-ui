@@ -640,7 +640,7 @@
           <span x-show="!diagProblems()"><strong>Everything the dashboard lists can be read.</strong> A resource marked Not installed is an optional CRD that this cluster does not have.</span>
         </div>
 
-        <section class="panel" aria-labelledby="diag-h">
+        <section class="panel diag-flat" aria-labelledby="diag-h">
           <div class="panel-head"><h2 id="diag-h">Resources</h2>
             <span class="hint grow">Checked by listing one item of each resource, cluster-wide.</span>
           </div>
@@ -667,7 +667,7 @@
             </table>
         </section>
 
-        <section class="panel" style="margin-top:1.125rem" aria-labelledby="rules-h" x-show="diagRuleLines().length">
+        <section class="panel diag-flat" style="margin-top:1.125rem" aria-labelledby="rules-h" x-show="diagRuleLines().length">
           <div class="panel-head"><h2 id="rules-h">Missing permissions</h2></div>
           <div class="panel-body">
             <p class="hint">The ServiceAccount this dashboard runs as is not allowed to list these resources. Add the rules below to its ClusterRole (they are the read rules of the chart's own ClusterRole), then press Refresh. With the Helm chart, <span class="mono">rbac.create=true</span> already grants them; if you manage RBAC yourself, <span class="mono">rbac.extraRules</span> takes the same entries.</p>
@@ -686,7 +686,7 @@
 
       <!-- ============ REQUEST TESTER ============ -->
       <div x-show="view==='tester' && viewReady()">
-        <form class="panel" @submit.prevent="testerSubmit()" aria-labelledby="tester-h" novalidate>
+        <form class="panel form-flat" @submit.prevent="testerSubmit()" aria-labelledby="tester-h" novalidate>
           <div class="panel-head">
             <h2 id="tester-h">Request</h2>
             <span class="hint">Judged against the cached Gateways and routes of the whole cluster. No traffic is sent.</span>
@@ -736,7 +736,7 @@
               <span class="badge warn" x-show="tester.result?.approximate" title="A regular expression (implementation-specific) or an unreadable namespace label took part in this result. Python's re is not your controller's regex engine."><span class="hs" data-h="warn" aria-hidden="true"></span>Approximate</span>
               <span class="hint grow mono" x-text="'Gateway API '+(tester.result?.specVersion||'')"></span>
             </div>
-            <p class="tester-summary" x-text="tester.result?.summary"></p>
+            <p class="tester-summary"><span class="hs" :data-h="testerOutcome(tester.result?.outcome)" aria-hidden="true"></span><span x-text="tester.result?.summary"></span></p>
           </section>
 
           <template x-for="g in testerGateways()" :key="testerKey(g)">
