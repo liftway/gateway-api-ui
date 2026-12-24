@@ -4,7 +4,10 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 2.4.0 - 2026-12-24
+
+An interface release: the look of the Liftway console 0.7 in both themes. No breaking changes and no
+configuration changes; the API is the same.
 
 ### Changed
 
@@ -14,6 +17,10 @@ All notable changes to this project are documented here. The format follows
   every page, link, keyboard shortcut and API answer works as before.
 - Search and the cluster status moved from the sidebar to the top bar. The context name and the
   Kubernetes version are in the pop-up of the access badge ("Read-only" or "Write").
+
+### Fixed
+
+- On a phone the result of the request tester no longer makes the page wider than the screen.
 
 ## 2.3.0 - 2026-12-19
 
