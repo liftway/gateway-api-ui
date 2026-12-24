@@ -32,9 +32,6 @@
     </svg>
     <span>Gateway API UI</span>
   </a>
-  <button class="palette-open" type="button" @click="sidebarOpen=false; openPalette()" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
-    <span class="icon" style="--icon:url(/icons/search.svg)" aria-hidden="true"></span><span>Search everything…</span><kbd>⌘K</kbd>
-  </button>
 
   <nav class="sidebar-nav" aria-label="Main navigation">
     <section class="nav-group" aria-labelledby="g-dash">
@@ -87,27 +84,6 @@
   </nav>
 
   <div class="sidebar-status">
-    <div class="system-status">
-      <span class="status-dot" :class="!loaded ? '' : (ctx.connected ? 'ok' : 'bad')" aria-hidden="true"></span>
-      <span class="status-copy">
-        <strong role="status" x-text="!loaded ? 'Connecting…' : (ctx.connected ? 'Cluster connected' : 'Cluster unreachable')"></strong>
-        <small x-show="loaded" x-text="ctx.context || (ctx.connected ? (ctx.inCluster ? 'in-cluster' : 'cluster') : 'no connection')"></small>
-        <small x-show="ctx.connected && ctx.serverVersion" x-text="'Kubernetes ' + ctx.serverVersion"></small>
-        <span class="status-badges pop-anchor" x-show="ctx.connected" @click.outside="openMenu==='access' && (openMenu=null)" @keydown.escape.stop="openMenu==='access' && (openMenu=null)">
-          <button type="button" class="badge plain badge-btn" :class="canWrite() && 'write'" @click="toggleMenu('access')" :aria-expanded="openMenu==='access'" aria-haspopup="dialog"
-                  :title="canWrite() ? 'Write mode: you can change resources. Click for details.' : 'Read-only: you cannot change resources. Click to see why.'">
-            <span x-show="canWrite()"><span class="icon icon-sm" style="--icon:url(/icons/pencil.svg)" aria-hidden="true"></span></span><span x-show="!canWrite()"><span class="icon icon-sm" style="--icon:url(/icons/eye.svg)" aria-hidden="true"></span></span>
-            <span x-text="canWrite() ? 'Write' : 'Read-only'"></span>
-          </button>
-          <div class="pop pop-up" role="dialog" aria-label="Access mode" x-show="openMenu==='access'" x-cloak>
-            <strong x-text="canWrite() ? 'Write mode' : 'Read-only'"></strong>
-            <p x-show="canWrite()">You can create, edit and delete Gateway API resources here. What actually succeeds is limited by the Kubernetes permissions of the account this dashboard runs as.</p>
-            <p x-show="!canWrite() && !ctx.writeEnabled">The server runs in read-only mode, so nobody can change the cluster from this dashboard. An administrator turns write mode on with the <span class="mono">WRITE_ENABLED</span> setting.</p>
-            <p x-show="!canWrite() && ctx.writeEnabled">Write mode is on for the server, but your account is not allowed to change resources. Ask an administrator for write access.</p>
-          </div>
-        </span>
-      </span>
-    </div>
     <div class="byline">
       <span>by</span><a href="https://liftway.dev" target="_blank" rel="noopener noreferrer">Liftway</a>
     </div>
@@ -127,6 +103,30 @@
     <div class="progress" x-show="loading" role="progressbar" aria-label="Loading"></div>
 
     <div class="header-tools">
+      <div class="system-status">
+        <span class="status-dot" :class="!loaded ? '' : (ctx.connected ? 'ok' : 'bad')" aria-hidden="true"></span>
+        <strong role="status" x-text="!loaded ? 'Connecting…' : (ctx.connected ? 'Cluster connected' : 'Cluster unreachable')"></strong>
+        <span class="status-badges pop-anchor" x-show="ctx.connected" @click.outside="openMenu==='access' && (openMenu=null)" @keydown.escape.stop="openMenu==='access' && (openMenu=null)">
+          <button type="button" class="badge plain badge-btn" :class="canWrite() && 'write'" @click="toggleMenu('access')" :aria-expanded="openMenu==='access'" aria-haspopup="dialog"
+                  :title="canWrite() ? 'Write mode: you can change resources. Click for details.' : 'Read-only: you cannot change resources. Click to see why.'">
+            <span x-show="canWrite()"><span class="icon icon-sm" style="--icon:url(/icons/pencil.svg)" aria-hidden="true"></span></span><span x-show="!canWrite()"><span class="icon icon-sm" style="--icon:url(/icons/eye.svg)" aria-hidden="true"></span></span>
+            <span x-text="canWrite() ? 'Write' : 'Read-only'"></span>
+          </button>
+          <div class="pop pop-up" role="dialog" aria-label="Access mode" x-show="openMenu==='access'" x-cloak>
+            <small x-show="loaded" x-text="ctx.context || (ctx.connected ? (ctx.inCluster ? 'in-cluster' : 'cluster') : 'no connection')"></small>
+            <small x-show="ctx.connected && ctx.serverVersion" x-text="'Kubernetes ' + ctx.serverVersion"></small>
+            <strong x-text="canWrite() ? 'Write mode' : 'Read-only'"></strong>
+            <p x-show="canWrite()">You can create, edit and delete Gateway API resources here. What actually succeeds is limited by the Kubernetes permissions of the account this dashboard runs as.</p>
+            <p x-show="!canWrite() && !ctx.writeEnabled">The server runs in read-only mode, so nobody can change the cluster from this dashboard. An administrator turns write mode on with the <span class="mono">WRITE_ENABLED</span> setting.</p>
+            <p x-show="!canWrite() && ctx.writeEnabled">Write mode is on for the server, but your account is not allowed to change resources. Ask an administrator for write access.</p>
+          </div>
+        </span>
+      </div>
+
+      <button class="palette-open" type="button" @click="sidebarOpen=false; openPalette()" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search everything">
+        <span class="icon" style="--icon:url(/icons/search.svg)" aria-hidden="true"></span><span>Search</span><kbd>⌘K</kbd>
+      </button>
+
       <div class="menu-anchor" @keydown.escape.stop="nsPicker.open=false" @click.outside="nsPicker.open=false">
         <button class="ctl" type="button" @click="toggleNsPicker()" :aria-expanded="nsPicker.open" aria-haspopup="listbox" aria-label="Namespace filter">
           <span class="icon" style="--icon:url(/icons/layers.svg)" aria-hidden="true"></span>
@@ -158,10 +158,9 @@
       </div>
 
       <div class="menu-anchor" @click.outside="openMenu==='refresh' && (openMenu=null)" @keydown.escape.stop="openMenu==='refresh' && (openMenu=null)">
-        <button class="ctl" type="button" @click="toggleMenu('refresh')" :aria-expanded="openMenu==='refresh'" aria-haspopup="menu" :class="refreshSecs && 'ctl-on'">
+        <button class="ctl ctl-quiet" type="button" @click="toggleMenu('refresh')" :aria-expanded="openMenu==='refresh'" aria-haspopup="menu" :aria-label="'Auto-refresh: ' + (refreshSecs ? refreshSecs + 's' : 'Off')" :class="refreshSecs && 'ctl-on'">
           <span class="icon" style="--icon:url(/icons/timer.svg)" aria-hidden="true"></span>
-          <span class="ctl-text" x-text="'Auto-refresh: ' + (refreshSecs ? refreshSecs + 's' : 'Off')"></span>
-          <span class="icon icon-sm" style="--icon:url(/icons/chevron-down.svg)" aria-hidden="true"></span>
+          <span class="ctl-text" x-text="refreshSecs ? refreshSecs + 's' : 'Off'"></span>
         </button>
         <div class="pop pop-right menu-pop" role="menu" aria-label="Auto-refresh interval" x-show="openMenu==='refresh'" x-cloak>
           <template x-for="s in REFRESH_OPTIONS" :key="s">
