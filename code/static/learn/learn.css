@@ -28,7 +28,7 @@
 .lg-sample{display:inline-flex;align-items:center;gap:.5rem;margin:0;padding:.4375rem .75rem;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--muted);font-size:.8125rem;white-space:nowrap}
 .lg-sample .icon{color:var(--subtle)}
 
-.lg-tabs{position:sticky;top:4rem;z-index:15;margin:0 -2rem;padding:.5rem 2rem;background:var(--header-bg);backdrop-filter:saturate(1.4) blur(10px);-webkit-backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid var(--line)}
+.lg-tabs{position:sticky;top:var(--top-h);z-index:15;margin:0;padding:.5rem 0;background:var(--panel);border-bottom:1px solid var(--line)}
 .lg-tabs-scroll{display:flex;gap:.25rem;overflow-x:auto;scrollbar-width:none;scroll-snap-type:x proximity;padding:.125rem}
 .lg-tabs-scroll::-webkit-scrollbar{display:none}
 .lg-tab{display:inline-flex;align-items:center;gap:.5rem;flex:none;scroll-snap-align:start;min-height:2rem;padding:.25rem .75rem .25rem .4375rem;border-radius:.5rem;color:var(--text-2);font-weight:500;white-space:nowrap;transition:background .15s,color .15s}
@@ -307,7 +307,7 @@ section h3{font-size:1.125rem;font-weight:605;margin:0 0 .25rem}
   .lg-ctl-row{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:760px){
-  .lg-tabs{margin:0 -1rem;padding:.5rem 1rem;top:4rem}
+  .lg-tabs{top:var(--top-h)}
   .lg-tabs-scroll{flex-wrap:wrap}
   .lg-hero h1{font-size:1.75rem}
   .lg-stage{padding:.875rem}
