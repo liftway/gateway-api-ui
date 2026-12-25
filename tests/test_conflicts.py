@@ -164,6 +164,29 @@ def test_routes_not_attached_are_ignored():
     assert analyze([a, b, wrong_parent], gws)["findings"] == []
 
 
+def test_route_of_a_foreign_parent_group_is_not_attached():
+    # ParentRef.group defaults to gateway.networking.k8s.io; an explicit other group names
+    # a "Gateway" of a different API group, which is not this Gateway, so the route must
+    # not take part in the checks of this listener.
+    def with_group(name, group, created):
+        pref = {"name": "gw", "namespace": "infra"}
+        if group is not None:
+            pref["group"] = group
+        return model.route_view({
+            "metadata": {"name": name, "namespace": "infra", "creationTimestamp": created},
+            "spec": {"parentRefs": [pref], "hostnames": HOST,
+                     "rules": [{"matches": [{"path": {"type": "PathPrefix", "value": "/x"}}],
+                                "backendRefs": [{"name": "svc", "port": 80}]}]},
+        }, "http")
+
+    foreign = with_group("a", "example.com", OLD)
+    core = with_group("b", "gateway.networking.k8s.io", NEW)
+    assert analyze([foreign, core])["findings"] == []
+    (f,) = find(analyze([with_group("c", "gateway.networking.k8s.io", OLD),
+                         with_group("d", "gateway.networking.k8s.io", NEW)]), "identical_match")
+    assert {o["role"]: o["name"] for o in f["objects"]} == {"winner": "c", "loser": "d"}
+
+
 def test_regex_identical_text_is_reported_flagged_approximate_but_never_shadowed():
     rx = rule("/a.*", ptype="RegularExpression")
     a = http_route("a", [rx], hostnames=HOST, created=OLD)

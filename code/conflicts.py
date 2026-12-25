@@ -215,6 +215,8 @@ def _buckets(gateways: list[dict], routes: list[dict],
         for pref in route.get("parentRefs") or []:
             if (pref.get("kind") or "Gateway") != "Gateway":
                 continue
+            if (pref.get("group") or "gateway.networking.k8s.io") != "gateway.networking.k8s.io":
+                continue
             g = gw_by.get(f"{pref.get('namespace')}/{pref.get('name')}")
             if g is None:
                 continue

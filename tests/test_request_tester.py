@@ -285,6 +285,26 @@ def test_route_for_unknown_gateway_and_without_gateway_parent():
     assert codes == {"lost": "gateway_not_found", "np": "no_gateway_parent"}
 
 
+def test_parent_ref_to_a_foreign_group_is_not_a_gateway_parent():
+    # ParentRef.group defaults to gateway.networking.k8s.io; an explicit other group
+    # names a "Gateway" of another API group, which is not this Gateway.
+    foreign = model.route_view({
+        "metadata": {"name": "fg", "namespace": "infra"},
+        "spec": {"parentRefs": [{"name": "gw", "namespace": "infra", "group": "example.com"}],
+                 "hostnames": [], "rules": [rule("/")]},
+    }, "http")
+    out = run(req(), routes=[foreign])
+    assert out["gateways"][0]["winner"] is None
+    assert {o["name"]: o["code"] for o in out["otherRoutes"]} == {"fg": "no_gateway_parent"}
+    core = model.route_view({
+        "metadata": {"name": "core", "namespace": "infra"},
+        "spec": {"parentRefs": [{"name": "gw", "namespace": "infra",
+                                 "group": "gateway.networking.k8s.io"}],
+                 "hostnames": [], "rules": [rule("/")]},
+    }, "http")
+    assert winner_name(run(req(), routes=[core])) == ("core", 0)
+
+
 def test_allowed_routes_same_is_the_default():
     g = gateway(listeners=[{"name": "http", "port": 80, "protocol": "HTTP"}])   # no allowedRoutes
     assert winner_name(run(req(), [g], [http_route("same", ns="infra")])) == ("same", 0)

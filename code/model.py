@@ -371,6 +371,9 @@ def _parent_refs(spec: dict, route_ns: str) -> list[dict]:
             "sectionName": p.get("sectionName"),
             "port": p.get("port"),
             "kind": p.get("kind", "Gateway"),
+            # the API default group; a parentRef of another group names a "Gateway"
+            # of a different resource type, which is not this Gateway
+            "group": p.get("group") or "gateway.networking.k8s.io",
         })
     return out
 
