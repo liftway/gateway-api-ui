@@ -18,7 +18,8 @@ ROUTE_KINDS = {
 
 
 def _meta(obj: dict) -> dict:
-    m = obj.get("metadata", {})
+    # a malformed object may carry null where a dict belongs; treat it like "absent"
+    m = obj.get("metadata") or {}
     return {
         "name": m.get("name"),
         "namespace": m.get("namespace"),
@@ -219,7 +220,7 @@ def supported_features(obj: dict) -> list[str]:
 
 
 def gatewayclass_view(obj: dict) -> dict:
-    spec = obj.get("spec", {})
+    spec = obj.get("spec") or {}   # null spec (malformed object) behaves like an empty one
     conds = _conditions(obj)
     fresh = _freshness(conds, obj)
     return {
@@ -239,12 +240,12 @@ def gatewayclass_view(obj: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 def gateway_view(obj: dict) -> dict:
-    spec = obj.get("spec", {})
+    spec = obj.get("spec") or {}   # null spec (malformed object) behaves like an empty one
     status = obj.get("status") or {}
     listeners = []
     # status.listeners carries attachedRoutes + per-listener conditions
     status_listeners = {ls.get("name"): ls for ls in (status.get("listeners") or [])}
-    for ls in spec.get("listeners", []):
+    for ls in spec.get("listeners") or []:   # null behaves like "no listeners"
         sl = status_listeners.get(ls.get("name"), {})
         lconds = [
             {"type": c.get("type"), "status": c.get("status"),
@@ -403,7 +404,7 @@ def _unreported_parents(spec: dict, status_parents: list[dict], route_ns: str) -
 
 
 def route_view(obj: dict, rtype: str) -> dict:
-    spec = obj.get("spec", {})
+    spec = obj.get("spec") or {}   # null spec (malformed object) behaves like an empty one
     meta = _meta(obj)
     ns = meta["namespace"]
     rules = []
@@ -457,7 +458,7 @@ def route_summary(obj: dict, rtype: str) -> dict:
     (header/query matches, backend weights, full filter configs). Full detail is
     loaded on demand via /api/object when a route is opened in the drawer.
     """
-    spec = obj.get("spec", {})
+    spec = obj.get("spec") or {}   # null spec (malformed object) behaves like an empty one
     meta = _meta(obj)
     meta.pop("labels", None)
     ns = meta["namespace"]
@@ -578,7 +579,7 @@ def _policy_conditions(obj: dict) -> list[dict]:
 
 
 def policy_view(obj: dict, kind: str) -> dict:
-    spec = obj.get("spec", {})
+    spec = obj.get("spec") or {}   # null spec (malformed object) behaves like an empty one
     meta = _meta(obj)
     conds = _policy_conditions(obj)
     fresh = _freshness(conds, obj)
@@ -696,7 +697,7 @@ def build_graph(gatewayclasses: list[dict], gateways: list[dict],
 # ---------------------------------------------------------------------------
 
 def ai_route_view(obj: dict) -> dict:
-    spec = obj.get("spec", {})
+    spec = obj.get("spec") or {}   # null spec (malformed object) behaves like an empty one
     meta = _meta(obj)
     rules = []
     for r in (spec.get("rules") or []):
