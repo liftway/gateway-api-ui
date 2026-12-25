@@ -34,9 +34,21 @@ All notable changes to this project are documented here. The format follows
   route against a cluster of 300 namespaces, 200 Gateways, 5,000 routes with 3 rules each, 5,000
   Services and 2,000 policies, first call and cached call, and with ten concurrent browsers rotating
   50 limited users in every visibility mode. Run it with `python benchmarks/bench_api.py`.
+- Watch-mode cache (default): one informer per resource keeps the objects fresh with a paged LIST
+  followed by a WATCH stream, and reads are answered from an in-process store. The apiserver sees
+  one open watch per resource instead of a LIST per page load. Watches that fall behind are repaired
+  with a fresh list; failures retry with a bounded back-off and the store keeps its last good content.
+  Until the required resources have had their first answer, read endpoints answer `503 warming_up`
+  with a `Retry-After` header, and `/readyz` gates the chart's readiness probe. `/api/context` shows
+  the per-informer state and `gateway_api_ui_informer_*` metrics report synced state, object counts,
+  watch restarts and the last sync.
+- `CACHE_MODE` (`config.cacheMode` in the chart): `watch` (default) or `ttl` — the previous
+  LIST-plus-TTL behaviour, unchanged. Any other value stops the app from starting.
 
 ### Changed
 
+- The chart's readiness probe uses `/readyz` (503 while the cache is warming) instead of `/healthz`;
+  `/readyz` needs no authentication, like `/healthz`.
 - The per-user visibility decision is computed once per request instead of once per object ask. On a
   large cluster a single graph request asked for the same user's decision thousands of times (once
   per `backendRef`); every ask re-mapped the token claims and re-took the resolver lock.

@@ -53,6 +53,12 @@ decision is memoised only for the duration of the request that asked for it (its
 and is keyed to that request's principal, so it is never served to another request or another user;
 `POST /api/refresh` drops it together with the resolver's cache.
 
+The default watch-mode cache changes where the listed objects live: one informer per resource (a
+paged LIST, then a WATCH stream) keeps them in the dashboard process's memory, as the TTL cache
+before it also did. It grants no new API access — the ClusterRole already allowed `list` and
+`watch` — and it never reads Secrets. The metrics endpoint reads only this in-process state; a
+scrape does not call the Kubernetes API.
+
 ### Diagnostics bundles
 
 The diagnostics bundle (`GET /api/diagnostics?namespace=…` or `?gateway=namespace/name`) is made to
