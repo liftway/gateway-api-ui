@@ -71,12 +71,12 @@ a statement of intent, not a promise of dates.
 - Export a namespace or one Gateway with its routes, policies and certificates as a single ZIP, from
   the dashboard (`Download diagnostics`), always without credentials and redacted by default
   (released in 2.5.0).
-- Open a bundle without a cluster: start the dashboard with `BUNDLE_FILE=bundle.zip` and it serves the
-  views of the export moment — with a hardened reader (size, entry count and zip-bomb limits applied
-  before unpacking) and honest "not in this bundle" answers where the export holds no data.
 
 ### 2.6 (per-user namespace visibility)
 
+- Open a bundle without a cluster: start the dashboard with `BUNDLE_FILE=bundle.zip` and it serves the
+  views of the export moment — with a hardened reader (size, entry count and zip-bomb limits applied
+  before unpacking) and honest "not in this bundle" answers where the export holds no data.
 - Per-user namespace visibility (`AUTH_VISIBILITY`): a signed-in user sees only the namespaces they may
   read — decided by the apiserver with SubjectAccessReviews (`access-review`) or by a fixed group map
   (`static`). Objects elsewhere answer `404`, conflict findings name only the visible side (their
