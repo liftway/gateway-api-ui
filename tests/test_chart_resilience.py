@@ -30,7 +30,7 @@ def test_defaults_render_none_of_the_new_objects():
     spec = pod_spec(docs)
     assert "topologySpreadConstraints" not in spec
     assert "priorityClassName" not in spec
-    assert image(docs) == "ghcr.io/liftway/gateway-api-ui:2.4.1"
+    assert image(docs) == "ghcr.io/liftway/gateway-api-ui:2.5.0"
 
 
 def test_digest_replaces_tag():

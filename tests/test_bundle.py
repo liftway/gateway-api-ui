@@ -18,6 +18,7 @@ import zipfile
 import pytest
 import yaml
 from fakes import CLASS, GW, ROUTE
+from version import DASHBOARD_VERSION
 
 ENV = {"AUTH_ENABLED": "true", "AUTH_ALLOWED_GROUPS": "readers"}
 READER = {"X-Auth-Request-User": "alice", "X-Auth-Request-Groups": "readers"}
@@ -145,7 +146,7 @@ def test_manifest_is_the_first_entry_and_names_stay_in_their_directories(make):
 def test_manifest_names_the_dashboard_version_time_scope_counts_and_gaps(make):
     c = export_env(make)
     m = json.loads(entries(open_zip(get_zip(c, UNREDACTED)))["manifest.json"])
-    assert m["dashboardVersion"] == "2.4.1"
+    assert m["dashboardVersion"] == DASHBOARD_VERSION
     assert m["scope"] == {"type": "namespace", "namespace": NS}
     assert m["redacted"] is False
     assert m["objectCounts"]["Gateway"] == 1 and m["objectCounts"]["HTTPRoute"] == 1
