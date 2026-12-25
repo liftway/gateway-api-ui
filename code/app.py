@@ -1014,7 +1014,7 @@ def create_app(settings: Settings | None = None,
                 add("GatewayClass", g["gatewayClassName"], None,
                     cls["health"] if cls else "unknown", "class")
             for r in routes:
-                for p in r["parentRefs"]:
+                for p in model.gateway_parent_refs(r["parentRefs"]):
                     if p["name"] == name and p["namespace"] == namespace:
                         add(r["kind"], r["name"], r["namespace"], r["health"], "route")
             policies_targeting("Gateway", name, namespace)
@@ -1023,7 +1023,7 @@ def create_app(settings: Settings | None = None,
             r = next((x for x in routes if x["kind"] == kind and x["name"] == name
                       and x["namespace"] == namespace), None)
             if r:
-                for p in r["parentRefs"]:
+                for p in model.gateway_parent_refs(r["parentRefs"]):
                     g = gw_by.get((p["namespace"], p["name"]))
                     add("Gateway", p["name"], p["namespace"],
                         g["health"] if g else "unknown", "parent")
