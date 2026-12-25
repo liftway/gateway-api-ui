@@ -244,3 +244,39 @@ def test_list_reads_are_bounded_by_a_timeout(monkeypatch):
     calls = [(n, kw) for n, _, kw in k.custom.calls + k.core.calls + k.version_api.calls
              + crd.calls + disc.calls]
     assert calls and all(kw.get("_request_timeout") == k8s.READ_TIMEOUT for _, kw in calls)
+    assert k.custom.kwargs_of("list_cluster_custom_object") == [{}]
+
+
+def test_a_delete_makes_the_following_reads_exact():
+    k = make_client()
+    k.delete_object("Gateway", "gw", "n")
+    k.list_gateway("gateways")
+    assert k.custom.kwargs_of("list_cluster_custom_object") == [{}]
+
+
+def test_replace_carries_the_current_resource_version():
+    # without it two concurrent applies silently lose one update (no optimistic concurrency)
+    custom = Recorder(raises={
+        "create_namespaced_custom_object": lambda: api_exception(409, "Conflict")})
+    k = make_client(custom=custom)
+    obj = {"kind": "Gateway", "apiVersion": "gateway.networking.k8s.io/v1",
+           "metadata": {"name": "gw", "namespace": "n"}}
+    assert k.apply_object(obj)["action"] == "updated"
+    name, args, _kw = custom.calls[-1]
+    assert name == "replace_namespaced_custom_object"
+    assert args[5]["metadata"]["resourceVersion"] == "42"
+
+
+def test_endpoints_without_a_ready_condition_count_as_ready(monkeypatch):
+    # Kubernetes semantics: a missing `ready` condition means ready (host port, etc.)
+    sl = {"metadata": {"name": "s-x", "namespace": "n", "labels": {"kubernetes.io/service-name": "s"}},
+          "endpoints": [{"addresses": ["10.0.0.1"]}]}
+    disc = Recorder(items=[sl])
+    monkeypatch.setattr(k8s.client, "DiscoveryV1Api", lambda: disc)
+    assert make_client().endpoint_counts() == {"n/s": 1}
+
+
+def test_namespace_labels_report_unreadable_not_empty():
+    core = Recorder(raises={"list_namespace": lambda: api_exception(403, "Forbidden")})
+    k = make_client(core=core)
+    assert k.namespace_labels() is None   # None = cannot check; {} would deny by selector

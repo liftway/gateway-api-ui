@@ -223,6 +223,21 @@ def test_capabilities_without_annotations_have_no_bundle():
     assert gw["installedChannel"] is None and gw["servedVersions"] == ["v1"] and gw["version"] == "v1"
 
 
+def test_installed_bundle_reports_the_majority_version():
+    # CRDs can update one at a time; the installed bundle is the version most CRDs carry
+    old = {"gateway.networking.k8s.io/bundle-version": "v1.5.0",
+           "gateway.networking.k8s.io/channel": "standard"}
+    new = {"gateway.networking.k8s.io/bundle-version": "v1.6.1",
+           "gateway.networking.k8s.io/channel": "experimental"}
+    crds = {
+        "gateways.gateway.networking.k8s.io": (new, [("v1", True)]),
+        "httproutes.gateway.networking.k8s.io": (new, [("v1", True)]),
+        "listenersets.gateway.networking.k8s.io": (old, [("v1", True)]),
+    }
+    out = probe_client(FakeCustomApi({("v1", "gateways")}), FakeApiext(crds)).capabilities()
+    assert out["bundle"] == {"version": "v1.6.1", "channel": "experimental"}
+
+
 def test_capabilities_fall_back_to_probing_when_crd_read_is_forbidden():
     api = FakeCustomApi({("v1", "gateways"), ("v1", "httproutes")})
     out = probe_client(api, FakeApiext({}, forbidden=True)).capabilities()
