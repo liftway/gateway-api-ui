@@ -530,7 +530,8 @@ def test_certificates_are_listed_through_the_cached_recorded_path():
     assert state == "ok" and len(items) == 1
     # a LIST of cert-manager.io/v1 certificates from the watch cache, like every other CRD
     assert k.custom.calls == [("list_cluster_custom_object",
-                               ("cert-manager.io", "v1", "certificates"), {"resource_version": "0"})]
+                               ("cert-manager.io", "v1", "certificates"),
+                               {"resource_version": "0", "_request_timeout": k8s.READ_TIMEOUT})]
     rid = k8s.resource_id("cert-manager.io", "certificates")
     r = next(i for i in k.access.report()["items"] if i["resource"] == rid)
     assert r["state"] == "ok" and r["version"] == "v1"

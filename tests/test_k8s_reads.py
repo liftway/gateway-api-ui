@@ -66,13 +66,13 @@ def test_watch_cache_constant():
 def test_list_custom_cluster_scoped_uses_watch_cache():
     k = make_client()
     k.list_gateway("gatewayclasses")
-    assert k.custom.kwargs_of("list_cluster_custom_object") == [{"resource_version": "0"}]
+    assert k.custom.kwargs_of("list_cluster_custom_object") == [{"resource_version": "0", "_request_timeout": k8s.READ_TIMEOUT}]
 
 
 def test_list_custom_all_namespaces_uses_watch_cache():
     k = make_client()
     k.list_gateway("gateways")
-    assert k.custom.kwargs_of("list_cluster_custom_object") == [{"resource_version": "0"}]
+    assert k.custom.kwargs_of("list_cluster_custom_object") == [{"resource_version": "0", "_request_timeout": k8s.READ_TIMEOUT}]
 
 
 def test_list_custom_namespaced_uses_watch_cache():
@@ -81,7 +81,7 @@ def test_list_custom_namespaced_uses_watch_cache():
     name, args, kwargs = k.custom.calls[0]
     assert name == "list_namespaced_custom_object"
     assert args[2:] == ("team-a", "gateways")
-    assert kwargs == {"resource_version": "0"}
+    assert kwargs == {"resource_version": "0", "_request_timeout": k8s.READ_TIMEOUT}
 
 
 def test_list_custom_404_still_tries_next_version():
@@ -90,14 +90,14 @@ def test_list_custom_404_still_tries_next_version():
     assert k.list_gateway("gateways") == []
     versions = [args[1] for _, args, _ in custom.calls]
     assert versions == k8s.GATEWAY_RESOURCES["gateways"]
-    assert all(kw == {"resource_version": "0"} for _, _, kw in custom.calls)
+    assert all(kw == {"resource_version": "0", "_request_timeout": k8s.READ_TIMEOUT} for _, _, kw in custom.calls)
     assert k._resolved_version["gateways"] is None
 
 
 def test_list_namespaces_uses_watch_cache():
     k = make_client()
     assert k.list_namespaces() == []
-    assert k.core.kwargs_of("list_namespace") == [{"resource_version": "0"}]
+    assert k.core.kwargs_of("list_namespace") == [{"resource_version": "0", "_request_timeout": k8s.READ_TIMEOUT}]
 
 
 def test_list_services_uses_watch_cache_and_raw_json():
@@ -106,10 +106,12 @@ def test_list_services_uses_watch_cache_and_raw_json():
     assert "n/s" in k.list_services()
     k.list_services("n")
     assert k.core.calls[0][0] == "list_service_for_all_namespaces"
-    assert k.core.calls[0][2] == {"_preload_content": False, "resource_version": "0"}
+    assert k.core.calls[0][2] == {"_preload_content": False, "resource_version": "0",
+        "_request_timeout": k8s.READ_TIMEOUT}
     assert k.core.calls[1][0] == "list_namespaced_service"
     assert k.core.calls[1][1] == ("n",)
-    assert k.core.calls[1][2] == {"_preload_content": False, "resource_version": "0"}
+    assert k.core.calls[1][2] == {"_preload_content": False, "resource_version": "0",
+        "_request_timeout": k8s.READ_TIMEOUT}
 
 
 def test_endpoint_counts_uses_watch_cache(monkeypatch):
@@ -121,10 +123,12 @@ def test_endpoint_counts_uses_watch_cache(monkeypatch):
     assert k.endpoint_counts() == {"n/s": 1}
     k.endpoint_counts("n")
     assert disc.calls[0][0] == "list_endpoint_slice_for_all_namespaces"
-    assert disc.calls[0][2] == {"_preload_content": False, "resource_version": "0"}
+    assert disc.calls[0][2] == {"_preload_content": False, "resource_version": "0",
+        "_request_timeout": k8s.READ_TIMEOUT}
     assert disc.calls[1][0] == "list_namespaced_endpoint_slice"
     assert disc.calls[1][1] == ("n",)
-    assert disc.calls[1][2] == {"_preload_content": False, "resource_version": "0"}
+    assert disc.calls[1][2] == {"_preload_content": False, "resource_version": "0",
+        "_request_timeout": k8s.READ_TIMEOUT}
 
 
 def test_probe_version_keeps_limit_and_skips_watch_cache():
@@ -158,12 +162,12 @@ def test_reads_are_exact_right_after_an_invalidation(monkeypatch):
     k.invalidate()
     k.list_gateway("gateways")
     k.list_services()
-    assert k.custom.kwargs_of("list_cluster_custom_object") == [{}]
-    assert k.core.calls[0][2] == {"_preload_content": False}
+    assert k.custom.kwargs_of("list_cluster_custom_object") == [{"_request_timeout": k8s.READ_TIMEOUT}]
+    assert k.core.calls[0][2] == {"_preload_content": False, "_request_timeout": k8s.READ_TIMEOUT}
 
     now[0] += k8s.EXACT_READS_AFTER_INVALIDATE + k._cache_ttl + 1
     k.list_gateway("gateways")
-    assert k.custom.kwargs_of("list_cluster_custom_object")[-1] == {"resource_version": "0"}
+    assert k.custom.kwargs_of("list_cluster_custom_object")[-1] == {"resource_version": "0", "_request_timeout": k8s.READ_TIMEOUT}
 
 
 def test_a_write_makes_the_following_reads_exact():
@@ -171,7 +175,7 @@ def test_a_write_makes_the_following_reads_exact():
     k.apply_object({"kind": "Gateway", "apiVersion": "gateway.networking.k8s.io/v1",
                     "metadata": {"name": "gw", "namespace": "n"}})
     k.list_gateway("gateways")
-    assert k.custom.kwargs_of("list_cluster_custom_object") == [{}]
+    assert k.custom.kwargs_of("list_cluster_custom_object") == [{"_request_timeout": k8s.READ_TIMEOUT}]
 
 
 def test_list_custom_items_null_is_empty():
@@ -192,3 +196,16 @@ def test_raw_json_lists_tolerate_null_fields(monkeypatch):
     disc = Recorder(items=[{"metadata": None, "endpoints": None}])
     monkeypatch.setattr(k8s.client, "DiscoveryV1Api", lambda: disc)
     assert k.endpoint_counts() == {}
+
+
+def test_list_reads_are_bounded_by_a_timeout(monkeypatch):
+    """Every LIST read carries _request_timeout: a hung apiserver must not wedge the UI."""
+    disc = Recorder(items=[])
+    monkeypatch.setattr(k8s.client, "DiscoveryV1Api", lambda: disc)
+    k = make_client()
+    k.list_gateway("gateways")
+    k.list_namespaces()
+    k.list_services()
+    k.endpoint_counts()
+    calls = [(n, kw) for n, _, kw in k.custom.calls + k.core.calls + disc.calls]
+    assert calls and all(kw.get("_request_timeout") == k8s.READ_TIMEOUT for _, kw in calls)

@@ -33,6 +33,10 @@ WATCH_CACHE = {"resource_version": "0"}
 # (quorum) for this many seconds after an invalidation.
 EXACT_READS_AFTER_INVALIDATE = 10.0
 
+# Every read carries this timeout: the kubernetes client waits forever otherwise, and the
+# per-key singleflight queues every caller for that kind behind one hung call.
+READ_TIMEOUT = 30.0
+
 GROUP = "gateway.networking.k8s.io"
 AI_GROUP = "aigateway.envoyproxy.io"
 ENVOY_GW_GROUP = "gateway.envoyproxy.io"
@@ -424,8 +428,9 @@ class KubeClient:
 
     def _read_opts(self) -> dict:
         """Keyword arguments for a read LIST: the watch cache, or an exact read shortly
-        after an invalidation (see EXACT_READS_AFTER_INVALIDATE)."""
-        return {} if time.monotonic() < self._exact_until else WATCH_CACHE
+        after an invalidation (see EXACT_READS_AFTER_INVALIDATE), always time-bounded."""
+        return {**({} if time.monotonic() < self._exact_until else WATCH_CACHE),
+                "_request_timeout": READ_TIMEOUT}
 
     # ----- generic custom-object reader -----------------------------------
 
@@ -441,7 +446,7 @@ class KubeClient:
         rid = resource_id(group, plural)
         namespaced = plural not in CLUSTER_SCOPED and bool(namespace)
         scope = namespace if namespaced else CLUSTER_WIDE
-        opts = {"limit": 1} if probe else self._read_opts()
+        opts = {"limit": 1, "_request_timeout": READ_TIMEOUT} if probe else self._read_opts()
 
         for version in order:
             try:

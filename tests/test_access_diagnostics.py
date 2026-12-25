@@ -198,7 +198,8 @@ def test_diagnostics_probes_every_resource_once_per_ttl():
         k8s.resource_id(g, p) for g, p, _k, _r in k8s.DIAG_RESOURCES]
     assert {i["state"] for i in rep["items"]} == {"ok"}
     probes = [kw for name, _a, kw in k.custom.calls if name == "list_cluster_custom_object"]
-    assert probes and all(kw == {"limit": 1} for kw in probes)
+    assert probes and all(kw == {"limit": 1, "_request_timeout": k8s.READ_TIMEOUT}
+                          for kw in probes)
     assert {kw.get("limit") for name, _a, kw in k.core.calls} == {1}
     n = len(k.custom.calls) + len(k.core.calls)
     k.diagnostics()
