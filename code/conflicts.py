@@ -518,10 +518,16 @@ def analyze(gateways: list[dict], routes: list[dict], namespace_labels: dict[str
                 have[key] = sorted(set(have[key]) | set(f[key]))
     order = {t: i for i, t in enumerate(TYPES)}
     out = sorted(merged.values(), key=lambda f: (order[f["type"]], f["gateway"], _okey(f["objects"][0]), f["id"]))
+    # The cap cuts across the whole cluster. The per-gateway counts let a limited
+    # user's view report only the cuts on Gateways they may see: the cluster-wide
+    # number would count conflict activity in namespaces they cannot see.
+    cut_by_gw: dict[str, int] = {}
+    for f in out[MAX_FINDINGS:]:
+        cut_by_gw[f["gateway"]] = cut_by_gw.get(f["gateway"], 0) + 1
     truncated = max(len(out) - MAX_FINDINGS, 0)
     out = out[:MAX_FINDINGS]
     return {"findings": out, "counts": summarize(out), "truncated": truncated,
-            "skippedListeners": skipped, "claims": claims,
+            "cutByGateway": cut_by_gw, "skippedListeners": skipped, "claims": claims,
             "limits": {"maxRoutesPerListener": MAX_ROUTES_PER_LISTENER, "maxFindings": MAX_FINDINGS}}
 
 
@@ -591,7 +597,9 @@ def for_viewer(value: dict, can_see: Callable[[str | None], bool]) -> dict:
     visible objects, and its texts are written again from those: the original sentences
     carry names, rule names and ages of the hidden routes, and searching a sentence for
     what to blank out is a promise that breaks with the next sentence. `value` is shared
-    between users and stays as it is.
+    between users and stays as it is. `truncated` is reduced the same way as
+    `skippedListeners`: the raw number counts cuts in the whole cluster, which would
+    tell a limited user how many findings hide outside their namespaces.
     """
     found = []
     for f in value["findings"]:
@@ -604,8 +612,12 @@ def for_viewer(value: dict, can_see: Callable[[str | None], bool]) -> dict:
         if not can_see(f["gateway"].split("/", 1)[0]):
             f = {**f, "tester": None}   # it names a port of a Gateway the tester would not find
         found.append(f)
-    return {**value, "findings": found, "counts": summarize(found),
-            "skippedListeners": [s for s in value["skippedListeners"] if can_see(s["gateway"].split("/", 1)[0])]}
+    cut = {gk: n for gk, n in value.get("cutByGateway", {}).items() if can_see(gk.split("/", 1)[0])}
+    out = {**value, "findings": found, "counts": summarize(found),
+           "truncated": sum(cut.values()),
+           "skippedListeners": [s for s in value["skippedListeners"] if can_see(s["gateway"].split("/", 1)[0])]}
+    out.pop("cutByGateway", None)   # internal accounting; responses carry only `truncated`
+    return out
 
 
 def _ref_text(o: dict) -> str:
