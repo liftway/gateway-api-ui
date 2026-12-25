@@ -45,7 +45,9 @@ appropriate) and in the release notes. We credit reporters who want credit.
 ## Scope
 
 In scope: the code in this repository, the published container image and the Helm chart, including
-authentication and authorization (`AUTH_MODE=jwt` and `headers`), write-mode authorization, request
+authentication and authorization (`AUTH_MODE=jwt` and `headers`), write-mode authorization, per-user
+namespace visibility (`AUTH_VISIBILITY=access-review` and `static`: a user must not learn, in any
+response, the names or contents of objects in namespaces outside their answer), request
 validation, cross-site request protection and information disclosure through the API.
 
 ### Diagnostics bundles
