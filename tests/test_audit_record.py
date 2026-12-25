@@ -233,6 +233,19 @@ def test_request_id_in_csrf_block_log(make, caplog):
                for r in caplog.records)
 
 
+def test_blocked_log_line_stays_on_one_line_with_a_forged_path(make, caplog):
+    # the path is caller-controlled and ASGI delivers it percent-decoded, so a %0A
+    # must not split the log line (a second line can imitate an audit entry)
+    c = make.client(HEADERS_ENV)
+    with caplog.at_level("WARNING", logger="gateway-api-ui"):
+        c.post("/api/apply%0A2026-12-24T00:00:00Z gateway-api-ui INFO audit {\"forged\":true}",
+               json=MANIFEST, headers={**OPERATOR, "Sec-Fetch-Site": "cross-site",
+                                       "X-Request-Id": "csrf-3"})
+    blocked = [r for r in caplog.records if "blocked" in r.message and "csrf-3" in r.message]
+    assert blocked, "expected the blocked-request log record"
+    assert all("\n" not in r.message for r in blocked)
+
+
 # ----- /api/me -----
 
 def test_me_hides_allow_list_from_anonymous(make):
