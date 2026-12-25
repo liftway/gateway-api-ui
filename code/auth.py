@@ -479,7 +479,10 @@ class JwtAuthenticator:
                     issuer=cfg.jwt_issuer, audience=audience, leeway=cfg.jwt_leeway,
                     options={"require": ["exp", "iss"], "verify_aud": audience is not None},
                 )
-            except jwt.PyJWTError as exc:
+            except (jwt.PyJWTError, TypeError) as exc:
+                # PyJWT raises a plain TypeError (not a PyJWTError) when the token's
+                # alg does not match the key type its kid selected; reject the token,
+                # never answer 500.
                 log.info("rejected token: %s", type(exc).__name__)
                 raise AuthError(401, "invalid_token", "invalid token") from exc
         except AuthError as err:

@@ -188,3 +188,15 @@ def test_audience_list_accepts_any_configured(make, rsa_signer):
     make.jwks = FakeJwks(rsa_signer)
     c = make.client({**JWT_ENV, "AUTH_JWT_AUDIENCE": f"other,{AUDIENCE}"})
     assert c.get("/api/overview", headers=bearer(rsa_signer.token())).status_code == 200
+
+
+def test_alg_not_matching_key_type_is_invalid_not_error(make, rsa_signer, ec_signer):
+    """A token whose alg does not match the key type of the key its kid selects is
+    rejected as invalid. PyJWT raises a plain TypeError (not a PyJWTError) for
+    this; uncaught it turned every /api request of such a caller into a 500."""
+    make.jwks = FakeJwks(rsa_signer, ec_signer)
+    c = make.client({**JWT_ENV, "AUTH_ALLOWED_GROUPS": "readers"})
+    r = c.get("/api/overview", headers=bearer(ec_signer.token(headers={"kid": rsa_signer.kid})))
+    assert r.status_code == 401 and r.json()["code"] == "invalid_token"
+    r = c.get("/api/overview", headers=bearer(rsa_signer.token(headers={"kid": ec_signer.kid})))
+    assert r.status_code == 401 and r.json()["code"] == "invalid_token"
