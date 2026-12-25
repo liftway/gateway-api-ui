@@ -389,8 +389,16 @@ class AccessLedger:
 class KubeClient:
     """Caching, CRD-tolerant reader for Gateway API objects."""
 
-    def __init__(self, cache_ttl: float = 5.0) -> None:
+    # Defaults for instances built without __init__ (the tests' make_client uses
+    # __new__): such a client behaves as a ttl-mode client with no informers.
+    informers = None
+    cache_mode = "ttl"
+
+    def __init__(self, cache_ttl: float = 5.0, cache_mode: str = "ttl",
+                 watch_seconds: float | None = None,
+                 start_informers: bool = True) -> None:
         self._cache_ttl = cache_ttl
+        self.cache_mode = cache_mode
         self._cache: dict[str, _CacheEntry] = {}
         self._lock = threading.Lock()
         self._keylocks: dict[str, threading.Lock] = {}  # per-key singleflight locks
@@ -411,6 +419,33 @@ class KubeClient:
         self.version_api = client.VersionApi()
         self.apiext = client.ApiextensionsV1Api()
         self.authz = client.AuthorizationV1Api()
+        # Watch mode: informers replace the TTL LIST cache (see code/informers.py).
+        # Created and started here, at the end: a pod must warm its store without
+        # waiting for traffic, or a readiness probe on /readyz would never turn ready.
+        # An unreachable cluster does not fail construction: config loading makes no
+        # network call, and the informers retry with back-off until the cluster appears.
+        self.informers: InformerManager | None = None
+        if cache_mode == "watch":
+            # imported here: informers.py imports this module's tables
+            from informers import InformerManager
+            kwargs = {}
+            if watch_seconds is not None:
+                # a shorter watch is for tests and, one day, for tuning; the
+                # production default stays the module's WATCH_SECONDS
+                kwargs["watch_seconds"] = watch_seconds
+            self.informers = InformerManager(ledger=self.access, read_opts=self._read_opts,
+                                             ttl=cache_ttl, custom=self.custom,
+                                             core=self.core, **kwargs)
+            # a test that must observe the very first sync builds the client with
+            # start_informers=False, subscribes, and then calls informers.start()
+            if start_informers:
+                self.informers.start()
+
+    def stop_informers(self) -> None:
+        """End the informer threads (app shutdown). Safe to call twice, and safe when
+        the client never ran informers (ttl mode)."""
+        if self.informers is not None:
+            self.informers.stop()
 
     # ----- config loading -------------------------------------------------
 
@@ -422,7 +457,10 @@ class KubeClient:
             return
 
         kube_context = os.environ.get("KUBE_CONTEXT") or None
-        config.load_kube_config(context=kube_context)
+        # KUBECONFIG explicitly: the client reads the env only at import time, so a
+        # value set later (tests, a re-loaded process) would be silently ignored
+        config.load_kube_config(config_file=os.environ.get("KUBECONFIG") or None,
+                                context=kube_context)
         try:
             _, active = config.list_kube_config_contexts()
             self.context_name = (active or {}).get("name")
@@ -525,11 +563,17 @@ class KubeClient:
     def incomplete(self, resources: list[str], namespace: str | None = None) -> list[dict]:
         """Resources (ids from `resource_id`) whose latest read in this scope failed. A view
         that built its data from them carries this as `incomplete`."""
+        if self.informers is not None:
+            # the informers are the readers now; one cluster-wide informer serves every
+            # namespace, so a failed list marks the gap in every scope at once
+            return [{"resource": rid, "label": resource_label(rid), "class": cls, "status": status}
+                    for rid, cls, status in self.informers.gap_rows(resources, namespace)]
         return self.access.gaps(resources, namespace)
 
     def probe_access(self) -> None:
         """Check, with a one-item read, that every resource the dashboard lists can be read
-        cluster-wide. Cached for the cache TTL, so polling is cheap."""
+        cluster-wide. Cached for the cache TTL, so polling is cheap. Not used in watch mode:
+        the informers ARE the reads, and their ledger entries are always current."""
         def _do() -> bool:
             for group, plural, _kind, _req in DIAG_RESOURCES:
                 rid = resource_id(group, plural)
@@ -554,15 +598,32 @@ class KubeClient:
         self._cached("diagnostics:probe", _do)
 
     def diagnostics(self) -> dict:
+        if self.informers is not None:
+            # no probe: every answer already sits in the ledger, kept fresh by the
+            # informers; the per-informer state shows which resources are watched live
+            # and which fell back to timed lists (watch not allowed)
+            return {**self.access.report(), "cacheMode": "watch",
+                    "informers": self.informers.state_rows()}
         self.probe_access()
         return self.access.report()
 
+    def _watched(self, group: str, plural: str) -> bool:
+        """True when this plural is served by the informer store (watch cache mode)."""
+        return self.informers is not None and resource_id(group, plural) in self.informers.resources
+
     def list_gateway(self, plural: str, namespace: str | None = None) -> list[dict]:
+        """The store's objects for one Gateway API kind: the same list object until the
+        resource changes again (the views memoize work on its identity, as they did on
+        the TTL cache's cached lists). Built once per revision, never per request."""
+        if self._watched(GROUP, plural):
+            return self.informers.snapshot(resource_id(GROUP, plural), namespace)
         versions = GATEWAY_RESOURCES[plural]
         key = f"gw:{plural}:{namespace or '*'}"
         return self._cached(key, lambda: self._list_custom(GROUP, versions, plural, namespace))
 
     def list_ai(self, plural: str, namespace: str | None = None) -> list[dict]:
+        if self._watched(AI_GROUP, plural):
+            return self.informers.snapshot(resource_id(AI_GROUP, plural), namespace)
         versions = AI_RESOURCES[plural]
         key = f"ai:{plural}:{namespace or '*'}"
         return self._cached(key, lambda: self._list_custom(AI_GROUP, versions, plural, namespace))
@@ -574,6 +635,8 @@ class KubeClient:
             return []
         group, versions, plural, namespaced = reg
         ns = namespace if namespaced else None
+        if self._watched(group, plural):
+            return self.informers.snapshot(resource_id(group, plural), ns)
         key = f"kind:{kind}:{ns or '*'}"
         return self._cached(key, lambda: self._list_custom(group, versions, plural, ns))
 
@@ -584,6 +647,12 @@ class KubeClient:
         other than a refusal is recorded in the ledger and reported as "error", not raised,
         because certificates are an addition to the views, not what they are built from."""
         rid = resource_id(CERT_MANAGER_GROUP, "certificates")
+        if self._watched(CERT_MANAGER_GROUP, "certificates"):
+            # "warming" maps to "error": the first sync has not answered yet. The warm-up
+            # gate on the list routes makes this state invisible in normal operation.
+            state = self.informers.state_of(rid)
+            items = self.informers.snapshot(rid, namespace)
+            return items, {"ok": "ok", "absent": "absent", "forbidden": "forbidden"}.get(state, "error")
         key = f"cert:{namespace or '*'}"
         try:
             items = self._cached(key, lambda: self._list_custom(
@@ -599,7 +668,13 @@ class KubeClient:
 
     def policy_available(self, kind: str) -> bool:
         plural = POLICY_KINDS.get(kind)
-        return plural is not None and self._resolved_version.get(plural) is not None
+        if plural is None:
+            return False
+        if self._watched(KIND_REGISTRY[kind][0], plural):
+            # None until the informer's first discovery: absent CRDs and warm-up both
+            # read as "not available", like an unresolving probe in ttl mode
+            return self.informers.version_of(plural) is not None
+        return self._resolved_version.get(plural) is not None
 
     # ----- write operations (only used when WRITE_ENABLED) ----------------
 
@@ -679,6 +754,30 @@ class KubeClient:
             return {"upstreamRelease": UPSTREAM_RELEASE, "bundle": bundle, "resources": resources}
         return self._cached("capabilities", _do)
 
+    def _after_write(self, group: str, plural: str, obj: dict | None = None,
+                     key: str | None = None) -> None:
+        """Make a successful write visible to the next read of this replica.
+
+        Watch mode: the answer goes into the informer store and an exact re-list is
+        requested; there is deliberately no resourceVersion comparison (resourceVersions
+        are opaque strings — the Kubernetes docs warn against ordering them — so the
+        re-list, which by then contains the write, is the authority). TTL mode: the
+        cache is invalidated, as before."""
+        if self.informers is None or not self.informers.after_write(
+                resource_id(group, plural), obj, key):
+            self.invalidate()
+
+    def refresh_kind(self, kind: str) -> None:
+        """Ask for a fresh answer about one kind after an UNCERTAIN write (a timed-out
+        apply or delete: whether it was written is unknown). Watch mode: an exact re-list
+        of the kind's informer. TTL mode: the cache is invalidated, as before."""
+        if self.informers is None:
+            self.invalidate()
+            return
+        reg = KIND_REGISTRY.get(kind)
+        if reg:
+            self.informers.kick(resource_id(reg[0], reg[2]))
+
     def apply_object(self, obj: dict, dry_run: bool = False) -> dict:
         """Create or replace a Gateway API / policy object from a manifest dict.
 
@@ -705,7 +804,7 @@ class KubeClient:
                 created = _bounded(self.custom.create_cluster_custom_object,
                                    group, version, plural, obj, **dr)
             if not dry_run:
-                self.invalidate()
+                self._after_write(group, plural, obj=created)
             return {"action": "created", "object": created}
         except ApiException as exc:
             if exc.status != 409:  # not an "already exists" conflict
@@ -726,7 +825,7 @@ class KubeClient:
             updated = _bounded(self.custom.replace_cluster_custom_object,
                                group, version, plural, name, obj, **dr)
         if not dry_run:
-            self.invalidate()
+            self._after_write(group, plural, obj=updated)
         return {"action": "updated", "object": updated}
 
     def delete_object(self, kind: str, name: str, namespace: str | None) -> None:
@@ -738,11 +837,18 @@ class KubeClient:
                      group, version, namespace, plural, name)
         else:
             _bounded(self.custom.delete_cluster_custom_object, group, version, plural, name)
-        self.invalidate()
+        self._after_write(group, plural, key=f"{namespace}/{name}" if namespaced else name)
 
     # ----- core resources -------------------------------------------------
 
     def list_namespaces(self) -> list[str]:
+        if self.informers is not None:
+            # forbidden or not-yet-synced: [], like the refused read below (the gap is
+            # in the ledger either way)
+            if self.informers.state_of(resource_id("", "namespaces")) in ("forbidden", "error"):
+                return []
+            return sorted(o["name"] for o in
+                          self.informers.snapshot(resource_id("", "namespaces")))
         def _do() -> list[str]:
             resp = self._read_core(
                 resource_id("", "namespaces"), CLUSTER_WIDE,
@@ -757,6 +863,11 @@ class KubeClient:
     def namespace_labels(self) -> dict[str, dict[str, str]] | None:
         """{namespace: labels} for the `allowedRoutes` selector check, or None when the
         namespaces cannot be listed (no RBAC): callers must not treat None as "no labels"."""
+        if self.informers is not None:
+            # warming or refused: labels stay unknown (None), never an empty "no labels"
+            if self.informers.state_of(resource_id("", "namespaces")) != "ok":
+                return None
+            return self.informers.label_map(resource_id("", "namespaces"))
         def _do() -> dict[str, dict[str, str]] | None:
             try:
                 items = self.core.list_namespace(_request_timeout=READ_TIMEOUT).items
@@ -771,6 +882,11 @@ class KubeClient:
         Parsed from raw JSON to avoid the typed client choking on optional fields
         that some objects legitimately omit.
         """
+        if self.informers is not None:
+            rid = resource_id("", "services")
+            if self.informers.state_of(rid) in ("forbidden", "error"):
+                return {}
+            return self.informers.service_map(rid, namespace)
         def _do() -> dict[str, dict]:
             out: dict[str, dict] = {}
 
@@ -807,6 +923,11 @@ class KubeClient:
         Parsed from raw JSON: a slice with no endpoints serializes as `endpoints:
         null`, which the typed v1_endpoint_slice model rejects with a ValueError.
         """
+        if self.informers is not None:
+            rid = resource_id("discovery.k8s.io", "endpointslices")
+            if self.informers.state_of(rid) in ("forbidden", "error"):
+                return {}
+            return self.informers.ready_counts(rid, namespace)
         def _do() -> dict[str, int]:
             counts: dict[str, int] = {}
             disc = client.DiscoveryV1Api()

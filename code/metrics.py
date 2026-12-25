@@ -115,7 +115,15 @@ class GatewayApiCollector:
             ok.add_metric([], 0.0)
             yield ok
             return
-        ok.add_metric([], 1.0)
+        informers = getattr(k, "informers", None)
+        if informers is not None:
+            # watch mode: the scrape reads the store and never calls the apiserver, so
+            # reachability here means "the informers have answers and none is failing"
+            healthy = all(res.synced and res.failures == 0
+                          for res in informers.resources.values() if res.spec.required)
+            ok.add_metric([], 1.0 if healthy else 0.0)
+        else:
+            ok.add_metric([], 1.0)
         yield ok
 
         try:
@@ -128,6 +136,7 @@ class GatewayApiCollector:
             for pk in POLICY_KINDS:
                 policies.extend(model.policy_view(o, pk) for o in k.list_kind(pk))
         except Exception:
+            yield from self._informer_families(k)
             yield from self._access_families(k)   # what failed is what the operator wants to see
             return  # transient apiserver issue — skip domain series this scrape
 
@@ -163,6 +172,7 @@ class GatewayApiCollector:
 
         yield from (g_classes, g_gw, g_routes, g_pol, g_listeners, g_attached)
         yield self._certificate_family(k, gateways)
+        yield from self._informer_families(k)
         yield from self._access_families(k)
 
     @staticmethod
@@ -198,6 +208,42 @@ class GatewayApiCollector:
         except Exception:  # noqa: S110 - an unreadable Certificate must not break the scrape
             pass
         return fam
+
+    @staticmethod
+    def _informer_families(k):
+        """Per-informer state in watch cache mode. Labels come only from the module's
+        fixed resource list (build_specs order), never from object names, so the label
+        cardinality cannot grow with the cluster."""
+        informers = getattr(k, "informers", None)
+        if informers is None:
+            return
+        synced = GaugeMetricFamily(
+            "gateway_api_ui_informer_synced",
+            "1 if the informer has a first answer for the resource, else 0.",
+            labels=["resource"])
+        objects = GaugeMetricFamily(
+            "gateway_api_ui_informer_objects",
+            "Objects of the resource in the informer store (whole cluster).",
+            labels=["resource"])
+        restarts = CounterMetricFamily(
+            "gateway_api_ui_informer_restarts_total",
+            "Watch streams re-opened after a failure.",
+            labels=["resource"])
+        last_sync = GaugeMetricFamily(
+            "gateway_api_ui_informer_last_sync_timestamp_seconds",
+            "Unix time of the last full list or event the informer applied.",
+            labels=["resource"])
+        for rid, is_synced, count, restarts_count, last in informers.metric_rows():
+            labels = [rid]
+            synced.add_metric(labels, 1.0 if is_synced else 0.0)
+            objects.add_metric(labels, float(count))
+            restarts.add_metric(labels, float(restarts_count))
+            if last > 0.0:
+                last_sync.add_metric(labels, float(last))
+        yield synced
+        yield objects
+        yield restarts
+        yield last_sync
 
     @staticmethod
     def _access_families(k):
