@@ -603,7 +603,11 @@ a.related-row:hover{background:var(--panel-2)}
 .chip .hs{width:.9375rem;height:.9375rem}
 .result-count{font:425 .8125rem var(--font-sans);font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
 .switch{display:inline-flex;align-items:center;gap:.5rem;height:2.25rem;padding:0 .75rem;margin:0;border:1px solid var(--edge);border-radius:.5rem;background:var(--panel);font-size:.875rem;font-weight:500;color:var(--text)}
-.ctl-select,.select-wrap{position:relative;display:inline-block;margin:0}
+.ctl-select,.select-wrap{position:relative;display:inline-block;margin:0;max-width:100%}
+/* A select is as wide as its widest option, so a long gateway name would push the toolbar and
+   the page wide; inside the toolbar label it must shrink to the space it is given instead. The
+   base 11rem floor of .select-native stays: with the cap it only holds the short-option width. */
+.ctl-select .select-native{max-width:100%}
 .select-wrap{display:block}
 .select-native{-webkit-appearance:none;appearance:none;height:2.25rem;padding:0 2rem 0 .75rem;border:1px solid var(--edge);border-radius:.5rem;background:var(--panel);font-size:.875rem;font-weight:500;color:var(--text);min-width:11rem;cursor:pointer}
 .select-wrap .select-native{width:100%;height:2.25rem;font-size:.9375rem;font-weight:400}

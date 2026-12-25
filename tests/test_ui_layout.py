@@ -36,3 +36,16 @@ def test_catalogue_table_first_column_cannot_force_page_overflow():
     assert re.search(r"max-width:\s*1px", td), "first catalogue column must cap its intrinsic width"
     link = _rule(CSS, ".panel.list-flat .data-table a.cell-link")
     assert re.search(r"display:\s*block", link), "cell link must track the capped cell"
+
+
+def test_topology_gateway_select_cannot_widen_the_page():
+    # A <select> sizes to its widest option: with a long gateway name it must shrink instead
+    # of pushing the page wide (measured +176px at 390px viewport). The base 11rem floor of
+    # .select-native stays: with the cap it only holds the short-option width.
+    lbl = _rule(CSS, ".ctl-select")
+    assert re.search(r"max-width:\s*100%", lbl), "select label must be shrinkable"
+    sel = _rule(CSS, ".ctl-select .select-native")
+    assert re.search(r"max-width:\s*100%", sel), "select must not exceed its label"
+    assert not re.search(r"min-width:\s*0\b", sel), "the 11rem floor must not be dropped here"
+    assert re.search(r"min-width:\s*11rem", _rule(CSS, ".select-native")), "base 11rem floor must stay"
+
