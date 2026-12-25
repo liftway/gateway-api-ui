@@ -452,7 +452,8 @@ What a limited user gets: lists, counts, the topology graph and the request test
 namespaces; objects elsewhere answer `404` as if they did not exist, and so do conflict findings that
 would name them (a conflict is reported when it involves something the user can see, with the other
 side named as "a route in a namespace you cannot see"). A Gateway in a hidden namespace that a visible
-route attaches to appears in the topology only, with its name, class and the ports the route uses. A
+route attaches to appears in the topology only, with its name, class, health and the ports the route
+uses. A
 backend Service in a hidden namespace is shown as "in a namespace you cannot see", not as missing. The
 request tester judges only what the user can see and says so: with one shared Gateway in a namespace of
 the platform team, tenants need `list` on HTTPRoutes there to use it. Prometheus panels are limited the

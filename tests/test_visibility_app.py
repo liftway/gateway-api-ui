@@ -170,15 +170,19 @@ def cross_referenced() -> FakeKube:
 
 
 def test_reduced_gateway_is_in_the_topology_only(make, rsa_signer):
-    c = vis_client(make, rsa_signer, cross_referenced())
+    kube = cross_referenced()
+    kube.gateways[1]["status"]["conditions"].append(
+        {"type": "Programmed", "status": "True", "message": "address 10.0.0.9 assigned"})
+    c = vis_client(make, rsa_signer, kube)
     h = alice(rsa_signer)
     assert [g["name"] for g in c.get("/api/gateways", headers=h).json()["items"]] == ["gw-a"]
     ov = c.get("/api/overview", headers=h).json()
     assert ov["counts"]["gateways"] == 1            # not counted, not a problem of this user
     assert not [p for p in ov["problems"] if p["name"] == "gw-b"]
     node = next(n for n in c.get("/api/graph", headers=h).json()["nodes"] if n["id"] == "gateway/team-b/gw-b")
-    assert node["reduced"] is True and node["health"] == "unknown"
-    assert node["sub"] == "team-b · HTTP:80"        # no address, hostname or condition
+    assert node["reduced"] is True and node["health"] == "ok"       # does the shared Gateway work?
+    assert node["sub"] == "team-b · HTTP:80"
+    assert "10.0.0.9" not in c.get("/api/graph", headers=h).text    # no address, no message
 
 
 def test_reduced_gateway_has_no_object_drawer_and_no_namespaced_listing(make, rsa_signer):

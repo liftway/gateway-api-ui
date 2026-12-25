@@ -679,9 +679,10 @@ def _reduced_gateway(g: dict, used: set[tuple]) -> dict:
     """A Gateway cut down to what a visible route reveals about it.
 
     Kept: name, class and the listeners the route uses (name, port, protocol). Cut: every
-    listener hostname, TLS material, allowedRoutes, addresses, conditions (so no controller
-    messages) and attached-route counts. `_reduced` marks it; model.gateway_view surfaces
-    that as `reduced: true`.
+    listener hostname, TLS material, allowedRoutes, addresses, the reasons and messages of
+    conditions and attached-route counts. Accepted and Programmed stay as true or false, so
+    that a tenant sees whether the shared Gateway works. `_reduced` marks it;
+    model.gateway_view surfaces that as `reduced: true`.
     """
     md = g.get("metadata") or {}
     listeners = [
@@ -695,10 +696,13 @@ def _reduced_gateway(g: dict, used: set[tuple]) -> dict:
         "kind": g.get("kind") or "Gateway",
         "metadata": {"name": md.get("name"), "namespace": md.get("namespace"),
                      "uid": md.get("uid"), "creationTimestamp": md.get("creationTimestamp"),
-                     "resourceVersion": md.get("resourceVersion")},
+                     "resourceVersion": md.get("resourceVersion"), "generation": md.get("generation")},
         "spec": {"gatewayClassName": (g.get("spec") or {}).get("gatewayClassName"),
                  "listeners": listeners},
-        "status": {"conditions": []},
+        "status": {"conditions": [{"type": c.get("type"), "status": c.get("status"),
+                                   "observedGeneration": c.get("observedGeneration")}
+                                  for c in (g.get("status") or {}).get("conditions") or []
+                                  if c.get("type") in ("Accepted", "Programmed")]},
         "_reduced": True,
     }
 
