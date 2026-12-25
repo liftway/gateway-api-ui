@@ -387,7 +387,17 @@ def create_app(settings: Settings | None = None,
     def me(request: Request):
         """Current identity, whether they may use the app, and whether they may write."""
         p = principal_of(request)
-        return auth.identity_view(settings.auth, p, can_write(p))
+        view = auth.identity_view(settings.auth, p, can_write(p))
+        # What this user may see: the mode, plus the namespace list when visibility is
+        # per-user and limited (null = the whole cluster). Same cached decision the
+        # listings are filtered with, so the menu cannot promise more than the app shows.
+        view["visibilityMode"] = settings.visibility.mode
+        view["visibleNamespaces"] = None
+        if resolver is not None and p.authenticated:
+            d = resolver.visible(p)
+            if d.namespaces is not None:
+                view["visibleNamespaces"] = sorted(d.namespaces)
+        return view
 
     @app.get("/api/context")
     def context():

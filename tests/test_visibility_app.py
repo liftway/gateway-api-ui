@@ -22,6 +22,11 @@ def allow_both(spec) -> bool:
     return ra.get("namespace") in ("team-a", "team-b")
 
 
+def allow_cluster_wide(spec) -> bool:
+    """Cluster-wide list permission (the first review the resolver asks)."""
+    return "namespace" not in spec["spec"]["resourceAttributes"] or allow_both(spec)
+
+
 ENV = {**JWT_ENV, "AUTH_ALLOWED_GROUPS": "readers", "AUTH_VISIBILITY": "access-review"}
 ENV_STATIC = {**JWT_ENV, "AUTH_ALLOWED_GROUPS": "readers", "AUTH_VISIBILITY": "static",
               "AUTH_VISIBILITY_STATIC_GROUPS": json.dumps({"/readers": ["team-a"]})}
@@ -441,3 +446,36 @@ def test_writes_in_all_mode_need_no_review(make):
     r = c.post("/api/apply", json={"yaml": ROUTE_DOC.format(n="r1", ns="team-b")})
     assert r.status_code == 200
     assert kube.sar_calls == []
+
+
+# ---------------------------------------------------------------------------
+# /api/me carries the mode and the visible namespaces
+# ---------------------------------------------------------------------------
+
+def test_me_names_the_mode_and_the_visible_namespaces(make, rsa_signer):
+    c = vis_client(make, rsa_signer, two_tenants())
+    h = alice(rsa_signer)
+    me = c.get("/api/me", headers=h).json()
+    assert me["visibilityMode"] == "access-review"
+    assert me["visibleNamespaces"] == ["team-a"]
+
+
+def test_me_shows_null_namespaces_for_cluster_wide_access(make, rsa_signer):
+    c = vis_client(make, rsa_signer, two_tenants(), sar=allow_cluster_wide)
+    me = c.get("/api/me", headers=alice(rsa_signer)).json()
+    assert me["visibleNamespaces"] is None       # null = whole cluster
+
+
+def test_me_in_all_mode_has_no_namespace_list(make):
+    kube = two_tenants()
+    make.kube = kube
+    c = make.client({})
+    me = c.get("/api/me").json()
+    assert me["visibilityMode"] == "all" and me["visibleNamespaces"] is None
+
+
+def test_me_without_a_session_discloses_no_decision(make, rsa_signer):
+    c = vis_client(make, rsa_signer, two_tenants())
+    me = c.get("/api/me").json()
+    assert me["visibilityMode"] == "access-review"   # a deployment setting, like authMode
+    assert me["visibleNamespaces"] is None           # but never a decision nobody asked for

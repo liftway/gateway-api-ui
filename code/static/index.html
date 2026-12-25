@@ -190,6 +190,10 @@
           <div class="account-card">
             <strong x-text="me.name || me.username || 'Unknown'"></strong>
             <span class="cell-sub" style="margin:0" x-show="me.email" x-text="me.email"></span>
+            <span class="cell-sub" style="margin:0" x-show="Array.isArray(me.visibleNamespaces)"
+                  x-text="me.visibleNamespaces && me.visibleNamespaces.length
+                              ? 'Namespace access: ' + me.visibleNamespaces.join(', ')
+                              : 'No namespace access'"></span>
           </div>
           <button class="menu-item" type="button" role="menuitem" @click="logout()"><span class="icon" style="--icon:url(/icons/log-out.svg)" aria-hidden="true"></span> Sign out</button>
         </div>

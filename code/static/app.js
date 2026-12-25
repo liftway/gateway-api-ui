@@ -75,7 +75,7 @@ function gatewayUI() {
     tester: { host: '', path: '/', method: 'GET', scheme: 'http', port: '', headers: [], busy: false, error: '', result: null, ran: '', open: {} },
 
     ctx: { connected: false },
-    me: { authEnabled: false, authenticated: true, allowed: true, name: '', email: '', username: '', groups: [], allowedGroups: [], logoutUrl: '/logout' },
+    me: { authEnabled: false, authenticated: true, allowed: true, name: '', email: '', username: '', groups: [], allowedGroups: [], logoutUrl: '/logout', visibilityMode: 'all', visibleNamespaces: null },
     counts: { gatewayClasses: 0, gateways: 0, routes: 0, policies: 0 },
     overview: {},
     gatewayClasses: [],
