@@ -613,7 +613,7 @@ def test_round_trip_diagnostics_matches_the_manifest(tmp_path):
                   "class": "forbidden", "status": 403}]
     c = open_app(tmp_path, kube, redact=False)
     report = c.get("/api/diagnostics", headers=READER).json()
-    with zipfile.ZipFile(io.BytesIO(export_bytes(kube, redact=False))) as zf:
+    with zipfile.ZipFile(tmp_path / "bundle.zip") as zf:   # the opened one: a second export may be a second younger
         exported = json.loads(zf.read("manifest.json"))
     by_resource = {i["resource"]: i for i in report["items"]}
     gw_rid = resource_id(GROUP, "gateways")
