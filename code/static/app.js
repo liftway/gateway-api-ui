@@ -1261,12 +1261,14 @@ function gatewayUI() {
         rules: [this.blankRule()],
       };
     },
-    // a plain YAML scalar has no escapes: quote every value the form carries (the form
-    // is pre-filled from the object under edit) so a newline or ": " in a hostile
-    // object field cannot inject keys, or a `---` separator, a second document
+    // A plain YAML scalar has no escapes: quote every value the form carries (the form is
+    // pre-filled from the object under edit), so that a newline or ": " in a hostile object
+    // field cannot add keys or a second document. A value that YAML reads as a number, a
+    // date, a boolean or null is quoted too; only a name, a path or a duration stays plain.
     _yq(v) {
       const s = String(v ?? '');
-      return /^[\w./-]+$/.test(s) ? s : JSON.stringify(s);
+      const plain = /^(?:[A-Za-z/][\w./-]*|\d+(?:ms|s|m|h))$/.test(s) && !/^(?:true|false|yes|no|on|off|null|y|n)$/i.test(s);
+      return plain ? s : JSON.stringify(s);
     },
     formToYaml() {
       const f = this.editor.form, L = [];

@@ -244,14 +244,13 @@ def test_list_reads_are_bounded_by_a_timeout(monkeypatch):
     calls = [(n, kw) for n, _, kw in k.custom.calls + k.core.calls + k.version_api.calls
              + crd.calls + disc.calls]
     assert calls and all(kw.get("_request_timeout") == k8s.READ_TIMEOUT for _, kw in calls)
-    assert k.custom.kwargs_of("list_cluster_custom_object") == [{}]
 
 
 def test_a_delete_makes_the_following_reads_exact():
     k = make_client()
     k.delete_object("Gateway", "gw", "n")
     k.list_gateway("gateways")
-    assert k.custom.kwargs_of("list_cluster_custom_object") == [{}]
+    assert k.custom.kwargs_of("list_cluster_custom_object") == [{"_request_timeout": k8s.READ_TIMEOUT}]
 
 
 def test_replace_carries_the_current_resource_version():
