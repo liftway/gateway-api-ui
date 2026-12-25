@@ -210,6 +210,11 @@ select{padding:0 .625rem}
 .data-table td{padding:.5rem .875rem;border-bottom:1px solid var(--line);vertical-align:top}
 .data-table tbody tr:last-child td{border-bottom:0}
 .data-table th:first-child,.data-table td:first-child{padding-left:1.25rem;min-width:9rem}
+/* The catalogue tables have no scroll wrapper on purpose (the head sticks to the page), so a
+   long object name must never become the column's min-content: the cap lets the column shrink
+   and the name ellipsizes inside it; the link is a block so it tracks the shrunken cell. */
+.panel.list-flat .data-table td:first-child{max-width:1px}
+.panel.list-flat .data-table a.cell-link{display:block}
 .mx.show-lt-xl{margin-top:.3125rem;flex-wrap:nowrap;gap:.625rem}
 .mx.show-lt-xl>span{white-space:nowrap}
 .data-table th:last-child,.data-table td:last-child{padding-right:1.25rem}

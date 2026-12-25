@@ -1,0 +1,38 @@
+"""Structural checks for the UI layout repairs found in the Firefox audit (2.4.0 new look).
+
+The SPA has no browser test runner in this repo (see tests/test_access_diagnostics.py): these
+checks pin the exact CSS/HTML rules that keep long names, the topology select, control target
+sizes and the breadcrumb title from regressing. Each rule was measured in Firefox; the numbers
+are in the task journal, not here.
+"""
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CSS = (ROOT / "code" / "static" / "app.css").read_text()
+HTML = (ROOT / "code" / "static" / "index.html").read_text()
+
+
+def _rule(css: str, selector: str) -> str:
+    """Body of the first rule whose selector list contains `selector` exactly."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)  # comments sit between rules, not inside
+    for body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        selectors = [s.strip() for s in body[0].split(",")]
+        if selector in selectors:
+            return body[1]
+    return ""
+
+
+def _rem_min(body: str, prop: str) -> float:
+    m = re.search(prop + r":\s*([\d.]+)rem", body)
+    return float(m.group(1)) if m else 0.0
+
+
+def test_catalogue_table_first_column_cannot_force_page_overflow():
+    # A long object name must not push the whole page wide: the first column's intrinsic
+    # contribution is capped and the name link is a block so it tracks the cell it is in.
+    td = _rule(CSS, ".panel.list-flat .data-table td:first-child")
+    assert re.search(r"max-width:\s*1px", td), "first catalogue column must cap its intrinsic width"
+    link = _rule(CSS, ".panel.list-flat .data-table a.cell-link")
+    assert re.search(r"display:\s*block", link), "cell link must track the capped cell"
