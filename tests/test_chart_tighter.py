@@ -2,8 +2,11 @@
 
 import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 
 import pytest
+import yaml
 from test_chart import CHART, kinds, render
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
@@ -14,12 +17,26 @@ SEP = ["metrics.separatePort=true"]
 
 
 def notes(*sets: str) -> str:
-    cmd = ["helm", "install", "t", str(CHART), "--dry-run=client"]
-    for s in sets:
-        cmd += ["--set", s]
-    proc = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
-    assert proc.returncode == 0, proc.stderr
-    return proc.stdout.split("NOTES:", 1)[1]
+    """Render NOTES.txt with `helm template`: since helm 3.19, `helm install --dry-run=client`
+    contacts the API server for capabilities, but the tests must run without a cluster. NOTES.txt
+    is only rendered by `helm install`, so a copy of the chart re-exposes it as a ConfigMap
+    whose data field carries the rendered text."""
+    with tempfile.TemporaryDirectory() as tmp:
+        chart = Path(tmp) / CHART.name
+        shutil.copytree(CHART, chart)
+        source = (chart / "templates" / "NOTES.txt").read_text()
+        (chart / "templates" / "NOTES.txt").unlink()
+        (chart / "templates" / "zz-notes-configmap.yaml").write_text(
+            '{{ define "gateway-api-ui.notes" }}' + source + "{{ end }}\n"
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: notes\ndata:\n"
+            '  notes: |\n{{ include "gateway-api-ui.notes" . | indent 4 }}\n')
+        cmd = ["helm", "template", "t", str(chart)]
+        for s in sets:
+            cmd += ["--set", s]
+        proc = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
+        assert proc.returncode == 0, proc.stderr
+        docs = [d for d in yaml.safe_load_all(proc.stdout) if d]
+        return next(d for d in docs if d["kind"] == "ConfigMap")["data"]["notes"]
 
 
 def pick(docs, kind):
