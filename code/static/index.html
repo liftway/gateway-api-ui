@@ -89,12 +89,12 @@
     </div>
   </div>
 </aside>
-<div class="sidebar-scrim" x-show="sidebarOpen" x-cloak @click="sidebarOpen=false"></div>
+<div class="sidebar-scrim" x-show="sidebarOpen" x-cloak @click="closeSidebar()"></div>
 
 <!-- ===================== Main ===================== -->
 <div class="main" :class="drawer.open && docked() && 'panel-docked'">
   <header class="topbar">
-    <button class="ctl ctl-icon menu-btn" type="button" @click="openSidebar()" aria-label="Open menu" title="Open menu" aria-controls="sidebar" :aria-expanded="sidebarOpen"><span class="icon" style="--icon:url(/icons/menu.svg)" aria-hidden="true"></span></button>
+    <button class="ctl ctl-icon menu-btn" type="button" x-ref="menuBtn" @click="openSidebar()" aria-label="Open menu" title="Open menu" aria-controls="sidebar" :aria-expanded="sidebarOpen"><span class="icon" style="--icon:url(/icons/menu.svg)" aria-hidden="true"></span></button>
     <nav class="crumbs" aria-label="Breadcrumb">
       <span x-text="meta().group"></span>
       <span class="icon icon-sm" style="--icon:url(/icons/chevron-right.svg)" aria-hidden="true"></span>

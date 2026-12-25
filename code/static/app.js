@@ -343,6 +343,14 @@ function gatewayUI() {
       this.sidebarOpen = true;
       this.$nextTick(() => { const a = document.querySelector('#sidebar .nav.active, #sidebar .brand'); a && a.focus(); });
     },
+    closeSidebar() {
+      this.sidebarOpen = false;
+      // a dismissed phone menu must not strand the focus on one of its now-hidden links
+      this.$nextTick(() => {
+        const a = document.activeElement;
+        if (!a || a === document.body || a.closest('#sidebar')) { const b = this.$refs.menuBtn; b && b.focus(); }
+      });
+    },
 
     // ---- Request tester (GET /api/trace; the matching logic lives in code/request_tester.py) ----
     TESTER_METHODS: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT'],
@@ -1728,7 +1736,7 @@ function gatewayUI() {
       else if (this.editor.open) this.closeEditor();
       else if (this.openMenu) this.openMenu = null;
       else if (this.nsPicker.open) this.nsPicker.open = false;
-      else if (this.sidebarOpen) this.sidebarOpen = false;
+      else if (this.sidebarOpen) this.closeSidebar();
       else if (this.drawer.open) this.closeDrawer();
     },
     onGlobalKey(e) {
