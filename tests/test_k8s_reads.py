@@ -212,10 +212,27 @@ def test_namespace_labels_degrade_on_any_read_error():
 
 
 def test_list_reads_are_bounded_by_a_timeout(monkeypatch):
-    """Every LIST read carries _request_timeout: a hung apiserver must not wedge the UI."""
+    """Every LIST read carries _request_timeout: a hung apiserver must not wedge the UI.
+    The CRD GET behind capabilities sits under the same singleflight key, so it is
+    bounded too."""
     disc = Recorder(items=[])
     monkeypatch.setattr(k8s.client, "DiscoveryV1Api", lambda: disc)
+
+    class CrdOk:
+        """apiext stand-in: a readable CRD object, recording the kwargs of every read."""
+
+        def __init__(self) -> None:
+            self.calls: list[tuple] = []
+
+        def read_custom_resource_definition(self, name, **kwargs):
+            from types import SimpleNamespace as NS
+            self.calls.append((name, (name,), kwargs))
+            return NS(metadata=NS(annotations={}),
+                      spec=NS(versions=[NS(name="v1", served=True)]))
+
+    crd = CrdOk()
     k = make_client()
+    k.apiext = crd
     k.list_gateway("gateways")
     k.list_namespaces()
     k.list_services()
@@ -223,6 +240,7 @@ def test_list_reads_are_bounded_by_a_timeout(monkeypatch):
     k.namespace_labels()
     k.server_version()
     k.probe_access()
+    k.capabilities()
     calls = [(n, kw) for n, _, kw in k.custom.calls + k.core.calls + k.version_api.calls
-             + disc.calls]
+             + crd.calls + disc.calls]
     assert calls and all(kw.get("_request_timeout") == k8s.READ_TIMEOUT for _, kw in calls)

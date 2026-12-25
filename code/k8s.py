@@ -605,7 +605,8 @@ class KubeClient:
 
         status: "ok", "absent" (404) or "unreadable" (403 or any other failure)."""
         try:
-            crd = self.apiext.read_custom_resource_definition(name)
+            # the GET sits under the capabilities singleflight key: bound it like every read
+            crd = self.apiext.read_custom_resource_definition(name, _request_timeout=READ_TIMEOUT)
         except ApiException as exc:
             return ("absent", [], {}) if exc.status == 404 else ("unreadable", None, {})
         except Exception:

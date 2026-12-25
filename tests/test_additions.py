@@ -147,7 +147,7 @@ class FakeApiext:
     def __init__(self, crds, forbidden=False):
         self.crds, self.forbidden, self.reads = crds, forbidden, []
 
-    def read_custom_resource_definition(self, name):
+    def read_custom_resource_definition(self, name, **kwargs):
         from types import SimpleNamespace as NS
         self.reads.append(name)
         if self.forbidden:
