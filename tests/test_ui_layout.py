@@ -24,11 +24,6 @@ def _rule(css: str, selector: str) -> str:
     return ""
 
 
-def _rem_min(body: str, prop: str) -> float:
-    m = re.search(prop + r":\s*([\d.]+)rem", body)
-    return float(m.group(1)) if m else 0.0
-
-
 def test_catalogue_table_first_column_cannot_force_page_overflow():
     # A long object name must not push the whole page wide: the first column's intrinsic
     # contribution is capped and the name link is a block so it tracks the cell it is in.
@@ -54,3 +49,9 @@ def test_table_sort_buttons_meet_the_24px_target_minimum():
     # The root font is scaled to 93.334%, so the 24px target minimum must be pinned in px.
     m = re.search(r"min-height:\s*([\d.]+)px", _rule(CSS, ".th-btn"))
     assert m and float(m.group(1)) >= 24, "sort buttons measured 16px tall"
+
+
+def test_header_badge_button_meets_the_24px_target_minimum():
+    # The root font is scaled to 93.334%, so the 24px target minimum must be pinned in px.
+    m = re.search(r"min-height:\s*([\d.]+)px", _rule(CSS, ".badge-btn"))
+    assert m and float(m.group(1)) >= 24, "badge button measured 21px tall"

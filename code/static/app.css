@@ -580,7 +580,7 @@ a.related-row:hover{background:var(--panel-2)}
 .account{height:2.25rem;padding:0 .625rem 0 .1875rem;gap:.5rem}
 .account .avatar{width:1.75rem;height:1.75rem}
 .ns-trigger{display:none}
-.badge-btn{cursor:pointer;border:0;font-family:inherit}
+.badge-btn{cursor:pointer;border:0;font-family:inherit;min-height:24px}
 .badge-btn:hover{filter:brightness(.97)}
 .menu-anchor .ns-pop{right:0;left:auto}
 .linklike{background:none;border:0;padding:0;font:inherit;color:inherit;text-decoration:underline;text-underline-offset:.1875rem;cursor:pointer}
