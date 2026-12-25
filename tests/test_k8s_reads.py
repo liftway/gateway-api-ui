@@ -134,7 +134,7 @@ def test_endpoint_counts_uses_watch_cache(monkeypatch):
 def test_probe_version_keeps_limit_and_skips_watch_cache():
     k = make_client()
     assert k.probe_version("g", ["v1"], "gateways") == "v1"
-    assert k.custom.kwargs_of("list_cluster_custom_object") == [{"limit": 1}]
+    assert k.custom.kwargs_of("list_cluster_custom_object") == [{"limit": 1, "_request_timeout": k8s.READ_TIMEOUT}]
 
 
 @pytest.mark.parametrize("obj,get", [
@@ -207,5 +207,9 @@ def test_list_reads_are_bounded_by_a_timeout(monkeypatch):
     k.list_namespaces()
     k.list_services()
     k.endpoint_counts()
-    calls = [(n, kw) for n, _, kw in k.custom.calls + k.core.calls + disc.calls]
+    k.namespace_labels()
+    k.server_version()
+    k.probe_access()
+    calls = [(n, kw) for n, _, kw in k.custom.calls + k.core.calls + k.version_api.calls
+             + disc.calls]
     assert calls and all(kw.get("_request_timeout") == k8s.READ_TIMEOUT for _, kw in calls)

@@ -504,11 +504,13 @@ class KubeClient:
                         fn = self.core.list_namespace if plural == "namespaces" \
                             else self.core.list_service_for_all_namespaces
                         self._read_core(rid, CLUSTER_WIDE,
-                                        lambda fn=fn: fn(limit=1, _preload_content=False))
+                                        lambda fn=fn: fn(limit=1, _preload_content=False,
+                                                         _request_timeout=READ_TIMEOUT))
                     elif group == "discovery.k8s.io":
                         self._read_core(rid, CLUSTER_WIDE, lambda: client.DiscoveryV1Api()
                                         .list_endpoint_slice_for_all_namespaces(
-                                            limit=1, _preload_content=False))
+                                            limit=1, _preload_content=False,
+                                            _request_timeout=READ_TIMEOUT))
                     else:
                         self._list_custom(group, _CRD_VERSIONS[(group, plural)], plural, None,
                                           probe=True)
@@ -587,7 +589,8 @@ class KubeClient:
         for version in versions:
             try:
                 # Never the watch cache here: the apiserver ignores limit for resourceVersion=0.
-                self.custom.list_cluster_custom_object(group, version, plural, limit=1)
+                self.custom.list_cluster_custom_object(group, version, plural, limit=1,
+                                                       _request_timeout=READ_TIMEOUT)
                 return version
             except ApiException as exc:
                 if exc.status in (404, 405):
@@ -716,7 +719,7 @@ class KubeClient:
         namespaces cannot be listed (no RBAC): callers must not treat None as "no labels"."""
         def _do() -> dict[str, dict[str, str]] | None:
             try:
-                items = self.core.list_namespace().items
+                items = self.core.list_namespace(_request_timeout=READ_TIMEOUT).items
             except ApiException:
                 return None
             return {ns.metadata.name: dict(ns.metadata.labels or {}) for ns in items}
@@ -796,7 +799,7 @@ class KubeClient:
     def server_version(self) -> str:
         def _do() -> str:
             try:
-                v = self.version_api.get_code()
+                v = self.version_api.get_code(_request_timeout=READ_TIMEOUT)
                 return f"{v.major}.{v.minor}".replace("+", "")
             except Exception:
                 return "unknown"

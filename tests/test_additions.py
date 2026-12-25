@@ -183,7 +183,8 @@ def test_capability_resources_probe_served_versions_and_channels():
     assert res["AIGatewayRoute"]["channel"] == "implementation"
     assert {"UDPRoute", "ReferenceGrant", "BackendTLSPolicy", "ListenerSet"} <= set(res)
     assert set(k8s.KIND_REGISTRY) <= set(res)
-    assert all(kw == {"limit": 1} for _, _, kw in api.calls)
+    assert all(kw == {"limit": 1, "_request_timeout": k8s.READ_TIMEOUT}
+               for _, _, kw in api.calls)
 
 
 def test_capabilities_read_installed_bundle_from_crds():
