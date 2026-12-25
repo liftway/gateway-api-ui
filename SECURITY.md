@@ -48,7 +48,10 @@ In scope: the code in this repository, the published container image and the Hel
 authentication and authorization (`AUTH_MODE=jwt` and `headers`), write-mode authorization, per-user
 namespace visibility (`AUTH_VISIBILITY=access-review` and `static`: a user must not learn, in any
 response, the names or contents of objects in namespaces outside their answer), request
-validation, cross-site request protection and information disclosure through the API.
+validation, cross-site request protection and information disclosure through the API. A visibility
+decision is memoised only for the duration of the request that asked for it (its execution context)
+and is keyed to that request's principal, so it is never served to another request or another user;
+`POST /api/refresh` drops it together with the resolver's cache.
 
 ### Diagnostics bundles
 
