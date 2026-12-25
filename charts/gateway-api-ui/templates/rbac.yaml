@@ -70,6 +70,15 @@ rules:
   - apiGroups: ["discovery.k8s.io"]
     resources: ["endpointslices"]
     verbs: ["get", "list", "watch"]
+  {{- if eq .Values.auth.visibility "access-review" }}
+  # Per-user visibility: the app asks the apiserver, for the CALLING USER, whether they
+  # may list each namespace (SubjectAccessReview). The review names the user from their
+  # verified token, so the answer is the cluster's own RBAC decision for that person,
+  # not the service account's. No other authorization.k8s.io access is needed.
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  {{- end }}
   {{- with .Values.rbac.extraRules }}
   {{- toYaml . | nindent 2 }}
   {{- end }}

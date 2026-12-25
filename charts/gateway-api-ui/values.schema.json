@@ -13,47 +13,80 @@
       "description": "Helm convention: values shared with subcharts. Nothing in this chart reads it, so it stays free.",
       "type": "object"
     },
-    "replicaCount": {"type": ["integer", "string"], "pattern": "^[0-9]+$"},
+    "replicaCount": {
+      "type": [
+        "integer",
+        "string"
+      ],
+      "pattern": "^[0-9]+$"
+    },
     "image": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "repository": {"type": "string"},
-        "pullPolicy": {"type": "string"},
+        "repository": {
+          "type": "string"
+        },
+        "pullPolicy": {
+          "type": "string"
+        },
         "tag": {
           "description": "A tag like 2.4 arrives as a number through --set, so numbers are accepted beside strings.",
-          "type": ["string", "number"]
+          "type": [
+            "string",
+            "number"
+          ]
         },
-        "digest": {"type": "string"}
+        "digest": {
+          "type": "string"
+        }
       }
     },
     "imagePullSecrets": {
       "type": "array",
-      "items": {"type": "object"}
+      "items": {
+        "type": "object"
+      }
     },
-    "nameOverride": {"type": "string"},
-    "fullnameOverride": {"type": "string"},
+    "nameOverride": {
+      "type": "string"
+    },
+    "fullnameOverride": {
+      "type": "string"
+    },
     "serviceAccount": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "create": {"type": "boolean"},
-        "automount": {"type": "boolean"},
+        "create": {
+          "type": "boolean"
+        },
+        "automount": {
+          "type": "boolean"
+        },
         "annotations": {
           "type": "object",
-          "additionalProperties": {"type": "string"}
+          "additionalProperties": {
+            "type": "string"
+          }
         },
-        "name": {"type": "string"}
+        "name": {
+          "type": "string"
+        }
       }
     },
     "rbac": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "create": {"type": "boolean"},
+        "create": {
+          "type": "boolean"
+        },
         "extraRules": {
           "type": "array",
-          "items": {"type": "object"}
+          "items": {
+            "type": "object"
+          }
         }
       }
     },
@@ -61,22 +94,44 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "cacheTtlSeconds": {"type": ["number", "string"], "pattern": "^[0-9]+([.][0-9]+)?$"},
+        "cacheTtlSeconds": {
+          "type": [
+            "number",
+            "string"
+          ],
+          "pattern": "^[0-9]+([.][0-9]+)?$"
+        },
         "certExpiryWarnDays": {
           "description": "Number, string or null on purpose: the chart's own validate helper must stay the one that refuses values, so it can name the exact rule (whole days, 1 to 3650).",
-          "type": ["number", "string", "null"]
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
         },
-        "clusterName": {"type": "string"},
-        "logLevel": {"type": "string"},
-        "apiDocsEnabled": {"type": "boolean"},
-        "contentSecurityPolicy": {"type": "string"},
+        "clusterName": {
+          "type": "string"
+        },
+        "logLevel": {
+          "type": "string"
+        },
+        "apiDocsEnabled": {
+          "type": "boolean"
+        },
+        "contentSecurityPolicy": {
+          "type": "string"
+        },
         "allowedHosts": {
           "type": "array",
-          "items": {"type": "string"}
+          "items": {
+            "type": "string"
+          }
         },
         "trustedOrigins": {
           "type": "array",
-          "items": {"type": "string"}
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -84,21 +139,35 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": {"type": "boolean"},
-        "allowUnauthenticated": {"type": "boolean"}
+        "enabled": {
+          "type": "boolean"
+        },
+        "allowUnauthenticated": {
+          "type": "boolean"
+        }
       }
     },
     "prometheus": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "url": {"type": "string"},
-        "caFile": {"type": "string"},
-        "bearerTokenFile": {"type": "string"},
-        "clusterRegex": {"type": "string"},
+        "url": {
+          "type": "string"
+        },
+        "caFile": {
+          "type": "string"
+        },
+        "bearerTokenFile": {
+          "type": "string"
+        },
+        "clusterRegex": {
+          "type": "string"
+        },
         "queries": {
           "type": "object",
-          "additionalProperties": {"type": "string"}
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       }
     },
@@ -106,51 +175,135 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": {"type": "boolean"},
+        "enabled": {
+          "type": "boolean"
+        },
         "mode": {
           "description": "Plain string: the validate helper owns the rule (headers or jwt) and its message names the value that was given.",
           "type": "string"
         },
         "allowedGroups": {
           "type": "array",
-          "items": {"type": "string"}
+          "items": {
+            "type": "string"
+          }
         },
         "writeGroups": {
           "type": "array",
-          "items": {"type": "string"}
+          "items": {
+            "type": "string"
+          }
         },
-        "logoutPath": {"type": "string"},
+        "logoutPath": {
+          "type": "string"
+        },
         "headers": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "name": {"type": "string"},
-            "username": {"type": "string"},
-            "email": {"type": "string"},
-            "groups": {"type": "string"}
+            "name": {
+              "type": "string"
+            },
+            "username": {
+              "type": "string"
+            },
+            "email": {
+              "type": "string"
+            },
+            "groups": {
+              "type": "string"
+            }
           }
         },
         "jwt": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "jwksUrl": {"type": "string"},
-            "issuer": {"type": "string"},
+            "jwksUrl": {
+              "type": "string"
+            },
+            "issuer": {
+              "type": "string"
+            },
             "audience": {
               "type": "array",
-              "items": {"type": "string"}
+              "items": {
+                "type": "string"
+              }
             },
-            "header": {"type": "string"},
-            "groupsClaim": {"type": "string"},
-            "nameClaim": {"type": "string"},
-            "usernameClaim": {"type": "string"},
-            "emailClaim": {"type": "string"},
-            "jwksCaFile": {"type": "string"},
+            "header": {
+              "type": "string"
+            },
+            "groupsClaim": {
+              "type": "string"
+            },
+            "nameClaim": {
+              "type": "string"
+            },
+            "usernameClaim": {
+              "type": "string"
+            },
+            "emailClaim": {
+              "type": "string"
+            },
+            "jwksCaFile": {
+              "type": "string"
+            },
             "algorithms": {
               "type": "array",
-              "items": {"type": "string"}
+              "items": {
+                "type": "string"
+              }
             }
           }
+        },
+        "visibility": {
+          "type": "string",
+          "enum": [
+            "all",
+            "access-review",
+            "static"
+          ],
+          "description": "all: every signed-in user sees the whole cluster. access-review: the app asks the apiserver (SubjectAccessReview) which namespaces the calling user may list. static: the fixed map in visibilityStaticGroups. Per-user modes require auth.enabled=true and auth.mode=jwt."
+        },
+        "visibilityUsernameClaim": {
+          "type": "string",
+          "description": "Token claim holding the username the review asks about (mirrors --oidc-username-claim)."
+        },
+        "visibilityUsernamePrefix": {
+          "type": "string",
+          "description": "Prefix prepended to the username for the review (mirrors --oidc-username-prefix), so names match your RBAC bindings."
+        },
+        "visibilityGroupsClaim": {
+          "type": "string",
+          "description": "Token claim holding the groups for the review (mirrors --oidc-groups-claim)."
+        },
+        "visibilityGroupsPrefix": {
+          "type": "string",
+          "description": "Prefix prepended to each group for the review (mirrors --oidc-groups-prefix)."
+        },
+        "visibilityCacheSeconds": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 3600,
+          "description": "Seconds a per-user visibility answer is cached. Incomplete answers are cached for 5 s regardless."
+        },
+        "visibilityStaticGroups": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "description": "Only for visibility=static: group name -> namespace names and/or one label selector object (matchLabels/matchExpressions)."
         }
       }
     },
@@ -160,74 +313,124 @@
       "properties": {
         "enabled": {
           "description": "Boolean or null: null (the default) means let the chart decide from the auth mode.",
-          "type": ["boolean", "null"]
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
-        "acknowledgeHeaderModeRisk": {"type": "boolean"},
+        "acknowledgeHeaderModeRisk": {
+          "type": "boolean"
+        },
         "from": {
           "type": "array",
-          "items": {"type": "object"}
+          "items": {
+            "type": "object"
+          }
         },
-        "allowSameNamespace": {"type": "boolean"},
-        "strict": {"type": "boolean"}
+        "allowSameNamespace": {
+          "type": "boolean"
+        },
+        "strict": {
+          "type": "boolean"
+        }
       }
     },
     "extraEnv": {
       "type": "array",
-      "items": {"type": "object"}
+      "items": {
+        "type": "object"
+      }
     },
     "extraVolumes": {
       "type": "array",
-      "items": {"type": "object"}
+      "items": {
+        "type": "object"
+      }
     },
     "extraVolumeMounts": {
       "type": "array",
-      "items": {"type": "object"}
+      "items": {
+        "type": "object"
+      }
     },
     "podAnnotations": {
       "type": "object",
-      "additionalProperties": {"type": "string"}
+      "additionalProperties": {
+        "type": "string"
+      }
     },
     "podLabels": {
       "type": "object",
-      "additionalProperties": {"type": "string"}
+      "additionalProperties": {
+        "type": "string"
+      }
     },
-    "podSecurityContext": {"type": "object"},
-    "securityContext": {"type": "object"},
+    "podSecurityContext": {
+      "type": "object"
+    },
+    "securityContext": {
+      "type": "object"
+    },
     "service": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "type": {"type": "string"},
-        "port": {"type": ["integer", "string"], "pattern": "^[0-9]+$"}
+        "type": {
+          "type": "string"
+        },
+        "port": {
+          "type": [
+            "integer",
+            "string"
+          ],
+          "pattern": "^[0-9]+$"
+        }
       }
     },
     "metrics": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "separatePort": {"type": "boolean"},
+        "separatePort": {
+          "type": "boolean"
+        },
         "port": {
           "description": "Integer or numeric string: the validate helper (1 to 65535, not 8000, not service.port) stays the one that refuses bad ports and names its rule.",
-          "type": ["integer", "string"]
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         "serviceMonitor": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": {"type": "boolean"},
-            "interval": {"type": "string"},
-            "scrapeTimeout": {"type": "string"},
+            "enabled": {
+              "type": "boolean"
+            },
+            "interval": {
+              "type": "string"
+            },
+            "scrapeTimeout": {
+              "type": "string"
+            },
             "labels": {
               "type": "object",
-              "additionalProperties": {"type": "string"}
+              "additionalProperties": {
+                "type": "string"
+              }
             },
             "relabelings": {
               "type": "array",
-              "items": {"type": "object"}
+              "items": {
+                "type": "object"
+              }
             },
             "metricRelabelings": {
               "type": "array",
-              "items": {"type": "object"}
+              "items": {
+                "type": "object"
+              }
             }
           }
         },
@@ -235,16 +438,26 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": {"type": "boolean"},
+            "enabled": {
+              "type": "boolean"
+            },
             "labels": {
               "type": "object",
-              "additionalProperties": {"type": "string"}
+              "additionalProperties": {
+                "type": "string"
+              }
             },
-            "for": {"type": "string"},
-            "severity": {"type": "string"},
+            "for": {
+              "type": "string"
+            },
+            "severity": {
+              "type": "string"
+            },
             "extraRules": {
               "type": "array",
-              "items": {"type": "object"}
+              "items": {
+                "type": "object"
+              }
             }
           }
         }
@@ -254,11 +467,17 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": {"type": "boolean"},
-        "className": {"type": "string"},
+        "enabled": {
+          "type": "boolean"
+        },
+        "className": {
+          "type": "string"
+        },
         "annotations": {
           "type": "object",
-          "additionalProperties": {"type": "string"}
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "hosts": {
           "type": "array",
@@ -266,15 +485,21 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "host": {"type": "string"},
+              "host": {
+                "type": "string"
+              },
               "paths": {
                 "type": "array",
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {
-                    "path": {"type": "string"},
-                    "pathType": {"type": "string"}
+                    "path": {
+                      "type": "string"
+                    },
+                    "pathType": {
+                      "type": "string"
+                    }
                   }
                 }
               }
@@ -283,7 +508,9 @@
         },
         "tls": {
           "type": "array",
-          "items": {"type": "object"}
+          "items": {
+            "type": "object"
+          }
         }
       }
     },
@@ -291,64 +518,124 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": {"type": "boolean"},
+        "enabled": {
+          "type": "boolean"
+        },
         "parentRefs": {
           "description": "Gateway API ParentReference objects, passed through unchanged.",
           "type": "array",
-          "items": {"type": "object"}
+          "items": {
+            "type": "object"
+          }
         },
         "hostnames": {
           "type": "array",
-          "items": {"type": "string"}
+          "items": {
+            "type": "string"
+          }
         },
         "annotations": {
           "type": "object",
-          "additionalProperties": {"type": "string"}
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       }
     },
-    "resources": {"type": "object"},
-    "livenessProbe": {"type": "object"},
-    "readinessProbe": {"type": "object"},
+    "resources": {
+      "type": "object"
+    },
+    "livenessProbe": {
+      "type": "object"
+    },
+    "readinessProbe": {
+      "type": "object"
+    },
     "autoscaling": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": {"type": "boolean"},
-        "minReplicas": {"type": ["integer", "string"], "pattern": "^[0-9]+$"},
-        "maxReplicas": {"type": ["integer", "string"], "pattern": "^[0-9]+$"},
-        "targetCPUUtilizationPercentage": {"type": ["integer", "string"], "pattern": "^[0-9]+$"},
-        "targetMemoryUtilizationPercentage": {"type": ["integer", "string"], "pattern": "^[0-9]+$"}
+        "enabled": {
+          "type": "boolean"
+        },
+        "minReplicas": {
+          "type": [
+            "integer",
+            "string"
+          ],
+          "pattern": "^[0-9]+$"
+        },
+        "maxReplicas": {
+          "type": [
+            "integer",
+            "string"
+          ],
+          "pattern": "^[0-9]+$"
+        },
+        "targetCPUUtilizationPercentage": {
+          "type": [
+            "integer",
+            "string"
+          ],
+          "pattern": "^[0-9]+$"
+        },
+        "targetMemoryUtilizationPercentage": {
+          "type": [
+            "integer",
+            "string"
+          ],
+          "pattern": "^[0-9]+$"
+        }
       }
     },
     "podDisruptionBudget": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": {"type": "boolean"},
+        "enabled": {
+          "type": "boolean"
+        },
         "minAvailable": {
           "description": "Integer, percentage string, or null (the default); passed through to the PodDisruptionBudget.",
-          "type": ["integer", "string", "null"]
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ]
         },
         "maxUnavailable": {
           "description": "Integer, percentage string, or null; --set maxUnavailable=null must reach the validate helper so it can insist on exactly one budget.",
-          "type": ["integer", "string", "null"]
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ]
         }
       }
     },
     "nodeSelector": {
       "type": "object",
-      "additionalProperties": {"type": "string"}
+      "additionalProperties": {
+        "type": "string"
+      }
     },
     "tolerations": {
       "type": "array",
-      "items": {"type": "object"}
+      "items": {
+        "type": "object"
+      }
     },
-    "affinity": {"type": "object"},
+    "affinity": {
+      "type": "object"
+    },
     "topologySpreadConstraints": {
       "type": "array",
-      "items": {"type": "object"}
+      "items": {
+        "type": "object"
+      }
     },
-    "priorityClassName": {"type": "string"}
+    "priorityClassName": {
+      "type": "string"
+    }
   }
 }

@@ -150,6 +150,24 @@ spec:
             - name: AUTH_GROUPS_HEADER
               value: {{ .Values.auth.headers.groups | quote }}
             {{- end }}
+            {{- if ne .Values.auth.visibility "all" }}
+            - name: AUTH_VISIBILITY
+              value: {{ .Values.auth.visibility | quote }}
+            - name: AUTH_VISIBILITY_USERNAME_CLAIM
+              value: {{ .Values.auth.visibilityUsernameClaim | quote }}
+            - name: AUTH_VISIBILITY_USERNAME_PREFIX
+              value: {{ .Values.auth.visibilityUsernamePrefix | quote }}
+            - name: AUTH_VISIBILITY_GROUPS_CLAIM
+              value: {{ .Values.auth.visibilityGroupsClaim | quote }}
+            - name: AUTH_VISIBILITY_GROUPS_PREFIX
+              value: {{ .Values.auth.visibilityGroupsPrefix | quote }}
+            - name: AUTH_VISIBILITY_CACHE_SECONDS
+              value: {{ .Values.auth.visibilityCacheSeconds | quote }}
+            {{- if eq .Values.auth.visibility "static" }}
+            - name: AUTH_VISIBILITY_STATIC_GROUPS
+              value: {{ .Values.auth.visibilityStaticGroups | toJson | quote }}
+            {{- end }}
+            {{- end }}
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}

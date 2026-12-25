@@ -144,6 +144,30 @@ auth:
     jwksCaFile: ""
     # Accepted signature algorithms (asymmetric only). Empty = RS256/384/512, ES256/384/512.
     algorithms: []
+  # Per-user namespace visibility. all (default): every signed-in user sees the whole
+  # cluster. access-review: the app asks the apiserver with SubjectAccessReviews which
+  # namespaces the calling user may list (needs the SAR rule rbac.create renders).
+  # static: the fixed group map in visibilityStaticGroups below. Both per-user modes
+  # require auth.enabled=true and auth.mode=jwt; the app refuses to start otherwise.
+  visibility: all
+  # The review identity mirrors the API server's --oidc-* flags: the reviewed name is
+  # prefix + claim value, so it matches your RBAC bindings.
+  visibilityUsernameClaim: sub
+  visibilityUsernamePrefix: ""
+  visibilityGroupsClaim: groups
+  visibilityGroupsPrefix: ""
+  # Seconds a per-user answer is cached (incomplete answers only 5 s). The refresh
+  # button re-asks the caller's own answer at most once per 5 s.
+  visibilityCacheSeconds: 60
+  # Only for visibility: static. Group name (as the identity provider sends it) ->
+  # list of namespace names and/or one label selector object, e.g.:
+  #   visibilityStaticGroups:
+  #     /platform-team:
+  #       - team-a
+  #       - team-b
+  #     /tenant-support:
+  #       - matchLabels: {tenant: support}
+  visibilityStaticGroups: {}
 
 # Restricts which pods may reach the dashboard's Service directly.
 #
