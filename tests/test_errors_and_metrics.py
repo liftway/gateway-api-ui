@@ -86,6 +86,64 @@ def test_metrics_query_failure_is_generic(make, monkeypatch):
         assert r.json()["error"] == "metrics query failed" and "exploded" not in r.text
 
 
+def test_keys_parameter_is_bounded(make):
+    ok = "team-a/web," * 700                       # 7700 chars, under the limit
+    assert make.client().get("/api/metrics/routes", params={"keys": ok}).status_code == 200
+    big = "team-a/web," * 730                       # 8030 chars, over the limit
+    r = make.client().get("/api/metrics/routes", params={"keys": big})
+    assert r.status_code == 400 and r.json()["code"] == "invalid_parameter"
+
+
+def test_metrics_routes_namespace_filter_scopes_items(make, monkeypatch):
+    monkeypatch.setenv("PROMETHEUS_URL", "http://prom:9090")
+
+    def fake(keys=None, **kw):
+        return {"team-a/web": {"rps": 1.0, "errorRate": 0.0, "p95Ms": 1.0, "spark": []},
+                "team-b/db": {"rps": 2.0, "errorRate": 0.0, "p95Ms": 2.0, "spark": []}}
+
+    monkeypatch.setattr(prom, "route_metrics", fake)
+    r = make.client().get("/api/metrics/routes", params={"namespace": "team-a"})
+    assert set(r.json()["items"]) == {"team-a/web"}
+
+
+def test_log_description_of_a_transport_error_strips_credentials():
+    secret = "hunter2"
+    exc = RuntimeError("Get " + "http://metrics-reader:" + secret + "@prom/api/v1: dial tcp refused")
+    out = prom._describe(exc)
+    assert out.startswith("RuntimeError:") and secret not in out and "metrics-reader" not in out
+
+
+def test_non_finite_prometheus_values_become_zero():
+    assert prom._finite(float("inf")) == 0.0 and prom._finite(float("-inf")) == 0.0
+    assert prom._finite(float("nan")) == 0.0
+    assert prom._finite("12.5") == 12.5 and prom._finite("not-a-number") == 0.0
+
+
+def test_path_label_is_the_route_template_never_the_raw_request_path():
+    from fastapi.routing import APIRoute
+    route = APIRoute("/api/overview", lambda: None)
+    assert metrics.path_label({"route": route, "path": "/api/overview"}, 200) == "/api/overview"
+    # behind a proxy that adds a prefix the matched template is still the label
+    assert metrics.path_label({"route": route, "path": "/gw/api/overview"}, 200) == "/api/overview"
+    # unknown api path and non-2xx paths are bounded to the constant
+    assert metrics.path_label({"path": "/api/made-up/route"}, 404) == metrics.OTHER
+    assert metrics.path_label({"path": "/anything"}, 200) == "/static"
+
+
+def test_scrape_ok_is_zero_when_the_apiserver_is_unreachable():
+    from app import create_app
+    from fastapi.testclient import TestClient
+    from settings import Settings
+
+    def broken():
+        raise RuntimeError("kube down")
+
+    c = TestClient(create_app(Settings.from_env({}), kube_factory=broken))
+    text = c.get("/metrics").text
+    assert "gatewayapi_scrape_ok 0.0" in text
+    assert "gatewayapi_gateways" not in text
+
+
 # ---------------------------------------------------------------------------
 # metrics label cardinality
 # ---------------------------------------------------------------------------

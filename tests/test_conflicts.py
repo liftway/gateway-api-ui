@@ -347,6 +347,13 @@ def test_https_and_tls_may_share_a_port():
     assert cf.analyze([g], [])["findings"] == []
 
 
+def test_l4_listeners_on_one_port_conflict_even_with_distinct_hostnames():
+    # TCP/UDP listeners have no hostname: the port alone must be unique on a Gateway
+    g = gw_raw([listener("a", 9000, "TCP", "a.example.com"), listener("b", 9000, "TCP", "b.example.com")])
+    (f,) = find(cf.analyze([g], []), "listener_overlap")
+    assert f["conflict"] is True and f["reason"] == "HostnameConflict"
+
+
 def test_overlapping_hostnames_are_an_overlap_not_a_conflict():
     g = gw_raw([listener("wild", 80, "HTTP", "*.example.com"), listener("exact", 80, "HTTP", "app.example.com"),
                 listener("any", 80, "HTTP")], {})

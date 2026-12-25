@@ -100,6 +100,7 @@ def route_entry(out, name, gw=0):
     ("*.example.com", "badexample.com", False),
     ("*.example.com", "app.example.org", False),
     ("*.b.example.com", "a.example.com", False),
+    ("*.example.com", ".example.com", False),     # the extra label must be non-empty
 ])
 def test_host_matches_wildcard_rules(pattern, host, expected):
     assert rt.host_matches(pattern, host) is expected

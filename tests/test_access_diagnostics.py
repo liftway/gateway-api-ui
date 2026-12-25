@@ -378,6 +378,15 @@ def test_graph_endpoints_unlisted_is_unknown_not_zero(make):
     assert n["serviceState"] == "found" and n["health"] == "unknown" and "? eps" in n["sub"]
 
 
+def test_graph_backend_with_zero_endpoints_is_an_error(make):
+    from model import build_graph
+    route = {"namespace": "a", "name": "r", "kind": "HTTPRoute", "routeType": "http", "health": "ok",
+             "parentRefs": [], "hostnames": [],
+             "rules": [{"backendRefs": [{"name": "s", "namespace": "b", "port": 80}]}]}
+    n = backend(build_graph([], [], [route], {"b/s": {"name": "s"}}, {"b/s": 0}), "s")
+    assert n["serviceState"] == "found" and n["health"] == "error" and "0 eps" in n["sub"]
+
+
 def test_graph_backend_outside_the_namespace_filter_is_not_called_missing(make):
     make.kube.list_services = lambda namespace=None: {}
     g = make.client().get("/api/graph?namespace=other").json()
