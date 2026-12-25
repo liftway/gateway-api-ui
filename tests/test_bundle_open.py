@@ -117,11 +117,24 @@ EXPECTED_DIFFS = """
    allowedRoutes selectors were evaluated with kubernetes.io/metadata.name only.
 5. /api/trace: a bundle holds no Service ports, so the backend note says the bundle
    does not hold the Service's ports (the health comes from the exported endpoints).
+6. every answer: the export strips server bookkeeping the dashboard never renders
+   (uid; SECURITY.md names the fields), so it is dropped on both sides before
+   comparing.
 """
+
+
+def _drop_bookkeeping(node):
+    """DIFF 6: `uid` is server bookkeeping the export removes; drop it on both sides."""
+    if isinstance(node, dict):
+        return {k: _drop_bookkeeping(v) for k, v in node.items() if k != "uid"}
+    if isinstance(node, list):
+        return [_drop_bookkeeping(v) for v in node]
+    return node
 
 
 def normalize(path: str, body, side: str):
     """Apply EXPECTED_DIFFS: put each side into the shape the comparison allows."""
+    body = _drop_bookkeeping(body)
     if path == "/api/context" and side == "bundle":                       # 1
         body = {**body, "context": "fake"}
         body.pop("bundle", None)

@@ -864,8 +864,9 @@ specific hostname before any match is looked at, so those rules never compete.
 `?gateway=team-a/gw` returns one Gateway with its class, the routes attached to it from any
 namespace, the policies on them and the certificates its listeners use. The archive holds:
 
-- `manifest.json`: dashboard version, time, scope, object counts, what was removed, what could not be
-  read and why, how much was redacted;
+- `manifest.json`: the format version, the dashboard version and the Kubernetes server version it was
+  made from, the time, the scope, object counts, what was removed, what could not be read and why,
+  which certificates were read, how much was redacted, and the limits the export applied;
 - `objects/`: one YAML file per object;
 - `health.json`: the computed health with the conditions that carry the reasons;
 - `services.json`: ready endpoints of the services in scope (`null`: no EndpointSlice was seen);
@@ -874,7 +875,9 @@ namespace, the policies on them and the certificates its listeners use. The arch
 These never enter a bundle, with or without redaction: `managedFields`, the last-applied annotation,
 labels and annotations outside a short allow-list, Secret payloads, and values that are credentials
 by their name or shape (an `Authorization` header in a filter, `Bearer …`, a user and password in a
-URL).
+URL). Server bookkeeping the views never render stays out too: `metadata.uid`,
+`metadata.resourceVersion`, `metadata.finalizers` and the `uid` of an `ownerReferences` entry (the
+owner's apiVersion, kind and name stay, so the relation is still readable).
 
 With `redact=true`, the default, hostnames become `host-N.example`, addresses `192.0.2.N` or
 `2001:db8::N`, mail addresses `user-N@mail.example` and namespaces `namespace-N`, also inside regular
@@ -882,7 +885,9 @@ expressions and status messages. One value has the same placeholder in every fil
 not kept anywhere. **Names of objects, services and Secrets stay**, and so does free text: a
 route called `payroll-migration` is still called that (only a name that equals a namespace
 changes with it). Domains of known controllers and API groups
-stay as well. Read the bundle before you send it to anyone.
+stay as well, and so do the label key `kubernetes.io/metadata.name` (a field name, not a host) and
+an object's creation time and generation, from which the views judge ages and staleness. Read the
+bundle before you send it to anyone.
 
 A bundle holds at most 400 objects and 16 MiB; a bigger scope is refused with `413`. Every export is
 in the audit log: who, which scope, redacted or not, size.

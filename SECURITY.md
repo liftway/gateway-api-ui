@@ -58,10 +58,14 @@ export one; it holds nothing the dashboard does not show them already.
 
 - Always removed: `managedFields`, the last-applied annotation, labels and annotations outside the
   allow-list, Secret payloads, environment variables, and values that are credentials by their name
-  or shape. The manifest counts every removal.
+  or shape. Also removed as server bookkeeping the dashboard never renders: `metadata.uid`,
+  `metadata.resourceVersion`, `metadata.finalizers` and the `uid` of an `ownerReferences` entry (the
+  owner's apiVersion, kind and name stay). The manifest counts every removal.
 - Redacted by default: hostnames, IP addresses, mail addresses and namespaces. The mapping is not
   part of the archive and is not kept on the server.
-- Not redacted: names of objects, services and Secrets, and free text. Redaction finds patterns and
+- Not redacted: names of objects, services and Secrets, and free text; also the label key
+  `kubernetes.io/metadata.name` (a field name, not a host) and an object's creation time and
+  generation, from which the views judge ages and staleness. Redaction finds patterns and
   is not a guarantee: read a bundle before you send it.
 - Exports are in the audit log (who, scope, redacted or not, size), and so are refusals because of
   the size.

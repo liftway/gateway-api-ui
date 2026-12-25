@@ -31,6 +31,19 @@ All notable changes to this project are documented here. The format follows
   still counts the whole cluster. The chart value `auth.visibility` renders the needed
   `subjectaccessreviews` `create` rule only in `access-review` mode.
 
+### Changed
+
+- Diagnostics exports carry less server bookkeeping: `metadata.uid`, `metadata.resourceVersion`,
+  `metadata.finalizers` and the `uid` of an `ownerReferences` entry (the owner's apiVersion, kind and
+  name stay) are removed from redacted and unredacted exports alike, and the manifest counts the
+  removals. A bundle holds nothing the dashboard does not show.
+
+### Fixed
+
+- A redacted export keeps the label key `kubernetes.io/metadata.name` whole. The redactor kept the
+  domain `kubernetes.io` but then replaced `metadata.name` behind the slash with a host placeholder,
+  which broke label selectors and namespace allow-lists in the exported objects.
+
 ### Security
 
 - The allow-list and the write groups (`AUTH_ALLOWED_GROUPS`, `AUTH_WRITE_GROUPS`) matched group names
