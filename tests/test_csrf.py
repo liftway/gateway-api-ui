@@ -42,6 +42,13 @@ def test_referer_is_used_when_origin_missing(make):
     assert post(c, headers={"Referer": "http://evil.example/page"}).status_code == 403
 
 
+def test_default_ports_are_treated_as_absent(make):
+    c = make.client(OPEN)
+    assert post(c, headers={"Origin": "http://testserver:80"}).status_code == 200
+    assert post(c, headers={"Origin": "https://testserver:443"}).status_code == 200
+    assert post(c, headers={"Origin": "http://testserver:8080"}).status_code == 403  # non-default stays
+
+
 def test_origin_wins_over_referer(make):
     c = make.client(OPEN)
     assert post(c, headers={"Origin": "http://evil.example", "Referer": "http://testserver/"}).status_code == 403
