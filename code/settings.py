@@ -80,10 +80,15 @@ class Settings:
     max_manifest_docs: int = MAX_MANIFEST_DOCS
     metrics_port: int = 0
     cert_warn_days: int = DEFAULT_WARN_DAYS
+    bundle_file: str | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
         env = os.environ if env is None else env
+        bundle_file = (env.get("BUNDLE_FILE") or "").strip() or None
+        if bundle_file and env_bool(env.get("WRITE_ENABLED")):
+            raise ConfigError("BUNDLE_FILE opens a read-only diagnostics bundle "
+                              "and cannot be combined with WRITE_ENABLED.")
         return cls(
             auth=AuthConfig.from_env(env),
             cache_ttl=float(env.get("CACHE_TTL_SECONDS") or "5"),
@@ -95,6 +100,7 @@ class Settings:
             allowed_hosts=tuple(env_csv(env.get("ALLOWED_HOSTS"))),
             metrics_port=_port(env.get("METRICS_PORT")),
             cert_warn_days=cert_warn_days(env.get("CERT_EXPIRY_WARN_DAYS")),
+            bundle_file=bundle_file,
         )
 
     @property
