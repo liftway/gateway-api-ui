@@ -49,3 +49,8 @@ def test_topology_gateway_select_cannot_widen_the_page():
     assert not re.search(r"min-width:\s*0\b", sel), "the 11rem floor must not be dropped here"
     assert re.search(r"min-width:\s*11rem", _rule(CSS, ".select-native")), "base 11rem floor must stay"
 
+
+def test_table_sort_buttons_meet_the_24px_target_minimum():
+    # The root font is scaled to 93.334%, so the 24px target minimum must be pinned in px.
+    m = re.search(r"min-height:\s*([\d.]+)px", _rule(CSS, ".th-btn"))
+    assert m and float(m.group(1)) >= 24, "sort buttons measured 16px tall"
