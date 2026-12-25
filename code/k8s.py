@@ -410,6 +410,7 @@ class KubeClient:
         self.custom = client.CustomObjectsApi()
         self.version_api = client.VersionApi()
         self.apiext = client.ApiextensionsV1Api()
+        self.authz = client.AuthorizationV1Api()
 
     # ----- config loading -------------------------------------------------
 
@@ -843,3 +844,15 @@ class KubeClient:
             except Exception:
                 return "unknown"
         return self._cached("version", _do)
+
+    # ----- authorization (SubjectAccessReview) ----------------------------
+
+    def create_subject_access_review(self, spec: dict) -> bool:
+        """Run one SubjectAccessReview and answer whether it was allowed.
+
+        Any transport or authority error raises, so callers can fail closed; the answer
+        itself is never cached, because a permission change must show up on the next
+        check. Used by the per-user visibility decision (see visibility.Resolver)."""
+        resp = self.authz.create_subject_access_review(body=spec, _request_timeout=READ_TIMEOUT)
+        status = getattr(resp, "status", None)
+        return bool(status is not None and status.allowed)

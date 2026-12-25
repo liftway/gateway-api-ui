@@ -109,6 +109,13 @@ Fail the render for unsafe or inconsistent combinations.
 {{- if not (has (.Values.auth.mode | default "headers") (list "headers" "jwt")) -}}
 {{- fail (printf "auth.mode must be 'headers' or 'jwt', got %q" (toString .Values.auth.mode)) -}}
 {{- end -}}
+{{- $vis := .Values.auth.visibility | default "all" -}}
+{{- if not (has $vis (list "all" "access-review" "static")) -}}
+{{- fail (printf "auth.visibility must be 'all', 'access-review' or 'static', got %q" (toString $vis)) -}}
+{{- end -}}
+{{- if and (ne $vis "all") (or (not .Values.auth.enabled) (ne (.Values.auth.mode | default "headers") "jwt")) -}}
+{{- fail (printf "auth.visibility=%s requires auth.enabled=true and auth.mode=jwt: per-user visibility needs a verified user and group list from a signed token" (toString $vis)) -}}
+{{- end -}}
 {{- $days := toString .Values.config.certExpiryWarnDays -}}
 {{- if or (not (regexMatch "^[0-9]+$" $days)) (lt (int $days) 1) (gt (int $days) 3650) -}}
 {{- fail (printf "config.certExpiryWarnDays must be a whole number of days from 1 to 3650, got %q" $days) -}}

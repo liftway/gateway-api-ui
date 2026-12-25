@@ -408,7 +408,8 @@ READ_METHODS = {"capabilities", "certificates", "diagnostics", "endpoint_counts"
 def test_bundle_kube_mirrors_the_kubeclient_read_surface():
     kube_public = {m for m, f in vars(KubeClient).items()
                    if not m.startswith("_") and callable(f)}
-    assert kube_public == READ_METHODS | {"probe_access", "probe_version",
+    # create_subject_access_review: per-user visibility, which a bundle refuses to start with
+    assert kube_public == READ_METHODS | {"probe_access", "probe_version", "create_subject_access_review",
                                           "apply_object", "delete_object"}, \
         "KubeClient's surface changed; update BundleKube"
     for name in READ_METHODS | {"apply_object", "delete_object"}:
@@ -612,7 +613,7 @@ def test_round_trip_diagnostics_matches_the_manifest(tmp_path):
                   "class": "forbidden", "status": 403}]
     c = open_app(tmp_path, kube, redact=False)
     report = c.get("/api/diagnostics", headers=READER).json()
-    with zipfile.ZipFile(io.BytesIO(export_bytes(kube, redact=False))) as zf:
+    with zipfile.ZipFile(tmp_path / "bundle.zip") as zf:   # the opened one: a second export may be a second younger
         exported = json.loads(zf.read("manifest.json"))
     by_resource = {i["resource"]: i for i in report["items"]}
     gw_rid = resource_id(GROUP, "gateways")

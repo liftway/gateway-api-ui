@@ -122,7 +122,7 @@ def parse_groups(raw: str | None) -> list[str]:
     return env_csv(s)
 
 
-def _norm(group: str) -> str:
+def norm_group(group: str) -> str:
     # Keycloak group claims may be "/gateway-admins" or "gateway-admins".
     return group.strip().lstrip("/").lower()
 
@@ -268,6 +268,10 @@ class Principal:
     error: AuthError | None = field(default=None, compare=False)
     # Stable identity from the verified token's `sub` (jwt mode only; headers mode has none).
     subject: str | None = None
+    # The verified token payload (jwt mode only). Per-user visibility re-reads it with its
+    # own claim names and prefixes, independent of the display identity above.
+    # repr=False: a logged Principal must not spill the token.
+    claims: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def display(self) -> str | None:
@@ -497,7 +501,7 @@ class JwtAuthenticator:
             # credentials token) is not a user session.
             return Principal(error=AuthError(401, "invalid_token", "token carries no user identity"))
         return Principal(True, name, username, email, groups,
-                         subject=_clean(claims.get("sub")))
+                         subject=_clean(claims.get("sub")), claims=claims)
 
 
 class OpenAuthenticator:
@@ -521,7 +525,7 @@ def build_authenticator(cfg: AuthConfig, jwks_fetcher: Callable[[str, float], di
 # ---------------------------------------------------------------------------
 
 def _in_any(groups, wanted) -> bool:
-    return bool({_norm(w) for w in wanted} & {_norm(g) for g in groups})
+    return bool({norm_group(w) for w in wanted} & {norm_group(g) for g in groups})
 
 
 def is_allowed(cfg: AuthConfig, principal: Principal) -> bool:

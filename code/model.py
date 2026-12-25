@@ -7,6 +7,7 @@ condition reasons) lives in this module.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 ROUTE_KINDS = {
@@ -290,6 +291,10 @@ def gateway_view(obj: dict) -> dict:
         **fresh,
         "health": _view_health(conds + lconds, ("Accepted", "Programmed"), fresh["stale"]),
         "attachedRoutes": sum(ls["attachedRoutes"] for ls in listeners),
+        # additive: the raw object was served by the visibility wrapper in reduced form
+        # (a Gateway in a namespace the user cannot read, kept only so the topology
+        # stays connected); absent for ordinary, fully visible Gateways
+        **({"reduced": True} if obj.get("_reduced") else {}),
     }
 
 
@@ -614,7 +619,8 @@ def policy_view(obj: dict, kind: str) -> dict:
 def build_graph(gatewayclasses: list[dict], gateways: list[dict],
                 routes: list[dict], services: dict[str, dict],
                 endpoints: dict[str, int], services_known: bool = True,
-                endpoints_known: bool = True, scope_ns: str | None = None) -> dict:
+                endpoints_known: bool = True, scope_ns: str | None = None,
+                can_see: Callable[[str | None], bool] = lambda ns: True) -> dict:
     """Produce {nodes, edges} for the topology view.
 
     Columns: gatewayclass -> gateway -> route -> backend.
@@ -622,7 +628,8 @@ def build_graph(gatewayclasses: list[dict], gateways: list[dict],
     A backend whose Service is not in `services` is "not found" (an error) only when the
     Services were listed (`services_known`) and cover the backend's namespace (`scope_ns` is
     the namespace filter, if any). Otherwise its state is unknown. The same holds for
-    `endpoints_known`.
+    `endpoints_known`. With per-user visibility a backend in a namespace the user cannot see
+    (`can_see`) is "hidden", and a Gateway there arrives in reduced form.
     """
     nodes: list[dict] = []
     edges: list[dict] = []
@@ -645,6 +652,7 @@ def build_graph(gatewayclasses: list[dict], gateways: list[dict],
             f"{ls['protocol']}:{ls['port']}" for ls in g["listeners"]) or "—"
         add_node({"id": gid, "type": "gateway", "label": g["name"],
                   "sub": f"{g['namespace']} · {listeners}", "health": g["health"],
+                  **({"reduced": True} if g.get("reduced") else {}),
                   "ref": {"kind": "Gateway", "name": g["name"], "namespace": g["namespace"]}})
         if g.get("gatewayClassName"):
             cid = f"gatewayclass/{g['gatewayClassName']}"
@@ -675,7 +683,9 @@ def build_graph(gatewayclasses: list[dict], gateways: list[dict],
                 svc = services.get(key)
                 ready = endpoints.get(key) if endpoints_known else None
                 in_scope = scope_ns is None or b["namespace"] == scope_ns
-                if not services_known or not in_scope:
+                if not can_see(b["namespace"]):
+                    state = "hidden"
+                elif not services_known or not in_scope:
                     state = "unknown"      # could not be listed (or not covered by the filter)
                 elif svc is None:
                     state = "missing"      # listed, and not there
@@ -683,7 +693,7 @@ def build_graph(gatewayclasses: list[dict], gateways: list[dict],
                     state = "found"
                 if state == "missing":
                     bhealth = "error"
-                elif state == "unknown" or not endpoints_known:
+                elif state in ("unknown", "hidden") or not endpoints_known:
                     bhealth = "unknown"
                 elif ready is None:
                     bhealth = "warn"

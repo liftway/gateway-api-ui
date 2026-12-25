@@ -333,6 +333,13 @@ as values (right-hand column of each table).
 | `AUTH_ALLOWED_GROUPS` | empty | `auth.allowedGroups` | groups allowed to use the dashboard; empty means any authenticated user |
 | `AUTH_WRITE_GROUPS` | empty | `auth.writeGroups` | groups allowed to modify objects; **empty means nobody** |
 | `AUTH_LOGOUT_PATH` | `/logout` | `auth.logoutPath` | path the gateway intercepts to end the session (used for the logout link) |
+| `AUTH_VISIBILITY` | `all` | `auth.visibility` | `all`, `access-review` or `static`; the per-user modes need `AUTH_ENABLED=true` + `AUTH_MODE=jwt`, otherwise the app refuses to start. See [Per-user namespace visibility](#per-user-namespace-visibility) |
+| `AUTH_VISIBILITY_USERNAME_CLAIM` | `sub` | `auth.visibilityUsernameClaim` | per-user modes: token claim with the user name the apiserver review asks about (mirrors `--oidc-username-claim`) |
+| `AUTH_VISIBILITY_USERNAME_PREFIX` | empty | `auth.visibilityUsernamePrefix` | per-user modes: prefix prepended to that name so it matches your RBAC bindings (mirrors `--oidc-username-prefix`) |
+| `AUTH_VISIBILITY_GROUPS_CLAIM` | `groups` | `auth.visibilityGroupsClaim` | per-user modes: token claim with the groups for the review (mirrors `--oidc-groups-claim`) |
+| `AUTH_VISIBILITY_GROUPS_PREFIX` | empty | `auth.visibilityGroupsPrefix` | per-user modes: prefix prepended to each group (mirrors `--oidc-groups-prefix`) |
+| `AUTH_VISIBILITY_CACHE_SECONDS` | `60` | `auth.visibilityCacheSeconds` | per-user modes: seconds a user's answer is cached; incomplete answers are kept only 5 s |
+| `AUTH_VISIBILITY_STATIC_GROUPS` | empty | `auth.visibilityStaticGroups` | `static` mode only: group name → list of namespace names and label selector objects |
 | `AUTH_NAME_HEADER` | `X-Auth-Request-User` | `auth.headers.name` | header mode: display name |
 | `AUTH_USERNAME_HEADER` | `X-Auth-Request-Preferred-Username` | `auth.headers.username` | header mode: user name |
 | `AUTH_EMAIL_HEADER` | `X-Auth-Request-Email` | `auth.headers.email` | header mode: e-mail |
@@ -403,7 +410,9 @@ all of them, including hostnames, backend names and the raw object YAML. It does
 (TLS certificate references are shown by name only; see [Listener certificates](#listener-certificates)
 for how expiry is shown without reading them). The raw object view drops `managedFields` and
 the `kubectl.kubernetes.io/last-applied-configuration` annotation. If that visibility is too broad
-for your cluster, restrict who can reach the dashboard with `AUTH_ALLOWED_GROUPS`.
+for your cluster, restrict who can reach the dashboard with `AUTH_ALLOWED_GROUPS`, or give each
+user only their own namespaces with `AUTH_VISIBILITY` (see
+[Per-user namespace visibility](#per-user-namespace-visibility)).
 
 Reads are LISTs served from the apiserver's watch cache (`resourceVersion=0`), so what is shown can
 trail the cluster by a moment in addition to the cache TTL. Writes, and the read made before a
@@ -415,6 +424,57 @@ may open it, including a user without write rights. It shows which API groups an
 dashboard's ServiceAccount can list, the HTTP status and a short error class of a failed LIST (for example
 `forbidden`, `server_error`, `timeout`), and the RBAC rule to add. It never shows an apiserver error body,
 object names or other cluster data.
+
+### Per-user namespace visibility
+
+By default every signed-in user sees the whole cluster. `AUTH_VISIBILITY` can narrow that to the
+namespaces each user may really use. It requires `AUTH_ENABLED=true` and `AUTH_MODE=jwt`: the
+decision is made per user, from a verified token, and header-mode groups are only as trustworthy
+as the network around the pod. The app refuses to start otherwise.
+
+**`access-review`: the apiserver decides.** For the signed-in user, the app asks the apiserver with
+[SubjectAccessReviews](https://kubernetes.io/docs/reference/kubernetes-api/authorization-resources/subject-access-review-v1/)
+whether they may `list` HTTPRoutes in each namespace that holds Gateway API objects (one cluster-wide
+review first, then one per candidate namespace; the reviews carry the user and groups from the token,
+so the answer is your own RBAC, not the dashboard's ServiceAccount). A user who may list routes
+cluster-wide sees everything; otherwise they see exactly the namespaces that answered yes. The
+ClusterRole needs one extra rule for this mode (`create` on `subjectaccessreviews`); the chart adds
+it only when `auth.visibility=access-review`.
+
+**`static`: you decide.** `AUTH_VISIBILITY_STATIC_GROUPS` maps a group name to the namespaces its
+members see, as namespace names and label selector objects (for example
+`{"/platform-team": ["team-a", "team-b"], "/tenant-support": [{"matchLabels": {"tenant": "support"}}]}`).
+A user in several groups sees the union. Groups are matched like the allow-list: leading `/` and
+case are ignored. Label values are strings (`"true"`, not `true`), and an empty selector is refused:
+it would open every namespace.
+
+What a limited user gets: lists, counts, the topology graph and the request tester show only their
+namespaces; objects elsewhere answer `404` as if they did not exist, and so do conflict findings that
+would name them (a conflict is reported when it involves something the user can see, with the other
+side named as "a route in a namespace you cannot see"). A Gateway in a hidden namespace that a visible
+route attaches to appears in the topology only, with its name, class, health and the ports the route
+uses. A
+backend Service in a hidden namespace is shown as "in a namespace you cannot see", not as missing. The
+request tester judges only what the user can see and says so: with one shared Gateway in a namespace of
+the platform team, tenants need `list` on HTTPRoutes there to use it. Prometheus panels are limited the
+same way. Writes into a
+namespace the user cannot see are refused with `403` before the cluster is touched — in
+`access-review` mode with a fresh review of the real verb (`create` and `update` for an apply,
+`delete` for a delete) on every request, so a cached read answer can never widen a write.
+`/metrics` keeps reporting the whole cluster (counts only, no names), because Prometheus scrapes it
+with the dashboard's ServiceAccount. The account menu shows the user their mode and namespace list
+(`/api/me` reports `visibilityMode` and `visibleNamespaces`); the Refresh button re-asks the user's
+own answer at most once per 5 seconds.
+
+The answers are cached per user for `AUTH_VISIBILITY_CACHE_SECONDS` (default 60), so a right that was
+taken away can still show objects for that long. When a review fails or times out, its namespace stays
+hidden and the answer is kept for 5 seconds only. Why a specific write was refused is recorded in the
+audit log, never in the response.
+
+The user name and the groups are taken from the token exactly or not at all: a name with invisible
+characters, one longer than 256 characters and any name that starts with `system:` after the prefix
+sees nothing. Set the same claims and prefixes as the API server uses. With `BUNDLE_FILE` the per-user
+modes are refused at the start.
 
 ### Listener certificates
 
@@ -695,7 +755,7 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/me` | identity, `allowed`, `canWrite`, logout path; `allowedGroups` is empty for callers who are not signed in |
+| `GET /api/me` | identity, `allowed`, `canWrite`, logout path; `allowedGroups` is empty for callers who are not signed in; with per-user visibility also `visibilityMode` and `visibleNamespaces` (null = whole cluster) |
 | `GET /api/context` | connection mode, context, Kubernetes version, effective write state; with `BUNDLE_FILE` set, `bundle` (scope, exportedAt, dashboardVersion, redacted, skipped count) and `metricsEnabled: false` |
 | `GET /api/overview`, `/api/graph` | overview and topology (optional `namespace`) |
 | `GET /api/routes`, `/api/gateways`, `/api/gatewayclasses`, `/api/policies` | filterable, sortable lists, see below |

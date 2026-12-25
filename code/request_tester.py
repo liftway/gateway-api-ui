@@ -772,7 +772,7 @@ def _match_summary(spec: dict, grpc: bool) -> str:
 # ---------------------------------------------------------------------------
 
 def _backends(rule: dict, route_ns: str, services: dict[str, dict], endpoints: dict[str, int],
-              ports_known: bool = True) -> list[dict]:
+              ports_known: bool = True, can_see: Callable[[str | None], bool] = lambda ns: True) -> list[dict]:
     refs = rule.get("backendRefs") or []
     total = sum(max(b.get("weight") if b.get("weight") is not None else 1, 0) for b in refs)
     out = []
@@ -783,7 +783,10 @@ def _backends(rule: dict, route_ns: str, services: dict[str, dict], endpoints: d
         notes, health = [], "unknown"
         svc = services.get(key) if is_svc else None
         ready = endpoints.get(key) if is_svc else None
-        if is_svc:
+        hidden = is_svc and not can_see(b.get("namespace"))
+        if hidden:
+            notes.append("in a namespace you cannot see: not checked")
+        elif is_svc:
             if svc is None:
                 health = "error"
                 notes.append("Service not found")
@@ -823,7 +826,7 @@ def _backends(rule: dict, route_ns: str, services: dict[str, dict], endpoints: d
         out.append({"kind": b.get("kind") or "Service", "name": b.get("name"), "namespace": b.get("namespace"),
                     "port": b.get("port"), "weight": w,
                     "share": round(100 * w / total, 1) if total > 0 and w > 0 else 0.0,
-                    "readyEndpoints": ready, "serviceFound": svc is not None if is_svc else None,
+                    "readyEndpoints": ready, "serviceFound": svc is not None if is_svc and not hidden else None,
                     "health": health, "notes": notes})
     return out
 
@@ -870,7 +873,8 @@ def trace(req: Request, gateways: list[dict], routes: list[dict], *,
           endpoints: dict[str, int] | None = None,
           policies: Iterable[dict] = (),
           engine: RegexEngine = evaluate_regexes,
-          ports_known: bool = True) -> dict:
+          ports_known: bool = True,
+          can_see: Callable[[str | None], bool] = lambda ns: True) -> dict:
     """Judge `req` against every Gateway, listener and route. Never touches the network.
 
     Returns the verdict of every listener and route per Gateway and, where a rule matched,
@@ -933,8 +937,10 @@ def trace(req: Request, gateways: list[dict], routes: list[dict], *,
                                 info["attachedRoutes"] += 1
         if not found:
             names = ", ".join(f"{p.get('namespace')}/{p.get('name')}" for p in refs)
+            hidden = any(not can_see(p.get("namespace")) for p in refs)
             orphans.append({**_summ(route), "verdict": "rejected", "code": "gateway_not_found",
-                            "reason": f"parent Gateway {names} was not found"})
+                            "reason": f"parent Gateway {names} " + ("is in a namespace you cannot see" if hidden
+                                                                    else "was not found")})
 
     # ---- phase B: regex pairs of attached routes, one bounded engine call ----
     def active(route: dict) -> bool:
@@ -999,7 +1005,7 @@ def trace(req: Request, gateways: list[dict], routes: list[dict], *,
             labels = _GRPC_LABELS if win.route.get("routeType") == "grpc" else _HTTP_LABELS
             rule = (win.route.get("rules") or [])[win.rule]
             backends = _backends(rule, win.route.get("namespace"), services, endpoints,
-                                 ports_known=ports_known)
+                                 ports_known=ports_known, can_see=can_see)
             lst = win.attach.listener
             winner_out = {
                 "listener": {"name": lst.get("name"), "port": lst.get("port"), "protocol": lst.get("protocol"),
@@ -1068,7 +1074,8 @@ def trace(req: Request, gateways: list[dict], routes: list[dict], *,
         "no_rule": "routes are attached but no rule matches this request (404)",
         "no_route": "a listener accepts the request but no route is attached to it for this host (404)",
         "no_listener": "no listener of any Gateway accepts this scheme, port and host",
-        "no_gateway": "there are no Gateways in the cluster",
+        "no_gateway": "there are no Gateways in the cluster" if can_see(None) else
+                      "there are no Gateways in the namespaces you can see",
     }[outcome]
     if sum(1 for x in out_gateways if x["winner"]) > 1:
         notes.append("More than one Gateway would answer this request (they have different addresses); "

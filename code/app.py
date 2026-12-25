@@ -32,6 +32,7 @@ import model
 import prom
 import request_tester
 import security
+import visibility
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -308,7 +309,7 @@ def create_app(settings: Settings | None = None,
     factory = (lambda: bundle_source.BundleKube(bundle_data)) if bundle_data is not None else (
         kube_factory or (lambda: KubeClient(cache_ttl=settings.cache_ttl)))
 
-    def kube() -> KubeClient:
+    def raw_kube() -> KubeClient:
         if holder["kube"] is None:
             try:
                 holder["kube"] = factory()
@@ -318,8 +319,57 @@ def create_app(settings: Settings | None = None,
                                "kube_unavailable") from exc
         return holder["kube"]
 
+    # Per-user namespace visibility (issue #23). The decision per principal is computed
+    # from the RAW client (its listings must stay unfiltered); endpoints get the wrapper
+    # from kube() instead. /metrics and the metrics-server thread keep the raw client.
+    resolver = None
+    reviewer = None
+    if settings.visibility.per_user:
+        def _candidates() -> tuple[str, ...] | None:
+            """Namespaces that hold dashboard objects: the set access-review mode reviews
+            one by one. None when the underlying lists fail, so the decision fails closed."""
+            try:
+                k = raw_kube()
+                lists = [k.list_gateway(p) for p in ("gateways", *ROUTE_KINDS.values())]
+            except Exception:
+                return None
+            return tuple(sorted({ns for lst in lists for o in lst
+                                 if (ns := (o.get("metadata") or {}).get("namespace"))}))
+
+        sources = visibility.Sources(
+            candidates=_candidates,
+            namespace_labels=lambda: raw_kube().namespace_labels(),
+            namespace_names=lambda: tuple(raw_kube().list_namespaces()))
+        if settings.visibility.mode == visibility.VISIBILITY_ACCESS_REVIEW:
+            def reviewer(spec: dict) -> bool:
+                return raw_kube().create_subject_access_review(spec)
+        resolver = visibility.Resolver(settings.visibility, sources, reviewer)
+
+    scoped: dict = {"client": None}
+
+    def kube() -> KubeClient:
+        base = raw_kube()
+        if resolver is None:
+            return base
+        if scoped["client"] is None:
+            scoped["client"] = visibility.ScopedKube(base, resolver)
+        return scoped["client"]
+
+    def decision() -> visibility.Decision:
+        """What the caller of the running request may see."""
+        if resolver is None:
+            return visibility.VISIBLE
+        p = visibility.current_principal()
+        return resolver.visible(p) if p is not None else visibility.HIDDEN
+
+    def can_see(namespace: str | None) -> bool:
+        return decision().allows(namespace)
+
+    def limited() -> bool:
+        return decision().limited
+
     # Expose live Gateway API state as Prometheus gauges (read at scrape time).
-    metrics.register(kube)
+    metrics.register(raw_kube)
 
     def principal_of(request: Request) -> auth.Principal:
         return getattr(request.state, "principal", None) or auth.Principal()
@@ -350,7 +400,17 @@ def create_app(settings: Settings | None = None,
     def me(request: Request):
         """Current identity, whether they may use the app, and whether they may write."""
         p = principal_of(request)
-        return auth.identity_view(settings.auth, p, can_write(p))
+        view = auth.identity_view(settings.auth, p, can_write(p))
+        # What this user may see: the mode, plus the namespace list when visibility is
+        # per-user and limited (null = the whole cluster). Same cached decision the
+        # listings are filtered with, so the menu cannot promise more than the app shows.
+        view["visibilityMode"] = settings.visibility.mode
+        view["visibleNamespaces"] = None
+        if resolver is not None and p.authenticated:
+            d = resolver.visible(p)
+            if d.namespaces is not None:
+                view["visibleNamespaces"] = sorted(d.namespaces)
+        return view
 
     @app.get("/api/context")
     def context():
@@ -488,22 +548,33 @@ def create_app(settings: Settings | None = None,
     # Conflict findings span the whole cluster (a namespace filter only narrows what is shown).
     # The analysis is memoised on the identity of the cached lists, which the kube client
     # replaces when its cache expires; holding the lists keeps their ids from being reused.
-    cx: dict = {"key": None, "refs": None, "value": None}
+    cx: dict = {"memo": None}     # (key, the lists, value), replaced as one
 
-    def _conflicts(k: KubeClient) -> dict:
+    def _conflicts() -> dict:
+        # Analysed from the unfiltered lists, also for a user who sees only some namespaces:
+        # a visible route that loses to a hidden one must still be reported as losing.
+        k = raw_kube()
         gws_raw = k.list_gateway("gateways")
         raw = [k.list_gateway(ROUTE_KINDS[t]) for t in ("http", "grpc")]
         labels = k.namespace_labels()
         key = (id(gws_raw), id(raw[0]), id(raw[1]), id(labels))
-        if cx["key"] == key:
-            return cx["value"]
-        gws = [model.gateway_view(o) for o in gws_raw]
-        rts = [model.route_view(o, t) for t, items in zip(("http", "grpc"), raw, strict=True) for o in items]
-        value = conflicts.analyze(gws, rts, labels)
-        value["byObject"] = conflicts.by_object(conflicts.problems_only(value["findings"]))  # badges, Problems
-        value["byObjectAll"] = conflicts.by_object(value["findings"])                         # detail panel
-        cx.update(key=key, refs=(gws_raw, raw, labels), value=value)
-        return value
+        memo = cx["memo"]
+        if memo is not None and memo[0] == key:
+            value = memo[2]
+        else:
+            gws = [model.gateway_view(o) for o in gws_raw]
+            rts = [model.route_view(o, t) for t, items in zip(("http", "grpc"), raw, strict=True) for o in items]
+            value = conflicts.analyze(gws, rts, labels)
+            value["byObject"] = conflicts.by_object(conflicts.problems_only(value["findings"]))  # badges, Problems
+            value["byObjectAll"] = conflicts.by_object(value["findings"])                         # detail panel
+            cx["memo"] = (key, (gws_raw, raw, labels), value)
+        if not limited():
+            return value
+        # The analysis is shared between users; each limited one gets their own cut of it.
+        out = conflicts.for_viewer(value, can_see)
+        out["byObject"] = conflicts.by_object(conflicts.problems_only(out["findings"]))
+        out["byObjectAll"] = conflicts.by_object(out["findings"])
+        return out
 
 
     def _route_matches(r: dict, ql: str) -> bool:
@@ -537,7 +608,7 @@ def create_app(settings: Settings | None = None,
         if q and q.strip():
             ql = q.strip().lower()
             items = [r for r in items if _route_matches(r, ql)]
-        by_obj = _conflicts(k)["byObject"]
+        by_obj = _conflicts()["byObject"]
         for r in items:
             r["conflicts"] = len(by_obj.get(f"{r['kind']}/{r['namespace']}/{r['name']}", ()))
         shaped = shape_list(items, lq, None, limit, offset, default_sort=lambda xs: sorted(
@@ -578,7 +649,7 @@ def create_app(settings: Settings | None = None,
                     "details": details[:5],
                 })
         _add_certificate_problems(problems, gws)
-        cfx = _conflicts(k)
+        cfx = _conflicts()
         by_key = {f"{p['kind']}/{p.get('namespace')}/{p['name']}": p for p in problems}
         for okey, found in sorted(cfx["byObject"].items()):
             kind, pns, pname = okey.split("/", 2)
@@ -646,6 +717,8 @@ def create_app(settings: Settings | None = None,
         ns = _ns(namespace)
         classes = [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]
         gws = [model.gateway_view(o) for o in k.list_gateway("gateways", ns)]
+        if ns is None and limited():
+            gws += [model.gateway_view(o) for o in k.referenced_gateways()]
         rts = _all_routes(k, ns)
         services = k.list_services(ns)
         endpoints = k.endpoint_counts(ns)
@@ -655,7 +728,8 @@ def create_app(settings: Settings | None = None,
         unlisted = {g["resource"] for g in gaps}
         return {**model.build_graph(classes, gws, rts, services, endpoints,
                                     services_known=RID_SERVICES not in unlisted,
-                                    endpoints_known=RID_SLICES not in unlisted, scope_ns=ns),
+                                    endpoints_known=RID_SLICES not in unlisted, scope_ns=ns,
+                                    can_see=can_see),
                 "incomplete": gaps}
 
 
@@ -683,9 +757,16 @@ def create_app(settings: Settings | None = None,
         pols = []
         for pk in POLICY_KINDS:
             pols.extend(model.policy_view(o, pk) for o in k.list_kind(pk))
-        return request_tester.trace(req, gws, rts, namespace_labels=k.namespace_labels(),
+        out = request_tester.trace(req, gws, rts, namespace_labels=k.namespace_labels(),
                            services=k.list_services(), endpoints=k.endpoint_counts(), policies=pols,
-                           ports_known=bundle_data is None)
+                           ports_known=bundle_data is None, can_see=can_see)
+        if limited():
+            # Without this the verdict would claim more than it knows: a hidden route on the
+            # same listener may win, and a shared Gateway may live in a hidden namespace.
+            out["limited"] = True
+            out["notes"] = ["Judged only over the namespaces you can see. Gateways elsewhere were left out, "
+                            "and a route in a namespace you cannot see may take this request.", *out["notes"]]
+        return out
 
     # ---------------------------------------------------------------------
     # conflicting and shadowed routes (code/conflicts.py)
@@ -703,7 +784,7 @@ def create_app(settings: Settings | None = None,
         if type is not None and type not in conflicts.TYPES:
             raise _invalid("type")
         ns = _ns(namespace)
-        res = _conflicts(kube())
+        res = _conflicts()
         found = [f for f in res["findings"]
                  if (type is None or f["type"] == type)
                  and (ns is None or any(o["namespace"] == ns for o in f["objects"]))]
@@ -743,7 +824,7 @@ def create_app(settings: Settings | None = None,
                     extra["certificates"] = {ls["name"]: ls["certificates"]
                                              for ls in gv["listeners"] if ls["certificates"]}
                 okey = f"{kind}/{m.get('namespace')}/{name}"
-                found = (_conflicts(k)["byObjectAll"].get(okey, ())
+                found = (_conflicts()["byObjectAll"].get(okey, ())
                          if kind in ("Gateway", "HTTPRoute", "GRPCRoute") else ())
                 return {"raw": view, "yaml": yaml.safe_dump(view, sort_keys=False, allow_unicode=True),
                     "conflicts": [conflicts.slim(f, okey) for f in found],
@@ -765,6 +846,9 @@ def create_app(settings: Settings | None = None,
         """Diagnostics for the Prometheus integration (reachability + sample labels)."""
         if bundle_data is not None:
             return {"enabled": False}  # a bundle has no live metrics to diagnose
+        if limited() and prom.enabled():
+            # The answer quotes label values, which are the names of other teams' routes.
+            raise ApiError(403, "the metrics check needs access to every namespace", "forbidden")
         return prom.diagnose()
 
 
@@ -776,6 +860,8 @@ def create_app(settings: Settings | None = None,
         valid_name(name, "name")
         if not prom.enabled() or bundle_data is not None:
             return {"enabled": False}
+        if not can_see(namespace):
+            raise ApiError(404, "object not found", "not_found")
         # step: keep ~60-120 points across the window
         step = max(15, (window * 60) // 90)
         try:
@@ -798,6 +884,12 @@ def create_app(settings: Settings | None = None,
         if not prom.enabled() or bundle_data is not None:
             return {"enabled": False, "items": {}}
         key_list = [x for x in (keys.split(",") if keys else []) if x.strip()]
+        see = decision()
+        if key_list:
+            # not even asked: the time an answer takes would tell that a route exists
+            key_list = [x for x in key_list if see.allows(x.strip().split("/", 1)[0])]
+            if not key_list:
+                return {"enabled": True, "items": {}}
         try:
             data = prom.route_metrics(key_list or None)
         except Exception as exc:
@@ -806,6 +898,7 @@ def create_app(settings: Settings | None = None,
                     "code": "metrics_unavailable"}
         if not key_list and namespace and namespace != "all":
             data = {k: v for k, v in data.items() if k.startswith(f"{namespace}/")}
+        data = {k: v for k, v in data.items() if see.allows(k.split("/", 1)[0])}
         return {"enabled": True, "items": data}
 
 
@@ -844,6 +937,41 @@ def create_app(settings: Settings | None = None,
             raise ApiError(403, "write mode requires authentication", "write_requires_auth")
         if not can_write(principal_of(request)):
             audit(request, verb, kind, namespace, name, "denied:not_in_write_groups")
+            raise ApiError(403, "not authorized to modify objects", "write_forbidden")
+
+
+    def check_write_review(request: Request, audit_verb: str, verb: str, kind, ns, name) -> None:
+        """The fresh per-write permission review (access-review visibility mode only).
+
+        Asks the apiserver the REAL verb before the dashboard touches the cluster, so a
+        user cannot write into a namespace their (cached) read decision still shows.
+        apply is reviewed as create AND update, because the apiserver applies
+        create-or-replace and the dashboard cannot know whether the object exists.
+        Static mode has no reviewer: there the cached decision decides (checked again by
+        the client wrapper), and cluster-scoped objects are refused, because a namespace
+        map cannot answer for them. A review that errors refuses the write (fail
+        closed). Why a write was refused is an audit-trail fact, never an answer body.
+        """
+        if reviewer is None:
+            return
+        reg = KIND_REGISTRY.get(kind) if isinstance(kind, str) else None
+        if reg is None:
+            return                      # unsupported kinds get their own 400 + audit line
+        group, _versions, plural, namespaced = reg
+        if namespaced and not ns:
+            return                      # nothing to review; the client wrapper refuses
+        p = principal_of(request)
+        spec = visibility.write_review_spec(resolver.identity_of(p), group, plural, verb,
+                                            ns if namespaced else None)
+        try:
+            allowed = reviewer(spec)
+        except Exception as exc:
+            log.warning("write review failed for %s %s/%s: %s: %s", kind, ns, name,
+                        type(exc).__name__, exc)
+            audit(request, audit_verb, kind, ns, name, "denied:review_failed")
+            raise ApiError(403, "not authorized to modify objects", "write_forbidden") from exc
+        if not allowed:
+            audit(request, audit_verb, kind, ns, name, "denied:access_review")
             raise ApiError(403, "not authorized to modify objects", "write_forbidden")
 
 
@@ -917,6 +1045,10 @@ def create_app(settings: Settings | None = None,
         for doc in docs:
             meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
             kind, name, ns = doc.get("kind"), meta.get("name"), meta.get("namespace")
+            # fresh reviews BEFORE anything is written; outside the try so a refusal is
+            # not reshaped into the invalid-manifest 400 of the apply errors below
+            for verb in ("create", "update"):
+                check_write_review(request, "apply" + suffix, verb, kind, ns, name)
             try:
                 if not isinstance(kind, str) or not isinstance(name, str):
                     raise ValueError("manifest must have kind and metadata.name")
@@ -946,6 +1078,11 @@ def create_app(settings: Settings | None = None,
                                     "been written: look at it before you try again.",
                                "result_unknown", applied=results,
                                kind=kind, name=name, namespace=ns) from exc
+            except visibility.WriteNotAllowed as exc:
+                # refusal of the visibility wrapper (defence in depth behind the fresh
+                # reviews); the reason lives in the audit trail, not in the answer
+                audit(request, "apply" + suffix, kind, ns, name, "denied:not_visible")
+                raise ApiError(403, "not authorized to modify objects", "write_forbidden") from exc
             except Exception as exc:
                 raise _apply_error(request, "apply" + suffix, kind, ns, name, exc, "apply",
                                    applied=results) from exc
@@ -965,6 +1102,8 @@ def create_app(settings: Settings | None = None,
             # unsupported kind the same way, so delete must not stay silent.
             audit(request, "delete", kind, namespace, name, "error:invalid")
             raise ApiError(400, "unsupported kind", "unsupported_kind")
+        # the fresh delete review runs before the client call (see check_write_review)
+        check_write_review(request, "delete", "delete", kind, _ns(namespace), name)
         try:
             k.delete_object(kind, name, _ns(namespace))
         except ValueError as exc:
@@ -979,6 +1118,10 @@ def create_app(settings: Settings | None = None,
             raise ApiError(504, "The Kubernetes API did not answer in time. The object may have been "
                                 "deleted: look for it before you try again.",
                            "result_unknown", kind=kind, name=name, namespace=namespace) from exc
+        except visibility.WriteNotAllowed as exc:
+            # refusal of the visibility wrapper; the reason lives in the audit trail only
+            audit(request, "delete", kind, namespace, name, "denied:not_visible")
+            raise ApiError(403, "not authorized to modify objects", "write_forbidden") from exc
         except Exception as exc:
             raise _apply_error(request, "delete", kind, namespace, name, exc, "delete") from exc
         audit(request, "delete", kind, namespace, name, "ok")
@@ -1086,7 +1229,9 @@ def create_app(settings: Settings | None = None,
                         bkey = f"{b['namespace']}/{b['name']}"
                         ready = endpoints.get(bkey)
                         note = None
-                        if RID_SERVICES in unlisted:
+                        if not can_see(b["namespace"]):
+                            bh, note = "unknown", "In a namespace you cannot see"
+                        elif RID_SERVICES in unlisted:
                             bh, note = "unknown", "Services could not be listed"
                         elif services.get(bkey) is None:
                             bh, note = "error", "Service not found"
@@ -1282,9 +1427,14 @@ def create_app(settings: Settings | None = None,
 
     refresh_state = {"last": float("-inf")}
     refresh_lock = threading.Lock()
+    # How often ONE user may drop their own visibility decision (a fresh re-ask costs one
+    # SubjectAccessReview per candidate namespace, so it must not be spammable).
+    REFRESH_DECISION_INTERVAL = 5.0
+    MAX_REFRESH_KEYS = 512
+    refresh_seen: dict[str, float] = {}
 
     @app.post("/api/refresh")
-    def refresh():
+    def refresh(request: Request):
         now = time.monotonic()
         with refresh_lock:
             due = now - refresh_state["last"] >= settings.refresh_min_interval
@@ -1292,6 +1442,17 @@ def create_app(settings: Settings | None = None,
                 refresh_state["last"] = now
         if due:
             kube().invalidate()
+        p = principal_of(request)
+        if resolver is not None and p.authenticated:
+            with refresh_lock:
+                last = refresh_seen.get(p.username or "", float("-inf"))
+                decision_due = now - last >= REFRESH_DECISION_INTERVAL
+                if decision_due:
+                    if len(refresh_seen) >= MAX_REFRESH_KEYS:
+                        refresh_seen.pop(next(iter(refresh_seen)))   # drop the oldest
+                    refresh_seen[p.username or ""] = now
+            if decision_due:
+                resolver.refresh(p)
         return {"status": "ok", "invalidated": due}
 
 
@@ -1342,18 +1503,23 @@ class GuardMiddleware:
 
         principal = await run_in_threadpool(self.authn.authenticate, headers)
         scope.setdefault("state", {})["principal"] = principal
-
-        if s.auth.enabled and path != "/api/me":
-            if not principal.authenticated:
-                err = principal.error or auth.AuthError(401, "not_authenticated", "not authenticated")
-                hdrs = {"WWW-Authenticate": "Bearer"} if s.auth.mode == auth.MODE_JWT else None
-                await self._reject(scope, receive, send, err.status, err.message, err.code, hdrs)
-                return
-            if not auth.is_allowed(s.auth, principal):
-                # Deliberately no echo of the caller's groups.
-                await self._reject(scope, receive, send, 403, "not authorized", "forbidden")
-                return
-        await self.app(scope, receive, send)
+        # ScopedKube resolves the per-user visibility decision from this principal; reset
+        # in a finally so it cannot leak into the next request on the same worker thread.
+        token = visibility.set_principal(principal)
+        try:
+            if s.auth.enabled and path != "/api/me":
+                if not principal.authenticated:
+                    err = principal.error or auth.AuthError(401, "not_authenticated", "not authenticated")
+                    hdrs = {"WWW-Authenticate": "Bearer"} if s.auth.mode == auth.MODE_JWT else None
+                    await self._reject(scope, receive, send, err.status, err.message, err.code, hdrs)
+                    return
+                if not auth.is_allowed(s.auth, principal):
+                    # Deliberately no echo of the caller's groups.
+                    await self._reject(scope, receive, send, 403, "not authorized", "forbidden")
+                    return
+            await self.app(scope, receive, send)
+        finally:
+            visibility.reset_principal(token)
 
 
 def _app_or_exit():

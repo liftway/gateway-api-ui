@@ -1,5 +1,6 @@
 """Opt-in tighter defaults: /metrics on a second port, strict header-mode trust (helm template)."""
 
+import json
 import shutil
 import subprocess
 import tempfile
@@ -7,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from test_chart import CHART, kinds, render
+from test_chart import CHART, JWT, env, kinds, render
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
 
@@ -193,3 +194,64 @@ def test_notes_warn_about_public_metrics_only_with_a_route():
     assert "/metrics is served on the same port" not in notes()          # port-forward only
     assert "/metrics is served on the same port" not in notes(*ROUTE, *SEP)
     assert "main port answers 404" in notes(*ROUTE, *SEP)
+
+
+# ---------------------------------------------------------------------------
+# per-user namespace visibility (auth.visibility)
+# ---------------------------------------------------------------------------
+
+def role(docs):
+    """The chart's single ClusterRole."""
+    return next(d for d in docs if d["kind"] == "ClusterRole")
+
+
+def has_sar_rule(docs) -> bool:
+    return any(r["apiGroups"] == ["authorization.k8s.io"] for r in role(docs)["rules"])
+
+
+def test_visibility_defaults_change_nothing():
+    docs = render(*JWT)
+    e = env(docs)
+    assert "AUTH_VISIBILITY" not in e
+    assert not has_sar_rule(docs)
+
+
+def test_access_review_mode_grants_the_subject_access_review_rule():
+    docs = render(*JWT, "auth.visibility=access-review")
+    e = env(docs)
+    assert e["AUTH_VISIBILITY"] == "access-review"
+    assert e["AUTH_VISIBILITY_USERNAME_CLAIM"] == "sub"
+    sar = [r for r in role(docs)["rules"] if r["apiGroups"] == ["authorization.k8s.io"]]
+    assert sar == [{"apiGroups": ["authorization.k8s.io"],
+                    "resources": ["subjectaccessreviews"], "verbs": ["create"]}]
+
+
+def test_static_mode_sets_the_group_map_and_no_sar_rule():
+    docs = render(*JWT, "auth.visibility=static",
+                  "auth.visibilityStaticGroups./readers[0]=team-a")
+    e = env(docs)
+    assert e["AUTH_VISIBILITY"] == "static"
+    assert json.loads(e["AUTH_VISIBILITY_STATIC_GROUPS"]) == {"/readers": ["team-a"]}
+    assert not has_sar_rule(docs)
+
+
+def test_visibility_prefixes_and_cache_reach_the_deployment():
+    e = env(render(*JWT, "auth.visibility=access-review",
+                   "auth.visibilityUsernamePrefix=oidc:",
+                   "auth.visibilityGroupsPrefix=oidc:",
+                   "auth.visibilityCacheSeconds=30"))
+    assert e["AUTH_VISIBILITY_USERNAME_PREFIX"] == "oidc:"
+    assert e["AUTH_VISIBILITY_GROUPS_PREFIX"] == "oidc:"
+    assert e["AUTH_VISIBILITY_CACHE_SECONDS"] == "30"
+
+
+def test_visibility_requires_jwt_authentication():
+    proc = render("auth.enabled=true", "auth.visibility=access-review", check=False)
+    assert proc.returncode != 0 and "auth.mode=jwt" in proc.stderr
+    proc = render("auth.visibility=static", check=False)          # auth off entirely
+    assert proc.returncode != 0 and "auth.enabled=true" in proc.stderr
+
+
+def test_visibility_rejects_unknown_modes():
+    proc = render(*JWT, "auth.visibility=everybody", check=False)
+    assert proc.returncode != 0 and "auth.visibility must be" in proc.stderr
