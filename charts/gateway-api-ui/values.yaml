@@ -58,7 +58,7 @@ config:
 
 # Write mode (create / edit / delete Gateway API objects from the UI). OFF by
 # default - the dashboard is read-only. Enabling this grants the ClusterRole the
-# write verbs (create/update/patch/delete) on Gateway API + policy resources.
+# write verbs (create/update/delete) on Gateway API + policy resources.
 # It requires authentication (auth.enabled) and at least one auth.writeGroups
 # entry; rendering fails otherwise.
 write:
@@ -173,7 +173,9 @@ networkPolicy:
     #   podSelector:
     #     matchLabels:
     #       app.kubernetes.io/name: prometheus
-  # Also allow traffic from other pods in this release's namespace.
+  # Also allow traffic from other pods in this release's namespace. With false, `from`
+  # must name the allowed pods: an ingress rule without any 'from' admits every source,
+  # so the render fails instead of producing a policy that restricts nothing.
   allowSameNamespace: true
   # Opt-in tighter trust for auth.mode=headers (the next major will make this the
   # default). When true, same-namespace trust is switched off whatever

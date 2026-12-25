@@ -176,6 +176,7 @@ class GatewayApiCollector:
             "Seconds until the cert-manager Certificate behind a listener certificateRef expires "
             "(negative when expired). Only listeners whose Certificate was found.",
             labels=["namespace", "gateway", "listener", "secret"])
+        soonest: dict[tuple[str, str, str, str], float] = {}
         try:
             if any(certs.terminating_listeners(g) for g in gateways):
                 items, state = k.certificates()
@@ -186,8 +187,14 @@ class GatewayApiCollector:
                     for ls in g["listeners"]:
                         for e in ls.get("certificates") or []:
                             if e["secondsLeft"] is not None:
-                                fam.add_metric([g["namespace"], g["name"], e["listener"],
-                                                e["secret"]["name"]], float(e["secondsLeft"]))
+                                key = (g["namespace"], g["name"], e["listener"], e["secret"]["name"])
+                                left = float(e["secondsLeft"])
+                                soonest[key] = min(left, soonest.get(key, left))
+                # One listener can name a Secret twice, or two of one name in two namespaces: their
+                # entries share the labels, and Prometheus rejects a scrape with a duplicate series
+                # as a whole. One series, for the certificate that expires first.
+                for key, left in soonest.items():
+                    fam.add_metric(list(key), left)
         except Exception:  # noqa: S110 - an unreadable Certificate must not break the scrape
             pass
         return fam

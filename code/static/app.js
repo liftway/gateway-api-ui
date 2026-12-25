@@ -145,7 +145,22 @@ function gatewayUI() {
       const target = this.parseHash();
       this.applyRoute(target);
       await this.loadMe();
-      if (this.accessDenied()) { this.loaded = true; return; }
+      if (this.accessDenied()) {
+        this.loaded = true;
+        // The denied card covers the whole app: it must take and keep the focus.
+        // x-show applies its display during Alpine's flush, which can land after boot
+        // returns, and focus() on a hidden element is silently ignored — so retry
+        // until the card has actually rendered.
+        let frames = 0;
+        const focusDenied = () => {
+          const b = this.$refs.deniedBtn;
+          if (!b) return;
+          if (b.offsetParent === null && frames++ < 100) { requestAnimationFrame(focusDenied); return; }
+          b.focus();
+        };
+        requestAnimationFrame(focusDenied);
+        return;
+      }
       await this.loadContext();
       if (!this.ctx.connected) { this.loaded = true; return; }
       await this.loadNamespaces();
@@ -342,6 +357,14 @@ function gatewayUI() {
     openSidebar() {
       this.sidebarOpen = true;
       this.$nextTick(() => { const a = document.querySelector('#sidebar .nav.active, #sidebar .brand'); a && a.focus(); });
+    },
+    closeSidebar() {
+      this.sidebarOpen = false;
+      // a dismissed phone menu must not strand the focus on one of its now-hidden links
+      this.$nextTick(() => {
+        const a = document.activeElement;
+        if (!a || a === document.body || a.closest('#sidebar')) { const b = this.$refs.menuBtn; b && b.focus(); }
+      });
     },
 
     // ---- Request tester (GET /api/trace; the matching logic lives in code/request_tester.py) ----
@@ -1238,47 +1261,56 @@ function gatewayUI() {
         rules: [this.blankRule()],
       };
     },
+    // A plain YAML scalar has no escapes: quote every value the form carries (the form is
+    // pre-filled from the object under edit), so that a newline or ": " in a hostile object
+    // field cannot add keys or a second document. A value that YAML reads as a number, a
+    // date, a boolean or null is quoted too; only a name, a path or a duration stays plain.
+    _yq(v) {
+      const s = String(v ?? '');
+      const plain = /^(?:[A-Za-z/][\w./-]*|\d+(?:ms|s|m|h))$/.test(s) && !/^(?:true|false|yes|no|on|off|null|y|n)$/i.test(s);
+      return plain ? s : JSON.stringify(s);
+    },
     formToYaml() {
       const f = this.editor.form, L = [];
       const kind = f.kind || 'HTTPRoute';
       const apiv = (kind === 'TLSRoute' || kind === 'TCPRoute') ? 'v1alpha2' : 'v1';
       const isHttp = kind === 'HTTPRoute';
-      L.push('apiVersion: gateway.networking.k8s.io/' + apiv, 'kind: ' + kind, 'metadata:');
-      L.push('  name: ' + (f.name || 'my-route'));
-      L.push('  namespace: ' + (f.namespace || 'default'));
+      L.push('apiVersion: gateway.networking.k8s.io/' + apiv, 'kind: ' + this._yq(kind), 'metadata:');
+      L.push('  name: ' + this._yq(f.name || 'my-route'));
+      L.push('  namespace: ' + this._yq(f.namespace || 'default'));
       L.push('spec:');
       if (f.parent.name) {
-        L.push('  parentRefs:', '    - name: ' + f.parent.name);
-        if (f.parent.namespace) L.push('      namespace: ' + f.parent.namespace);
-        if (f.parent.sectionName) L.push('      sectionName: ' + f.parent.sectionName);
+        L.push('  parentRefs:', '    - name: ' + this._yq(f.parent.name));
+        if (f.parent.namespace) L.push('      namespace: ' + this._yq(f.parent.namespace));
+        if (f.parent.sectionName) L.push('      sectionName: ' + this._yq(f.parent.sectionName));
       }
       if (this.routeHasHostnames(kind)) {
         const hosts = (f.hostnames || []).map(h => h.trim()).filter(Boolean);
-        if (hosts.length) { L.push('  hostnames:'); hosts.forEach(h => L.push('    - ' + h)); }
+        if (hosts.length) { L.push('  hostnames:'); hosts.forEach(h => L.push('    - ' + this._yq(h))); }
       }
       L.push('  rules:');
       (f.rules && f.rules.length ? f.rules : [this.blankRule()]).forEach(rule => {
         const r = [];  // relative lines (rule-item prefix added at the end)
-        if (isHttp) r.push('matches:', '  - path:', '      type: ' + rule.path.type, '      value: ' + (rule.path.value || '/'));
+        if (isHttp) r.push('matches:', '  - path:', '      type: ' + this._yq(rule.path.type), '      value: ' + this._yq(rule.path.value || '/'));
         const filters = [];
-        if (rule.rewritePrefix) filters.push('- type: URLRewrite', '  urlRewrite:', '    path:', '      type: ReplacePrefixMatch', '      replacePrefixMatch: ' + rule.rewritePrefix);
+        if (rule.rewritePrefix) filters.push('- type: URLRewrite', '  urlRewrite:', '    path:', '      type: ReplacePrefixMatch', '      replacePrefixMatch: ' + this._yq(rule.rewritePrefix));
         const setH = (rule.setHeaders || []).filter(h => h.name && h.name.trim());
         if (setH.length) {
           filters.push('- type: RequestHeaderModifier', '  requestHeaderModifier:', '    set:');
-          setH.forEach(h => filters.push('      - name: ' + h.name, '        value: ' + (h.value ?? '')));
+          setH.forEach(h => filters.push('      - name: ' + this._yq(h.name), '        value: ' + this._yq(h.value ?? '')));
         }
         if (filters.length) { r.push('filters:'); filters.forEach(l => r.push('  ' + l)); }
         if (rule.timeoutRequest || rule.timeoutBackend) {
           r.push('timeouts:');
-          if (rule.timeoutRequest) r.push('  request: ' + rule.timeoutRequest);
-          if (rule.timeoutBackend) r.push('  backendRequest: ' + rule.timeoutBackend);
+          if (rule.timeoutRequest) r.push('  request: ' + this._yq(rule.timeoutRequest));
+          if (rule.timeoutBackend) r.push('  backendRequest: ' + this._yq(rule.timeoutBackend));
         }
         const backs = (rule.backends || []).filter(b => b.name && b.name.trim());
         const list = backs.length ? backs : [{ name: 'my-service', port: 80 }];
         r.push('backendRefs:');
         list.forEach(b => {
-          r.push('  - name: ' + b.name, '    port: ' + (b.port || 80));
-          if (b.weight !== '' && b.weight != null && backs.length > 1) r.push('    weight: ' + b.weight);
+          r.push('  - name: ' + this._yq(b.name), '    port: ' + (Number(b.port) || 80));
+          if (b.weight !== '' && b.weight != null && backs.length > 1) r.push('    weight: ' + Number(b.weight));
         });
         r.forEach((ln, i) => L.push((i ? '      ' : '    - ') + ln));
       });
@@ -1721,7 +1753,7 @@ function gatewayUI() {
       else if (this.editor.open) this.closeEditor();
       else if (this.openMenu) this.openMenu = null;
       else if (this.nsPicker.open) this.nsPicker.open = false;
-      else if (this.sidebarOpen) this.sidebarOpen = false;
+      else if (this.sidebarOpen) this.closeSidebar();
       else if (this.drawer.open) this.closeDrawer();
     },
     onGlobalKey(e) {
@@ -1763,6 +1795,15 @@ function gatewayUI() {
         this.$nextTick(() => { this.$refs.nsInput && this.$refs.nsInput.focus(); });
       }
     },
+    closeNsPicker() {
+      if (!this.nsPicker.open) return;
+      this.nsPicker.open = false;
+      // a dismissed pop-up returns the focus to its trigger, never to the body
+      this.$nextTick(() => {
+        const a = document.activeElement;
+        if (!a || a === document.body || a.closest('.ns-pop')) { const b = this.$refs.nsBtn; b && b.focus(); }
+      });
+    },
     nsResults() {
       const q = this.nsPicker.q.trim().toLowerCase();
       return q ? this.namespaces.filter(n => n.toLowerCase().includes(q)) : this.namespaces;
@@ -1778,7 +1819,7 @@ function gatewayUI() {
       if (ns) this.nsSelect(ns);
     },
     nsSelect(ns) {
-      this.namespace = ns; this.nsPicker.open = false; this.reload();
+      this.namespace = ns; this.closeNsPicker(); this.reload();
     },
 
     // ---- command palette ----

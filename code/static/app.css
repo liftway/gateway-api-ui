@@ -210,6 +210,11 @@ select{padding:0 .625rem}
 .data-table td{padding:.5rem .875rem;border-bottom:1px solid var(--line);vertical-align:top}
 .data-table tbody tr:last-child td{border-bottom:0}
 .data-table th:first-child,.data-table td:first-child{padding-left:1.25rem;min-width:9rem}
+/* The catalogue tables have no scroll wrapper on purpose (the head sticks to the page), so a
+   very long object name must not set the width of the column: up to the cap a name is shown
+   whole, a longer one ellipsizes; the link is a block so it tracks the width of the cell. */
+.panel.list-flat .data-table td:first-child{max-width:min(20rem,42vw)}
+.panel.list-flat .data-table a.cell-link{display:block}
 .mx.show-lt-xl{margin-top:.3125rem;flex-wrap:nowrap;gap:.625rem}
 .mx.show-lt-xl>span{white-space:nowrap}
 .data-table th:last-child,.data-table td:last-child{padding-right:1.25rem}
@@ -488,8 +493,8 @@ a.related-row:hover{background:var(--panel-2)}
 @media(max-width:1280px){.hide-lg{display:none}}
 @media(max-width:1100px){.overview-grid{grid-template-columns:minmax(0,1fr)}.overview-grid::before{content:none}}
 @media(max-width:900px){
-  .sidebar{transform:translateX(-100%);transition:transform .2s ease-out;width:min(17rem,86vw)}
-  .sidebar.open{transform:none;box-shadow:var(--shadow-pop)}
+  .sidebar{transform:translateX(-100%);visibility:hidden;transition:transform .2s ease-out,visibility 0s .2s;width:min(17rem,86vw)}
+  .sidebar.open{transform:none;box-shadow:var(--shadow-pop);visibility:visible;transition:transform .2s ease-out}
   .sidebar-scrim{display:block;position:fixed;inset:0;z-index:25;background:var(--scrim)}
   .main{margin-left:0;box-shadow:none}
   .ctl.menu-btn{display:inline-flex}
@@ -575,7 +580,7 @@ a.related-row:hover{background:var(--panel-2)}
 .account{height:2.25rem;padding:0 .625rem 0 .1875rem;gap:.5rem}
 .account .avatar{width:1.75rem;height:1.75rem}
 .ns-trigger{display:none}
-.badge-btn{cursor:pointer;border:0;font-family:inherit}
+.badge-btn{cursor:pointer;border:0;font-family:inherit;min-height:24px}
 .badge-btn:hover{filter:brightness(.97)}
 .menu-anchor .ns-pop{right:0;left:auto}
 .linklike{background:none;border:0;padding:0;font:inherit;color:inherit;text-decoration:underline;text-underline-offset:.1875rem;cursor:pointer}
@@ -598,7 +603,11 @@ a.related-row:hover{background:var(--panel-2)}
 .chip .hs{width:.9375rem;height:.9375rem}
 .result-count{font:425 .8125rem var(--font-sans);font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
 .switch{display:inline-flex;align-items:center;gap:.5rem;height:2.25rem;padding:0 .75rem;margin:0;border:1px solid var(--edge);border-radius:.5rem;background:var(--panel);font-size:.875rem;font-weight:500;color:var(--text)}
-.ctl-select,.select-wrap{position:relative;display:inline-block;margin:0}
+.ctl-select,.select-wrap{position:relative;display:inline-block;margin:0;max-width:100%}
+/* A select is as wide as its widest option, so a long gateway name would push the toolbar and
+   the page wide; inside the toolbar label it must shrink to the space it is given instead. The
+   base 11rem floor of .select-native stays: with the cap it only holds the short-option width. */
+.ctl-select .select-native{max-width:100%}
 .select-wrap{display:block}
 .select-native{-webkit-appearance:none;appearance:none;height:2.25rem;padding:0 2rem 0 .75rem;border:1px solid var(--edge);border-radius:.5rem;background:var(--panel);font-size:.875rem;font-weight:500;color:var(--text);min-width:11rem;cursor:pointer}
 .select-wrap .select-native{width:100%;height:2.25rem;font-size:.9375rem;font-weight:400}
@@ -619,7 +628,7 @@ a.related-row:hover{background:var(--panel-2)}
 .data-table:focus-visible tr.sel td{box-shadow:inset 0 2px 0 var(--focus),inset 0 -2px 0 var(--focus)}
 .data-table:focus-visible tr.sel td:first-child{box-shadow:inset 0 2px 0 var(--focus),inset 0 -2px 0 var(--focus),inset 2px 0 0 var(--focus)}
 .data-table:focus-visible tr.sel td:last-child{box-shadow:inset 0 2px 0 var(--focus),inset 0 -2px 0 var(--focus),inset -2px 0 0 var(--focus)}
-.th-btn{display:inline-flex;align-items:center;gap:.3125rem;border:0;background:none;padding:0;margin:0;font:inherit;letter-spacing:inherit;text-transform:inherit;color:inherit;cursor:pointer}
+.th-btn{display:inline-flex;align-items:center;gap:.3125rem;min-height:24px;border:0;background:none;padding:0;margin:0;font:inherit;letter-spacing:inherit;text-transform:inherit;color:inherit;cursor:pointer}
 .th-btn:hover{color:var(--text)}
 .th-btn .icon{color:var(--subtle)}
 th[aria-sort="ascending"] .th-btn,th[aria-sort="descending"] .th-btn{color:var(--text)}

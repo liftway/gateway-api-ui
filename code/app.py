@@ -918,6 +918,9 @@ def create_app(settings: Settings | None = None,
         require_write(request, "delete", kind, namespace, name)
         k = kube()
         if kind not in KIND_REGISTRY:
+            # Every write attempt is audit-logged (README); apply records an
+            # unsupported kind the same way, so delete must not stay silent.
+            audit(request, "delete", kind, namespace, name, "error:invalid")
             raise ApiError(400, "unsupported kind", "unsupported_kind")
         try:
             k.delete_object(kind, name, _ns(namespace))
@@ -1233,7 +1236,10 @@ class GuardMiddleware:
         if scope["method"] not in security.SAFE_METHODS:
             reason = security.csrf_violation(headers, s.trusted_origins)
             if reason:
-                log.warning("blocked %s %s: %s (request id %s)", scope["method"], path, reason,
+                # the path is caller-controlled and ASGI delivers it percent-decoded:
+                # flatten it so a %0A cannot forge log lines that imitate audit entries
+                log.warning("blocked %s %s: %s (request id %s)", scope["method"],
+                            " ".join(str(path).split()), reason,
                             security.request_id_of(scope))
                 await self._reject(scope, receive, send, 403, "cross-site request blocked",
                                    "csrf_blocked")

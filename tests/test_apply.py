@@ -45,6 +45,15 @@ def test_huge_body_rejected_before_parsing(make):
     assert r.status_code == 413
 
 
+def test_lying_content_length_cannot_smuggle_a_huge_body(make):
+    # a proxy (or a hand-rolled client) can declare a small body; the streamed cap must hold
+    c = make.client(ENV)
+    envelope = json.dumps({"yaml": ROUTE.format(n="liar"), "pad": "x" * (600 * 1024)}).encode()
+    r = c.post("/api/apply", content=envelope,
+               headers={"content-type": "application/json", "content-length": "17"})
+    assert r.status_code == 413 and r.json()["code"] == "payload_too_large"
+
+
 def test_unicode_counts_bytes(make):
     c = make.client(ENV)
     text = "# " + "ж" * (140 * 1024) + "\n" + ROUTE.format(n="a")   # 2 bytes per char > 256 KiB
@@ -55,6 +64,16 @@ def test_yaml_aliases_rejected(make):
     bomb = "a: &a [x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]\n"
     r = apply(make.client(ENV), bomb)
     assert r.status_code == 400 and r.json()["code"] == "invalid_manifest"
+
+
+def test_alias_in_an_otherwise_valid_manifest_is_rejected(make):
+    # the object must be applyable, so the alias rule is the only possible rejection reason
+    text = ("apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\n"
+            "metadata:\n  name: alias-route\n  namespace: team-a\n"
+            "spec:\n  parentRefs: &p\n    - name: gw\n  hostnames: *p\n")
+    r = apply(make.client(ENV), text)
+    assert r.status_code == 400 and r.json()["detail"] == "YAML aliases are not supported"
+    assert make.kube.applied == []
 
 
 @pytest.mark.parametrize("payload,status", [

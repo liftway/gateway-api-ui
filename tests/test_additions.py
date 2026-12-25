@@ -147,7 +147,7 @@ class FakeApiext:
     def __init__(self, crds, forbidden=False):
         self.crds, self.forbidden, self.reads = crds, forbidden, []
 
-    def read_custom_resource_definition(self, name):
+    def read_custom_resource_definition(self, name, **kwargs):
         from types import SimpleNamespace as NS
         self.reads.append(name)
         if self.forbidden:
@@ -183,7 +183,8 @@ def test_capability_resources_probe_served_versions_and_channels():
     assert res["AIGatewayRoute"]["channel"] == "implementation"
     assert {"UDPRoute", "ReferenceGrant", "BackendTLSPolicy", "ListenerSet"} <= set(res)
     assert set(k8s.KIND_REGISTRY) <= set(res)
-    assert all(kw == {"limit": 1} for _, _, kw in api.calls)
+    assert all(kw == {"limit": 1, "_request_timeout": k8s.READ_TIMEOUT}
+               for _, _, kw in api.calls)
 
 
 def test_capabilities_read_installed_bundle_from_crds():
@@ -220,6 +221,21 @@ def test_capabilities_without_annotations_have_no_bundle():
     assert out["bundle"] is None
     gw = next(r for r in out["resources"] if r["kind"] == "Gateway")
     assert gw["installedChannel"] is None and gw["servedVersions"] == ["v1"] and gw["version"] == "v1"
+
+
+def test_installed_bundle_reports_the_majority_version():
+    # CRDs can update one at a time; the installed bundle is the version most CRDs carry
+    old = {"gateway.networking.k8s.io/bundle-version": "v1.5.0",
+           "gateway.networking.k8s.io/channel": "standard"}
+    new = {"gateway.networking.k8s.io/bundle-version": "v1.6.1",
+           "gateway.networking.k8s.io/channel": "experimental"}
+    crds = {
+        "gateways.gateway.networking.k8s.io": (new, [("v1", True)]),
+        "httproutes.gateway.networking.k8s.io": (new, [("v1", True)]),
+        "listenersets.gateway.networking.k8s.io": (old, [("v1", True)]),
+    }
+    out = probe_client(FakeCustomApi({("v1", "gateways")}), FakeApiext(crds)).capabilities()
+    assert out["bundle"] == {"version": "v1.6.1", "channel": "experimental"}
 
 
 def test_capabilities_fall_back_to_probing_when_crd_read_is_forbidden():

@@ -61,3 +61,12 @@ def test_csp_override(make):
     c = make.client({"CONTENT_SECURITY_POLICY": "default-src 'none'"})
     assert c.get("/").headers["content-security-policy"] == "default-src 'none'"
     assert c.get("/").headers["x-frame-options"] == "DENY"
+
+
+def test_api_cache_control_replaces_any_app_header():
+    from security import SecurityHeadersMiddleware
+    mw = SecurityHeadersMiddleware(lambda scope, receive, send: None)
+    out = mw._decorate([(b"cache-control", b"max-age=60")], "/api/overview")
+    assert [v for k, v in out if k == b"cache-control"] == [b"no-store"]
+    keep = mw._decorate([(b"cache-control", b"max-age=60")], "/app.js")
+    assert [v for k, v in keep if k == b"cache-control"] == [b"max-age=60"]

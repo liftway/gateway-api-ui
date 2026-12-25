@@ -33,6 +33,10 @@ WATCH_CACHE = {"resource_version": "0"}
 # (quorum) for this many seconds after an invalidation.
 EXACT_READS_AFTER_INVALIDATE = 10.0
 
+# Every read carries this timeout: the kubernetes client waits forever otherwise, and the
+# per-key singleflight queues every caller for that kind behind one hung call.
+READ_TIMEOUT = 30.0
+
 GROUP = "gateway.networking.k8s.io"
 AI_GROUP = "aigateway.envoyproxy.io"
 ENVOY_GW_GROUP = "gateway.envoyproxy.io"
@@ -424,8 +428,9 @@ class KubeClient:
 
     def _read_opts(self) -> dict:
         """Keyword arguments for a read LIST: the watch cache, or an exact read shortly
-        after an invalidation (see EXACT_READS_AFTER_INVALIDATE)."""
-        return {} if time.monotonic() < self._exact_until else WATCH_CACHE
+        after an invalidation (see EXACT_READS_AFTER_INVALIDATE), always time-bounded."""
+        return {**({} if time.monotonic() < self._exact_until else WATCH_CACHE),
+                "_request_timeout": READ_TIMEOUT}
 
     # ----- generic custom-object reader -----------------------------------
 
@@ -441,7 +446,7 @@ class KubeClient:
         rid = resource_id(group, plural)
         namespaced = plural not in CLUSTER_SCOPED and bool(namespace)
         scope = namespace if namespaced else CLUSTER_WIDE
-        opts = {"limit": 1} if probe else self._read_opts()
+        opts = {"limit": 1, "_request_timeout": READ_TIMEOUT} if probe else self._read_opts()
 
         for version in order:
             try:
@@ -463,7 +468,8 @@ class KubeClient:
                 raise
             self._resolved_version[plural] = version
             self.access.ok(rid, scope, version)
-            return resp.get("items", [])
+            # a malformed response may carry null for the list: treat it like "empty"
+            return resp.get("items") or []
         self._resolved_version[plural] = None
         self.access.absent(rid, scope)
         return []
@@ -498,11 +504,13 @@ class KubeClient:
                         fn = self.core.list_namespace if plural == "namespaces" \
                             else self.core.list_service_for_all_namespaces
                         self._read_core(rid, CLUSTER_WIDE,
-                                        lambda fn=fn: fn(limit=1, _preload_content=False))
+                                        lambda fn=fn: fn(limit=1, _preload_content=False,
+                                                         _request_timeout=READ_TIMEOUT))
                     elif group == "discovery.k8s.io":
                         self._read_core(rid, CLUSTER_WIDE, lambda: client.DiscoveryV1Api()
                                         .list_endpoint_slice_for_all_namespaces(
-                                            limit=1, _preload_content=False))
+                                            limit=1, _preload_content=False,
+                                            _request_timeout=READ_TIMEOUT))
                     else:
                         self._list_custom(group, _CRD_VERSIONS[(group, plural)], plural, None,
                                           probe=True)
@@ -581,7 +589,8 @@ class KubeClient:
         for version in versions:
             try:
                 # Never the watch cache here: the apiserver ignores limit for resourceVersion=0.
-                self.custom.list_cluster_custom_object(group, version, plural, limit=1)
+                self.custom.list_cluster_custom_object(group, version, plural, limit=1,
+                                                       _request_timeout=READ_TIMEOUT)
                 return version
             except ApiException as exc:
                 if exc.status in (404, 405):
@@ -596,7 +605,8 @@ class KubeClient:
 
         status: "ok", "absent" (404) or "unreadable" (403 or any other failure)."""
         try:
-            crd = self.apiext.read_custom_resource_definition(name)
+            # the GET sits under the capabilities singleflight key: bound it like every read
+            crd = self.apiext.read_custom_resource_definition(name, _request_timeout=READ_TIMEOUT)
         except ApiException as exc:
             return ("absent", [], {}) if exc.status == 404 else ("unreadable", None, {})
         except Exception:
@@ -710,8 +720,8 @@ class KubeClient:
         namespaces cannot be listed (no RBAC): callers must not treat None as "no labels"."""
         def _do() -> dict[str, dict[str, str]] | None:
             try:
-                items = self.core.list_namespace().items
-            except ApiException:
+                items = self.core.list_namespace(_request_timeout=READ_TIMEOUT).items
+            except Exception:  # RBAC refusal or a failed connection: labels stay unknown
                 return None
             return {ns.metadata.name: dict(ns.metadata.labels or {}) for ns in items}
         return self._cached("namespace-labels", _do)
@@ -734,9 +744,13 @@ class KubeClient:
             resp = self._read_core(resource_id("", "services"), namespace or CLUSTER_WIDE, call)
             if resp is None:
                 return out
-            for svc in json.loads(resp.data).get("items", []):
-                md = svc.get("metadata", {})
-                spec = svc.get("spec", {})
+            # parsed from raw JSON because the typed client rejects legitimate nulls;
+            # entries without identity cannot be a backend
+            for svc in json.loads(resp.data).get("items") or []:
+                md = svc.get("metadata") or {}
+                if not (md.get("name") and md.get("namespace")):
+                    continue
+                spec = svc.get("spec") or {}
                 ports = [
                     {"name": p.get("name"), "port": p.get("port"),
                      "protocol": p.get("protocol"), "targetPort": str(p.get("targetPort"))}
@@ -768,8 +782,8 @@ class KubeClient:
                                    namespace or CLUSTER_WIDE, call)
             if resp is None:
                 return counts
-            for sl in json.loads(resp.data).get("items", []):
-                md = sl.get("metadata", {})
+            for sl in json.loads(resp.data).get("items") or []:
+                md = sl.get("metadata") or {}
                 svc = (md.get("labels") or {}).get("kubernetes.io/service-name")
                 if not svc:
                     continue
@@ -786,7 +800,7 @@ class KubeClient:
     def server_version(self) -> str:
         def _do() -> str:
             try:
-                v = self.version_api.get_code()
+                v = self.version_api.get_code(_request_timeout=READ_TIMEOUT)
                 return f"{v.major}.{v.minor}".replace("+", "")
             except Exception:
                 return "unknown"

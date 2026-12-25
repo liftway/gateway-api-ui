@@ -2,8 +2,11 @@
 
 import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 
 import pytest
+import yaml
 from test_chart import CHART, kinds, render
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
@@ -14,12 +17,26 @@ SEP = ["metrics.separatePort=true"]
 
 
 def notes(*sets: str) -> str:
-    cmd = ["helm", "install", "t", str(CHART), "--dry-run=client"]
-    for s in sets:
-        cmd += ["--set", s]
-    proc = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
-    assert proc.returncode == 0, proc.stderr
-    return proc.stdout.split("NOTES:", 1)[1]
+    """Render NOTES.txt with `helm template`: since helm 3.19, `helm install --dry-run=client`
+    contacts the API server for capabilities, but the tests must run without a cluster. NOTES.txt
+    is only rendered by `helm install`, so a copy of the chart re-exposes it as a ConfigMap
+    whose data field carries the rendered text."""
+    with tempfile.TemporaryDirectory() as tmp:
+        chart = Path(tmp) / CHART.name
+        shutil.copytree(CHART, chart)
+        source = (chart / "templates" / "NOTES.txt").read_text()
+        (chart / "templates" / "NOTES.txt").unlink()
+        (chart / "templates" / "zz-notes-configmap.yaml").write_text(
+            '{{ define "gateway-api-ui.notes" }}' + source + "{{ end }}\n"
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: notes\ndata:\n"
+            '  notes: |\n{{ include "gateway-api-ui.notes" . | indent 4 }}\n')
+        cmd = ["helm", "template", "t", str(chart)]
+        for s in sets:
+            cmd += ["--set", s]
+        proc = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
+        assert proc.returncode == 0, proc.stderr
+        docs = [d for d in yaml.safe_load_all(proc.stdout) if d]
+        return next(d for d in docs if d["kind"] == "ConfigMap")["data"]["notes"]
 
 
 def pick(docs, kind):
@@ -136,6 +153,19 @@ def test_strict_is_inert_in_jwt_mode_and_without_auth():
 def test_strict_does_not_change_the_default_when_false():
     docs = render("auth.enabled=true", "networkPolicy.strict=false", PROXY)
     assert len(np_peers(docs)) == 2
+
+
+@pytest.mark.parametrize("sets", [
+    ["auth.enabled=true"],                    # header mode: policy rendered by default
+    ["networkPolicy.enabled=true"],           # no auth: policy forced on
+])
+def test_no_peer_left_fails_instead_of_admitting_everyone(sets):
+    # In the NetworkPolicy API an ingress rule with an empty 'from' matches ALL sources,
+    # so allowSameNamespace=false with empty networkPolicy.from would render a policy that
+    # restricts nothing (NOTES would claim it restricts to networkPolicy.from).
+    proc = render(*sets, "networkPolicy.allowSameNamespace=false", check=False)
+    assert proc.returncode != 0
+    assert "networkPolicy.from" in proc.stderr and "every" in proc.stderr
 
 
 # ---- NOTES.txt warnings ----

@@ -4,6 +4,38 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+Fixes found by a check of 2.4.0. The API is the same.
+
+### Security
+
+- The route form of the editor quotes every value it writes. A route with a line break in a hostname, a path
+  or a header could add its own fields, or a second object, to the YAML that a person with write access then
+  applied from the form.
+- The chart refuses `networkPolicy.allowSameNamespace=false` with an empty `networkPolicy.from`. Kubernetes
+  reads such a policy as "admit every source", the opposite of what was asked. **If you use this
+  combination, `helm upgrade` now stops with a message**: name the pods that may reach the dashboard in
+  `networkPolicy.from`, or remove the setting.
+- With write mode on, the ClusterRole no longer has the `patch` verb, which the dashboard never used.
+- A line break in the path of a refused cross-site request can no longer forge a line of the log.
+- A delete of an unsupported kind leaves an audit line, as an apply of one does.
+
+### Fixed
+
+- A token whose algorithm does not match its key is answered with 401. It was a 500.
+- One object with `spec`, `metadata` or a list set to `null` no longer breaks the pages and the API.
+- Reads of the Kubernetes API end after 30 seconds. One request without an answer blocked everyone who
+  waited for the same list.
+- The request tester and the conflict finder skip a route whose parent is a `Gateway` of another API group.
+- A listener that names the same Secret twice no longer makes Prometheus reject all metrics of the
+  dashboard.
+- Keyboard and screen reader: the closed menu on a phone is out of the tab order; the menu and the namespace
+  filter give the focus back when they close; the highlighted result of a search is announced; the "Updated"
+  text is not announced every second; the "Access denied" page takes the focus.
+- A long gateway or route name no longer makes the page wider than the screen; the sort buttons and the
+  access badge are at least 24px high.
+
 ## 2.4.0 - 2026-12-24
 
 An interface release: the look of the Liftway console 0.7 in both themes. No breaking changes and no

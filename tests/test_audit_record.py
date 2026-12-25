@@ -98,6 +98,22 @@ def test_denied_write_is_audited_with_new_fields(make, caplog):
     assert line["time"].endswith("Z")
 
 
+def test_delete_unsupported_kind_is_audited(make, caplog):
+    """Every write attempt is audit-logged (README). A delete of a kind outside the
+    write registry is rejected with 400 and must leave the same error line an
+    unsupported kind leaves on apply."""
+    c = make.client(HEADERS_ENV)
+    c.headers.update(OPERATOR)
+    with caplog.at_level(logging.INFO, logger="gateway-api-ui.audit"):
+        r = c.delete("/api/object", params={"kind": "Secret", "name": "s", "namespace": "team-a"})
+    assert r.status_code == 400 and r.json()["code"] == "unsupported_kind"
+    lines = audit_lines(caplog)
+    assert len(lines) == 1
+    assert lines[0]["verb"] == "delete" and lines[0]["kind"] == "Secret"
+    assert lines[0]["name"] == "s" and lines[0]["namespace"] == "team-a"
+    assert lines[0]["result"] == "error:invalid" and lines[0]["actor"] == "olga"
+
+
 def test_forwarded_for_several_entries_in_order(make, caplog):
     _, line = one_line(make, caplog, HEADERS_ENV,
                        {**OPERATOR, "X-Forwarded-For": "203.0.113.7, 10.0.0.1 ,  10.0.0.2"})
@@ -215,6 +231,19 @@ def test_request_id_in_csrf_block_log(make, caplog):
                                                       "X-Request-Id": "csrf-2"})
     assert any("blocked POST /api/apply" in r.message and "csrf-2" in r.message
                for r in caplog.records)
+
+
+def test_blocked_log_line_stays_on_one_line_with_a_forged_path(make, caplog):
+    # the path is caller-controlled and ASGI delivers it percent-decoded, so a %0A
+    # must not split the log line (a second line can imitate an audit entry)
+    c = make.client(HEADERS_ENV)
+    with caplog.at_level("WARNING", logger="gateway-api-ui"):
+        c.post("/api/apply%0A2026-12-24T00:00:00Z gateway-api-ui INFO audit {\"forged\":true}",
+               json=MANIFEST, headers={**OPERATOR, "Sec-Fetch-Site": "cross-site",
+                                       "X-Request-Id": "csrf-3"})
+    blocked = [r for r in caplog.records if "blocked" in r.message and "csrf-3" in r.message]
+    assert blocked, "expected the blocked-request log record"
+    assert all("\n" not in r.message for r in blocked)
 
 
 # ----- /api/me -----

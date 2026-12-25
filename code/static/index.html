@@ -89,16 +89,16 @@
     </div>
   </div>
 </aside>
-<div class="sidebar-scrim" x-show="sidebarOpen" x-cloak @click="sidebarOpen=false"></div>
+<div class="sidebar-scrim" x-show="sidebarOpen" x-cloak @click="closeSidebar()"></div>
 
 <!-- ===================== Main ===================== -->
 <div class="main" :class="drawer.open && docked() && 'panel-docked'">
   <header class="topbar">
-    <button class="ctl ctl-icon menu-btn" type="button" @click="openSidebar()" aria-label="Open menu" title="Open menu" aria-controls="sidebar" :aria-expanded="sidebarOpen"><span class="icon" style="--icon:url(/icons/menu.svg)" aria-hidden="true"></span></button>
+    <button class="ctl ctl-icon menu-btn" type="button" x-ref="menuBtn" @click="openSidebar()" aria-label="Open menu" title="Open menu" aria-controls="sidebar" :aria-expanded="sidebarOpen"><span class="icon" style="--icon:url(/icons/menu.svg)" aria-hidden="true"></span></button>
     <nav class="crumbs" aria-label="Breadcrumb">
       <span x-text="meta().group"></span>
       <span class="icon icon-sm" style="--icon:url(/icons/chevron-right.svg)" aria-hidden="true"></span>
-      <strong x-text="meta().title"></strong>
+      <strong x-text="meta().title" :title="meta().title"></strong>
     </nav>
     <div class="progress" x-show="loading" role="progressbar" aria-label="Loading"></div>
 
@@ -127,26 +127,27 @@
         <span class="icon" style="--icon:url(/icons/search.svg)" aria-hidden="true"></span><span>Search</span><kbd>⌘K</kbd>
       </button>
 
-      <div class="menu-anchor" @keydown.escape.stop="nsPicker.open=false" @click.outside="nsPicker.open=false">
-        <button class="ctl" type="button" @click="toggleNsPicker()" :aria-expanded="nsPicker.open" aria-haspopup="listbox" aria-label="Namespace filter">
+      <div class="menu-anchor" @keydown.escape.stop="closeNsPicker()" @click.outside="nsPicker.open=false">
+        <button class="ctl" type="button" x-ref="nsBtn" @click="toggleNsPicker()" :aria-expanded="nsPicker.open" aria-haspopup="listbox" aria-label="Namespace filter">
           <span class="icon" style="--icon:url(/icons/layers.svg)" aria-hidden="true"></span>
           <span class="ctl-text" x-text="namespace==='all' ? 'All namespaces' : namespace"></span>
           <span class="icon icon-sm" style="--icon:url(/icons/chevron-down.svg)" aria-hidden="true"></span>
         </button>
-        <div class="pop ns-pop" x-show="nsPicker.open" x-cloak role="listbox" aria-label="Namespaces"
+        <div class="pop ns-pop" x-show="nsPicker.open" x-cloak
              x-transition:enter="fade-enter" x-transition:enter-start="fade-from" x-transition:enter-end="fade-to">
           <div class="ns-search">
             <span class="icon icon-sm" style="--icon:url(/icons/search.svg)" aria-hidden="true"></span>
             <input x-ref="nsInput" x-model="nsPicker.q" @input="nsPicker.sel=0" placeholder="Filter namespaces…" aria-label="Filter namespaces"
+                   role="combobox" aria-expanded="true" aria-controls="ns-list" :aria-activedescendant="'ns-o-' + nsPicker.sel"
                    @keydown.arrow-down.prevent="nsMove(1)" @keydown.arrow-up.prevent="nsMove(-1)" @keydown.enter.prevent="nsEnter()" />
           </div>
-          <div class="ns-list">
-            <button class="ns-opt" type="button" role="option" :aria-selected="namespace==='all'" :class="[namespace==='all' && 'sel', nsPicker.sel===0 && 'active']" @click="nsSelect('all')" @mouseenter="nsPicker.sel=0">
+          <div class="ns-list" role="listbox" id="ns-list" aria-label="Namespaces">
+            <button class="ns-opt" type="button" role="option" id="ns-o-0" :aria-selected="namespace==='all'" :class="[namespace==='all' && 'sel', nsPicker.sel===0 && 'active']" @click="nsSelect('all')" @mouseenter="nsPicker.sel=0">
               <span class="icon icon-sm" style="--icon:url(/icons/globe.svg)" aria-hidden="true"></span> All namespaces
               <span class="check" x-show="namespace==='all'"><span class="icon icon-sm" style="--icon:url(/icons/check.svg)" aria-hidden="true"></span></span>
             </button>
             <template x-for="(ns,i) in nsResults()" :key="ns">
-              <button class="ns-opt" type="button" role="option" :aria-selected="namespace===ns" :class="[namespace===ns && 'sel', nsPicker.sel===i+1 && 'active']" @click="nsSelect(ns)" @mouseenter="nsPicker.sel=i+1">
+              <button class="ns-opt" type="button" role="option" :id="'ns-o-' + (i + 1)" :aria-selected="namespace===ns" :class="[namespace===ns && 'sel', nsPicker.sel===i+1 && 'active']" @click="nsSelect(ns)" @mouseenter="nsPicker.sel=i+1">
                 <span class="mono" x-text="ns"></span>
                 <span class="check" x-show="namespace===ns"><span class="icon icon-sm" style="--icon:url(/icons/check.svg)" aria-hidden="true"></span></span>
               </button>
@@ -172,7 +173,7 @@
         </div>
       </div>
 
-      <span class="fresh hide-sm" role="status" :title="updatedExact()" x-text="updatedLabel()"></span>
+      <span class="sr-only" role="status" x-text="updatedExact()"></span><span class="fresh hide-sm" :title="updatedExact()" x-text="updatedLabel()"></span>
 
       <button class="ctl ctl-icon" type="button" :class="loading && 'spinning'" @click="reload(true)" title="Refresh now" aria-label="Refresh now"><span class="icon" style="--icon:url(/icons/refresh-cw.svg)" aria-hidden="true"></span></button>
       <button class="ctl ctl-icon" type="button" @click="toggleTheme()" :title="dark ? 'Switch to light theme' : 'Switch to dark theme'" :aria-label="dark ? 'Switch to light theme' : 'Switch to dark theme'">
@@ -1170,7 +1171,7 @@
 
 <!-- ===================== Access denied ===================== -->
 <div class="dialog-scrim center" x-show="accessDenied()" x-cloak style="z-index:90;background:var(--bg)">
-  <div class="dialog narrow denied-card" role="alertdialog" aria-modal="true" aria-labelledby="denied-h">
+  <div class="dialog narrow denied-card" role="alertdialog" aria-modal="true" aria-labelledby="denied-h" @keydown.tab="trapTab($event)">
     <div class="confirm-icon"><span class="icon icon-lg" style="--icon:url(/icons/shield-x.svg)" aria-hidden="true"></span></div>
     <h2 id="denied-h" style="font-size:1.25rem;font-weight:605;letter-spacing:-.028em">Access denied</h2>
     <p style="margin:0">You are signed in, but your account is not in a group that is allowed to use this dashboard.</p>
@@ -1189,7 +1190,7 @@
       <div class="eyebrow" style="margin-bottom:.5rem">Allowed groups</div>
       <div class="row-wrap"><template x-for="g in me.allowedGroups" :key="g"><span class="tag accent" x-text="g"></span></template></div>
     </div>
-    <button class="btn btn-primary" type="button" @click="logout()"><span class="icon" style="--icon:url(/icons/log-out.svg)" aria-hidden="true"></span>Sign out</button>
+    <button class="btn btn-primary" type="button" x-ref="deniedBtn" @click="logout()"><span class="icon" style="--icon:url(/icons/log-out.svg)" aria-hidden="true"></span>Sign out</button>
   </div>
 </div>
 
@@ -1456,12 +1457,12 @@
       <input x-ref="paletteInput" x-model="palette.q" @input="palette.sel=0"
              @keydown.arrow-down.prevent="paletteMove(1)" @keydown.arrow-up.prevent="paletteMove(-1)"
              @keydown.enter.prevent="paletteEnter()" @keydown.escape.prevent="closePalette()"
-             placeholder="Search gateways, routes, policies in all namespaces…" aria-label="Search everything" role="combobox" aria-expanded="true" aria-controls="palette-list" autocomplete="off" />
+             placeholder="Search gateways, routes, policies in all namespaces…" aria-label="Search everything" role="combobox" aria-expanded="true" aria-controls="palette-list" :aria-activedescendant="paletteResults().length ? 'pal-' + palette.sel : null" autocomplete="off" />
       <kbd>esc</kbd>
     </div>
     <div class="palette-list" id="palette-list" role="listbox" aria-label="Results">
       <template x-for="(r,i) in paletteResults()" :key="r.kind+r.namespace+r.name">
-        <div class="palette-item" role="option" :aria-selected="i===palette.sel" :class="i===palette.sel && 'sel'" @click="paletteOpen(r)" @mouseenter="palette.sel=i">
+        <div class="palette-item" role="option" :id="'pal-' + i" :aria-selected="i===palette.sel" :class="i===palette.sel && 'sel'" @click="paletteOpen(r)" @mouseenter="palette.sel=i">
           <span class="hs" :data-h="r.health" aria-hidden="true"></span>
           <span class="icon" :style="'--icon:url(/icons/'+(kindIcon(r.kind))+'.svg)'" aria-hidden="true"></span>
           <div style="flex:1;min-width:0">

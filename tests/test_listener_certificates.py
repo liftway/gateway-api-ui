@@ -530,7 +530,8 @@ def test_certificates_are_listed_through_the_cached_recorded_path():
     assert state == "ok" and len(items) == 1
     # a LIST of cert-manager.io/v1 certificates from the watch cache, like every other CRD
     assert k.custom.calls == [("list_cluster_custom_object",
-                               ("cert-manager.io", "v1", "certificates"), {"resource_version": "0"})]
+                               ("cert-manager.io", "v1", "certificates"),
+                               {"resource_version": "0", "_request_timeout": k8s.READ_TIMEOUT})]
     rid = k8s.resource_id("cert-manager.io", "certificates")
     r = next(i for i in k.access.report()["items"] if i["resource"] == rid)
     assert r["state"] == "ok" and r["version"] == "v1"
@@ -625,6 +626,24 @@ def test_metric_values(make):
                       (NS, "edge", "b", "old-tls"): -90.0}      # negative once expired; none for "nobody"
     assert fam.type == "gauge"
     assert fam.samples[0].name == "gatewayapi_listener_certificate_expiry_seconds"
+
+
+def test_a_repeated_certificate_ref_emits_one_series_not_two(make):
+    # The API server accepts the same Secret twice in one listener's certificateRefs; two entries
+    # share one label set, and a scrape carrying a duplicate series is rejected by Prometheus as a
+    # whole, which would silence every metric for that target, not only the certificates.
+    values, fam = scrape(make, [gateway(listeners=[https_listener(refs=["web-tls", "web-tls"])])],
+                         [certificate()])
+    assert len(fam.samples) == 1
+    assert values == {(NS, "edge", "https", "web-tls"): 60 * 86400.0}
+
+
+def test_a_certificate_without_expiry_hides_no_sibling_series(make):
+    # cert-manager can report Ready without a notAfter; that entry has no number, but a sibling
+    # certificate with a known expiry must still be scraped, also when it is listed after it.
+    values, fam = scrape(make, [gateway(listeners=[https_listener(refs=["no-exp-tls", "web-tls"])])],
+                         [certificate(name="noexp", sname="no-exp-tls", left=None), certificate()])
+    assert values == {(NS, "edge", "https", "web-tls"): 60 * 86400.0} and len(fam.samples) == 1
 
 
 def test_metric_has_no_series_when_nothing_is_known(make):

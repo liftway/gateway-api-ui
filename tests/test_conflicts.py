@@ -164,6 +164,29 @@ def test_routes_not_attached_are_ignored():
     assert analyze([a, b, wrong_parent], gws)["findings"] == []
 
 
+def test_route_of_a_foreign_parent_group_is_not_attached():
+    # ParentRef.group defaults to gateway.networking.k8s.io; an explicit other group names
+    # a "Gateway" of a different API group, which is not this Gateway, so the route must
+    # not take part in the checks of this listener.
+    def with_group(name, group, created):
+        pref = {"name": "gw", "namespace": "infra"}
+        if group is not None:
+            pref["group"] = group
+        return model.route_view({
+            "metadata": {"name": name, "namespace": "infra", "creationTimestamp": created},
+            "spec": {"parentRefs": [pref], "hostnames": HOST,
+                     "rules": [{"matches": [{"path": {"type": "PathPrefix", "value": "/x"}}],
+                                "backendRefs": [{"name": "svc", "port": 80}]}]},
+        }, "http")
+
+    foreign = with_group("a", "example.com", OLD)
+    core = with_group("b", "gateway.networking.k8s.io", NEW)
+    assert analyze([foreign, core])["findings"] == []
+    (f,) = find(analyze([with_group("c", "gateway.networking.k8s.io", OLD),
+                         with_group("d", "gateway.networking.k8s.io", NEW)]), "identical_match")
+    assert {o["role"]: o["name"] for o in f["objects"]} == {"winner": "c", "loser": "d"}
+
+
 def test_regex_identical_text_is_reported_flagged_approximate_but_never_shadowed():
     rx = rule("/a.*", ptype="RegularExpression")
     a = http_route("a", [rx], hostnames=HOST, created=OLD)
@@ -322,6 +345,13 @@ def test_protocol_conflict_on_one_port():
 def test_https_and_tls_may_share_a_port():
     g = gw_raw([listener("a", 443, "HTTPS", "a.example.com"), listener("b", 443, "TLS", "b.example.com")])
     assert cf.analyze([g], [])["findings"] == []
+
+
+def test_l4_listeners_on_one_port_conflict_even_with_distinct_hostnames():
+    # TCP/UDP listeners have no hostname: the port alone must be unique on a Gateway
+    g = gw_raw([listener("a", 9000, "TCP", "a.example.com"), listener("b", 9000, "TCP", "b.example.com")])
+    (f,) = find(cf.analyze([g], []), "listener_overlap")
+    assert f["conflict"] is True and f["reason"] == "HostnameConflict"
 
 
 def test_overlapping_hostnames_are_an_overlap_not_a_conflict():
