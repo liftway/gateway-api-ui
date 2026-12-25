@@ -918,6 +918,9 @@ def create_app(settings: Settings | None = None,
         require_write(request, "delete", kind, namespace, name)
         k = kube()
         if kind not in KIND_REGISTRY:
+            # Every write attempt is audit-logged (README); apply records an
+            # unsupported kind the same way, so delete must not stay silent.
+            audit(request, "delete", kind, namespace, name, "error:invalid")
             raise ApiError(400, "unsupported kind", "unsupported_kind")
         try:
             k.delete_object(kind, name, _ns(namespace))

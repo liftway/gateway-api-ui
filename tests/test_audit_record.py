@@ -98,6 +98,22 @@ def test_denied_write_is_audited_with_new_fields(make, caplog):
     assert line["time"].endswith("Z")
 
 
+def test_delete_unsupported_kind_is_audited(make, caplog):
+    """Every write attempt is audit-logged (README). A delete of a kind outside the
+    write registry is rejected with 400 and must leave the same error line an
+    unsupported kind leaves on apply."""
+    c = make.client(HEADERS_ENV)
+    c.headers.update(OPERATOR)
+    with caplog.at_level(logging.INFO, logger="gateway-api-ui.audit"):
+        r = c.delete("/api/object", params={"kind": "Secret", "name": "s", "namespace": "team-a"})
+    assert r.status_code == 400 and r.json()["code"] == "unsupported_kind"
+    lines = audit_lines(caplog)
+    assert len(lines) == 1
+    assert lines[0]["verb"] == "delete" and lines[0]["kind"] == "Secret"
+    assert lines[0]["name"] == "s" and lines[0]["namespace"] == "team-a"
+    assert lines[0]["result"] == "error:invalid" and lines[0]["actor"] == "olga"
+
+
 def test_forwarded_for_several_entries_in_order(make, caplog):
     _, line = one_line(make, caplog, HEADERS_ENV,
                        {**OPERATOR, "X-Forwarded-For": "203.0.113.7, 10.0.0.1 ,  10.0.0.2"})
