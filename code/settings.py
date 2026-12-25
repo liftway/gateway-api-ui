@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 from auth import AuthConfig, ConfigError, env_bool, env_csv
 from certs import DEFAULT_WARN_DAYS, MAX_WARN_DAYS, MIN_WARN_DAYS
+from visibility import VisibilityConfig
 
 log = logging.getLogger("gateway-api-ui")
 
@@ -81,6 +82,7 @@ class Settings:
     metrics_port: int = 0
     cert_warn_days: int = DEFAULT_WARN_DAYS
     bundle_file: str | None = None
+    visibility: VisibilityConfig = field(default_factory=VisibilityConfig)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -89,8 +91,17 @@ class Settings:
         if bundle_file and env_bool(env.get("WRITE_ENABLED")):
             raise ConfigError("BUNDLE_FILE opens a read-only diagnostics bundle "
                               "and cannot be combined with WRITE_ENABLED.")
+        auth = AuthConfig.from_env(env)
+        visibility = VisibilityConfig.from_env(env)
+        # A per-user mode without a verified identity would either leak or lock out:
+        # refuse to start instead (VisibilityConfig.from_env already validated its own values).
+        visibility.validate(auth)
+        if bundle_file and visibility.per_user:
+            raise ConfigError(f"AUTH_VISIBILITY={visibility.mode} cannot be combined with BUNDLE_FILE: "
+                              "a bundle has no cluster that could say who may see what.")
         return cls(
-            auth=AuthConfig.from_env(env),
+            auth=auth,
+            visibility=visibility,
             cache_ttl=float(env.get("CACHE_TTL_SECONDS") or "5"),
             write_enabled=env_bool(env.get("WRITE_ENABLED")),
             write_allow_unauthenticated=env_bool(env.get("WRITE_ALLOW_UNAUTHENTICATED")),
@@ -136,4 +147,5 @@ class Settings:
                 "be denied with 403.")
         if not a.enabled and not self.write_enabled:
             log.info("authentication is disabled; the app is open to anyone who can reach it")
+        out.extend(self.visibility.startup_warnings())
         return out
