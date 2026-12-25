@@ -408,6 +408,7 @@ def build(kube, *, namespace: str, gateway: str | None = None, redact: bool = Tr
     per_kind = Counter(kind for kind, _o in cleaned)
     manifest = {
         "kind": "gateway-api-ui diagnostics bundle",
+        "formatVersion": 1,
         "dashboardVersion": DASHBOARD_VERSION,
         "kubernetesVersion": kube.server_version(),
         "generatedAt": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
