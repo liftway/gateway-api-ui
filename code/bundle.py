@@ -120,7 +120,10 @@ class Redactor:
         self._table: dict[tuple[str, str], str] = {}
         self._count: Counter = Counter()
         words = "|".join(re.escape(n) for n in sorted(namespaces, key=lambda n: (-len(n), n)))
-        base = rf"(?P<mail>{_MAIL})|(?P<host>{_HOST})|(?P<v4>{_IPV4})|(?P<v6>{_IPV6})"
+        # the standard namespace label is a field name: it must match first and be
+        # kept whole, or the host rule would mangle `metadata.name` behind the slash
+        nslabel = rf"(?P<nslabel>(?<![a-z0-9_-]){re.escape(_NAMESPACE_LABEL)}(?![a-z0-9_-]))"
+        base = rf"{nslabel}|(?P<mail>{_MAIL})|(?P<host>{_HOST})|(?P<v4>{_IPV4})|(?P<v6>{_IPV6})"
         self._keys = re.compile(base, re.IGNORECASE)
         # namespaces are lower case; `Gateway` is a kind even when a namespace is `gateway`
         self._values = re.compile(
@@ -145,6 +148,8 @@ class Redactor:
 
     def _replace(self, m: re.Match) -> str:
         family, text, rest = m.lastgroup, m.group(0), ""
+        if family == "nslabel":    # a field name, not a host: keep it as it is
+            return text
         if family == "v6":
             length = _ipv6_length(text)
             if not length:
