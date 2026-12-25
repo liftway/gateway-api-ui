@@ -100,7 +100,8 @@ auth:
   enabled: false
   mode: headers
   # Groups allowed to use the dashboard. Empty list = any authenticated user.
-  # Leading "/" and case are ignored.
+  # Leading "/" and ASCII case are ignored; a look-alike Unicode character does not
+  # match.
   allowedGroups: []
     # - gateway-viewers
   # Groups allowed to create / replace / delete objects (only used with
@@ -167,6 +168,7 @@ auth:
   #       - team-b
   #     /tenant-support:
   #       - matchLabels: {tenant: support}
+  # Names match case-insensitively (ASCII only) and ignore a leading /.
   visibilityStaticGroups: {}
 
 # Restricts which pods may reach the dashboard's Service directly.

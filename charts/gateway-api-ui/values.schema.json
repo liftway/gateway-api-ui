@@ -162,7 +162,7 @@
         "visibilityGroupsPrefix": {"type": "string"},
         "visibilityCacheSeconds": {"type": ["number", "string"], "pattern": "^[0-9]+([.][0-9]+)?$"},
         "visibilityStaticGroups": {
-          "description": "Group name -> namespace names and label selector objects; the app checks the entries at the start.",
+          "description": "Group name -> namespace names and label selector objects; the app checks the entries at the start. Names match case-insensitively (ASCII only) and ignore a leading /.",
           "type": "object",
           "additionalProperties": {
             "type": "array",

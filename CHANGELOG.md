@@ -31,6 +31,15 @@ All notable changes to this project are documented here. The format follows
   still counts the whole cluster. The chart value `auth.visibility` renders the needed
   `subjectaccessreviews` `create` rule only in `access-review` mode.
 
+### Security
+
+- The allow-list and the write groups (`AUTH_ALLOWED_GROUPS`, `AUTH_WRITE_GROUPS`) matched group names
+  after a full Unicode case fold, so a token group spelled with a look-alike character (the Kelvin sign
+  U+212A for a plain `k`) counted as the configured group. Only a user who can choose the name of a group
+  in the identity provider could use this, and only with `AUTH_MODE=jwt`. Names now match without regard
+  to the case of ASCII letters only. A configured name with other letters, for example Cyrillic, must now
+  be written in the case the token carries.
+
 ## 2.5.0 - 2026-12-25
 
 ### Added

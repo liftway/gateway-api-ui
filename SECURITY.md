@@ -86,6 +86,26 @@ treated as untrusted input:
   bundle carries placeholders, an unredacted one carries real names, hostnames and addresses — handle
   both like the data they hold.
 
+### Per-user namespace visibility
+
+For `AUTH_VISIBILITY=access-review` and `static`, a user must not learn, in any response, the names
+or contents of objects in namespaces outside their answer. The guarantees behind that sentence:
+
+- Lists, counts, the graph, the tester and conflict findings are filtered per user; a hidden object
+  answers `404`, the same as one that does not exist. Responses carry no hidden names, and a
+  placeholder where a hidden name would appear.
+- The `truncated` count of the conflict analysis covers only findings cut on Gateways the user can
+  see; the whole-cluster number would report activity in hidden namespaces.
+- A diagnostics bundle for a namespace the user cannot see is identical to one for a namespace that
+  does not exist, so exports are no existence oracle.
+- Group names — in the allow-list, the write groups and the static map — match ASCII
+  case-insensitively and ignore a leading `/`; a token group spelled with a Unicode look-alike
+  character does not match a configured name, so it cannot pass a gate or receive namespaces.
+
+Two coarse side channels are inherent to the design and accepted, not hidden: the response time of
+the whole-cluster conflict analysis grows with the cluster, not only with what the user can see, and
+`/metrics` reports whole-cluster counts (no names) for Prometheus. Both are documented in the README.
+
 Out of scope:
 
 - vulnerabilities in third-party software that are not caused by how this project uses it (report
