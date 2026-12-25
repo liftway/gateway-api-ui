@@ -1,6 +1,6 @@
 {{- if .Values.rbac.create -}}
 {{- $verbs := list "get" "list" "watch" -}}
-{{- if .Values.write.enabled -}}{{- $verbs = list "get" "list" "watch" "create" "update" "patch" "delete" -}}{{- end -}}
+{{- if .Values.write.enabled -}}{{- $verbs = list "get" "list" "watch" "create" "update" "delete" -}}{{- end -}}
 # Gateway API objects get {{ if .Values.write.enabled }}read-write{{ else }}read-only{{ end }} verbs;
 # core/discovery lookups stay read-only. Write verbs are added only when write.enabled.
 apiVersion: rbac.authorization.k8s.io/v1

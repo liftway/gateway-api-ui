@@ -70,6 +70,8 @@ def test_write_with_auth_renders_write_verbs_and_groups():
     assert e["WRITE_ENABLED"] == "true" and e["AUTH_WRITE_GROUPS"] == "ops,admins"
     rbac = next(d for d in docs if d["kind"] == "ClusterRole")
     assert "delete" in rbac["rules"][0]["verbs"]
+    # the app only POSTs (create), PUTs (replace) and DELETEs: no patch anywhere in code/
+    assert rbac["rules"][0]["verbs"] == ["get", "list", "watch", "create", "update", "delete"]
 
 
 def test_header_mode_renders_network_policy_by_default():

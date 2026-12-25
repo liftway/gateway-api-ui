@@ -14,7 +14,7 @@ metadata:
   name: gateway-api-ui-readonly
 rules:
   # For WRITE_ENABLED=true (see the authentication requirements in deployment.yaml), add
-  # "create","update","patch","delete" to the verbs of the Gateway API + policy rules
+  # "create","update","delete" to the verbs of the Gateway API + policy rules
   # below (leave core/discovery read-only).
   - apiGroups: ["gateway.networking.k8s.io"]
     resources:

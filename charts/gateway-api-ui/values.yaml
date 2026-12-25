@@ -58,7 +58,7 @@ config:
 
 # Write mode (create / edit / delete Gateway API objects from the UI). OFF by
 # default - the dashboard is read-only. Enabling this grants the ClusterRole the
-# write verbs (create/update/patch/delete) on Gateway API + policy resources.
+# write verbs (create/update/delete) on Gateway API + policy resources.
 # It requires authentication (auth.enabled) and at least one auth.writeGroups
 # entry; rendering fails otherwise.
 write:
