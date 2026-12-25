@@ -98,7 +98,7 @@
     <nav class="crumbs" aria-label="Breadcrumb">
       <span x-text="meta().group"></span>
       <span class="icon icon-sm" style="--icon:url(/icons/chevron-right.svg)" aria-hidden="true"></span>
-      <strong x-text="meta().title"></strong>
+      <strong x-text="meta().title" :title="meta().title"></strong>
     </nav>
     <div class="progress" x-show="loading" role="progressbar" aria-label="Loading"></div>
 

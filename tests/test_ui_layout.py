@@ -55,3 +55,11 @@ def test_header_badge_button_meets_the_24px_target_minimum():
     # The root font is scaled to 93.334%, so the 24px target minimum must be pinned in px.
     m = re.search(r"min-height:\s*([\d.]+)px", _rule(CSS, ".badge-btn"))
     assert m and float(m.group(1)) >= 24, "badge button measured 21px tall"
+
+
+def test_breadcrumb_title_carries_a_tooltip_when_truncated():
+    # In authenticated mode the topbar leaves the crumb ~17px at 1024px: the title is cut
+    # with no way to read it (app convention for cut text: a title attribute).
+    crumb = re.search(r'<strong x-text="meta\(\)\.title"[^>]*>', HTML)
+    assert crumb, "breadcrumb strong not found"
+    assert ":title=" in crumb.group(0), "truncated crumb needs a title tooltip"
