@@ -282,6 +282,27 @@ docker run --rm -p 8000:8000 -v "$HOME/.kube:/home/appuser/.kube:ro" \
 Mounting a kubeconfig gives the container your credentials; prefer a read-only kubeconfig for a
 dedicated ServiceAccount.
 
+### Open a diagnostics bundle
+
+Someone sent you a bundle (`Download diagnostics`) but has no way to show you the cluster? Start the
+dashboard on the file instead. It then serves the views of the export moment and never talks to a
+cluster — no kubeconfig, no ServiceAccount, no network:
+
+```bash
+docker run --rm --network none -p 127.0.0.1:8000:8000 \
+  -v "$PWD/diag-team-a.zip:/data/bundle.zip:ro" \
+  -e BUNDLE_FILE=/data/bundle.zip \
+  ghcr.io/liftway/gateway-api-ui:2.5.0
+# open http://127.0.0.1:8000
+```
+
+From a checkout, `make open-bundle FILE=diag-team-a.zip` does the same. The top of every page shows
+what you are looking at: the scope, the export time, the dashboard version that made it and whether
+it was redacted. Views answer from the bundle only: what the export did not hold says "not in this
+bundle" (Services' details, live metrics, current ages) instead of pretending the cluster is empty,
+Prometheus panels stay off, and there are no write or export buttons. A file that is not a
+well-formed bundle stops the start with one sentence.
+
 ## Configuration
 
 Everything is configured with environment variables. The Helm chart exposes the same settings
@@ -336,6 +357,12 @@ as values (right-hand column of each table).
 |---|---|---|---|
 | `WRITE_ENABLED` | `false` | `write.enabled` | allow create, replace and delete (the chart also adds the write verbs to the ClusterRole) |
 | `WRITE_ALLOW_UNAUTHENTICATED` | `false` | `write.allowUnauthenticated` | allow write mode when `AUTH_ENABLED=false`. Without it, `WRITE_ENABLED=true` has no effect and a warning is logged |
+
+### Diagnostics bundle (no cluster)
+
+| Variable | Default | Chart value | Purpose |
+|---|---|---|---|
+| `BUNDLE_FILE` | empty | | path to a bundle ZIP to open instead of a cluster, see [Open a diagnostics bundle](#open-a-diagnostics-bundle). The app refuses to start when it is combined with `WRITE_ENABLED` (a bundle is read-only by definition) and answers export and metrics endpoints with `400` |
 
 ### Prometheus (optional)
 
@@ -669,7 +696,7 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 | Endpoint | Returns |
 |---|---|
 | `GET /api/me` | identity, `allowed`, `canWrite`, logout path; `allowedGroups` is empty for callers who are not signed in |
-| `GET /api/context` | connection mode, context, Kubernetes version, effective write state |
+| `GET /api/context` | connection mode, context, Kubernetes version, effective write state; with `BUNDLE_FILE` set, `bundle` (scope, exportedAt, dashboardVersion, redacted, skipped count) and `metricsEnabled: false` |
 | `GET /api/overview`, `/api/graph` | overview and topology (optional `namespace`) |
 | `GET /api/routes`, `/api/gateways`, `/api/gatewayclasses`, `/api/policies` | filterable, sortable lists, see below |
 | `GET /api/gateways` (certificates) | each listener that terminates TLS carries `certificates`, one entry per `certificateRef`: `state`, `health`, `issues`, `secret`, `certificate`, `names`, `issuer`, `notBefore`, `notAfter`, `secondsLeft`, `daysLeft`, `ready`, `covered` and a `message`. The Gateway carries `certHealth` and `certExpiry` (the nearest expiry, or why it is unknown). Additive: the Gateway's `health` is unchanged |
@@ -677,7 +704,7 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 | `GET /api/capabilities` | what the cluster serves: `bundle` (installed Gateway API version and channel, read from the CRD annotations; `null` when the CRDs cannot be read), `upstreamRelease` (the release the `channel` field refers to, currently v1.7.0), and per kind `version` (first served version found by probing, `null` when the CRD is missing or unreadable), `servedVersions` and `installedChannel` (from the CRD; `null` when unreadable), `channel` (`standard` for Gateway API kinds in the upstream release, `implementation` for Envoy Gateway / AI Gateway kinds); plus each GatewayClass's `supportedFeatures` |
 | `GET /api/related?kind=&name=&namespace=` | neighbours with health. A backend carries a `note` when its state is "Service not found" (health `error`) or "Services could not be listed" (health `unknown`) |
 | `GET /api/diagnostics` | per resource the dashboard lists: `state` (`ok`, `absent`, `forbidden`, `error`, `unknown`), `version` (served version, `null` if absent), `listAllowed` (`true`, `false`, or `null` when unknown), `lastSuccess`, `lastError` (`class`, HTTP `status`, time), `failingScopes`, and for a forbidden resource `rule` / `ruleYaml`; plus `summary` and `missingRulesYaml`, the rules to add to the ClusterRole. Probes with a one-item read, cached for `CACHE_TTL_SECONDS`. Same access as the other read endpoints |
-| `GET /api/diagnostics?namespace=&redact=` | a diagnostics bundle for one namespace (or `?gateway=namespace/name` for one gateway) as one downloadable ZIP, see [Diagnostics bundles](#diagnostics-bundles). Exactly one of `namespace` and `gateway` is required; `redact` defaults to `true`. A scope that does not fit the limits is refused with `413` and a sentence that says how to narrow it. Exports are audit-logged like writes |
+| `GET /api/diagnostics?namespace=&redact=` | a diagnostics bundle for one namespace (or `?gateway=namespace/name` for one gateway) as one downloadable ZIP, see [Diagnostics bundles](#diagnostics-bundles). Exactly one of `namespace` and `gateway` is required; `redact` defaults to `true`. A scope that does not fit the limits is refused with `413` and a sentence that says how to narrow it. Exports are audit-logged like writes. Without `namespace` or `gateway` the endpoint returns the access ledger below. In bundle mode every export request is refused with `400` (`code: bundle_read_only`) and the ledger answers from the export moment |
 | `GET /api/trace?host=&path=&method=&scheme=&port=&header=Name:Value` | the request tester: every Gateway, listener and route considered with its verdict and reason, the winning rule, its backends (weight, share, ready endpoints) and the policies in effect, see below |
 | `GET /api/conflicts?namespace=&type=` | conflicting and shadowed routes and overlapping listeners (findings with both objects, a stable `id` and the winner), see below. The same findings are folded into `/api/overview` (`problems`, `conflicts`), `/api/routes` (a `conflicts` count per route) and `/api/object` (`conflicts` for routes and Gateways) |
 | `GET /api/metrics/routes`, `/api/metrics/route`, `/api/metrics/check` | Prometheus-backed route metrics and diagnostics |
@@ -793,6 +820,28 @@ stay as well. Read the bundle before you send it to anyone.
 
 A bundle holds at most 400 objects and 16 MiB; a bigger scope is refused with `413`. Every export is
 in the audit log: who, which scope, redacted or not, size.
+
+#### Opening a bundle
+
+The same image opens a bundle without a cluster: start it with `BUNDLE_FILE=/path/bundle.zip` (see
+[Open a diagnostics bundle](#open-a-diagnostics-bundle)). The dashboard then serves every read view
+from the archive and shows a banner with scope, export time, dashboard version and redaction state.
+
+- The archive is read as untrusted input: before anything is unpacked, the reader checks the file
+  size (32 MiB), the entry count (500), each entry's unpacked size (16 MiB), the total (24 MiB) and
+  the compression ratio against a zip bomb; entries must have the exact export names, without path
+  parts, duplicates, encryption or links. YAML is parsed without anchors and aliases. A file that
+  fails any check stops the start with one sentence, never a traceback.
+- `formatVersion` in `manifest.json` must not be newer than this dashboard understands (version 1
+  today); an older archive without the field still opens. A newer format is refused with a hint to
+  update the dashboard.
+- Objects the dashboard does not know (a newer kind, or a renamed resource) are skipped and counted
+  in the banner data (`/api/context`, field `skipped`); the rest of the bundle still opens.
+- The bundle holds the truth of the export moment: health, certificate expiry and ages are judged at
+  the export time, and what was not exported (Services' specs, namespace labels, live metrics) says
+  so instead of showing an empty cluster.
+- The bundle mode never builds a Kubernetes client, so opening a file cannot reach a cluster; write
+  endpoints refuse every request and `BUNDLE_FILE` together with `WRITE_ENABLED` refuses to start.
 
 ## Troubleshooting
 

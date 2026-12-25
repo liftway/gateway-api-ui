@@ -771,7 +771,8 @@ def _match_summary(spec: dict, grpc: bool) -> str:
 # Outcome details: backends and policies
 # ---------------------------------------------------------------------------
 
-def _backends(rule: dict, route_ns: str, services: dict[str, dict], endpoints: dict[str, int]) -> list[dict]:
+def _backends(rule: dict, route_ns: str, services: dict[str, dict], endpoints: dict[str, int],
+              ports_known: bool = True) -> list[dict]:
     refs = rule.get("backendRefs") or []
     total = sum(max(b.get("weight") if b.get("weight") is not None else 1, 0) for b in refs)
     out = []
@@ -788,17 +789,31 @@ def _backends(rule: dict, route_ns: str, services: dict[str, dict], endpoints: d
                 notes.append("Service not found")
             else:
                 ports = {p.get("port") for p in svc.get("ports") or []}
-                if b.get("port") not in ports:
+                if b.get("port") in ports:
+                    # the Service exposes the port; the endpoints say how healthy it is
+                    if ready is None:
+                        health = "warn"
+                        notes.append("no EndpointSlice found")
+                    elif ready == 0:
+                        health = "error"
+                        notes.append("no ready endpoints")
+                    else:
+                        health = "ok"
+                elif ports_known:
+                    health = "error"
                     notes.append(f"Service does not expose port {b.get('port')}")
-                    health = "error"
-                elif ready is None:
-                    health = "warn"
-                    notes.append("no EndpointSlice found")
-                elif ready == 0:
-                    health = "error"
-                    notes.append("no ready endpoints")
                 else:
-                    health = "ok"
+                    # a diagnostics bundle names the Service but holds no port list: the
+                    # port cannot be judged here, and must not look like a defect. The
+                    # exported endpoints (if any were seen) stand in for the health.
+                    notes.append("the bundle does not hold the Service's ports")
+                    if ready is None:
+                        health = "unknown"
+                    elif ready <= 0:
+                        health = "error"
+                        notes.append("no ready endpoints were exported for this Service")
+                    else:
+                        health = "ok"
         else:
             notes.append(f"{b.get('kind')} backend: not resolved by the dashboard")
         if w == 0:
@@ -854,7 +869,8 @@ def trace(req: Request, gateways: list[dict], routes: list[dict], *,
           services: dict[str, dict] | None = None,
           endpoints: dict[str, int] | None = None,
           policies: Iterable[dict] = (),
-          engine: RegexEngine = evaluate_regexes) -> dict:
+          engine: RegexEngine = evaluate_regexes,
+          ports_known: bool = True) -> dict:
     """Judge `req` against every Gateway, listener and route. Never touches the network.
 
     Returns the verdict of every listener and route per Gateway and, where a rule matched,
@@ -982,7 +998,8 @@ def trace(req: Request, gateways: list[dict], routes: list[dict], *,
             win = cand_list[0]
             labels = _GRPC_LABELS if win.route.get("routeType") == "grpc" else _HTTP_LABELS
             rule = (win.route.get("rules") or [])[win.rule]
-            backends = _backends(rule, win.route.get("namespace"), services, endpoints)
+            backends = _backends(rule, win.route.get("namespace"), services, endpoints,
+                                 ports_known=ports_known)
             lst = win.attach.listener
             winner_out = {
                 "listener": {"name": lst.get("name"), "port": lst.get("port"), "protocol": lst.get("protocol"),
@@ -1059,7 +1076,8 @@ def trace(req: Request, gateways: list[dict], routes: list[dict], *,
     if skipped:
         notes.append("Not evaluated (not HTTP): " + ", ".join(f"{n} {k}" for k, n in sorted(skipped.items())) + ".")
     if namespace_labels is None:
-        notes.append("Namespace labels are not readable (no permission to list namespaces): allowedRoutes selectors "
+        why = "no permission to list namespaces" if ports_known else "a bundle does not hold them"
+        notes.append(f"Namespace labels are not readable ({why}): allowedRoutes selectors "
                      "were evaluated with kubernetes.io/metadata.name only.")
     notes.append("The port is the Gateway listener port; load balancer or NodePort mappings are not applied. "
                  "ReferenceGrants, filters and policy merging are not evaluated.")

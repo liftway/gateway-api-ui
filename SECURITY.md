@@ -67,6 +67,23 @@ export one; it holds nothing the dashboard does not show them already.
 A hostname, an address or a credential that a redacted bundle still carries is a vulnerability: please
 report it.
 
+### Opening a diagnostics bundle
+
+`BUNDLE_FILE=/path/bundle.zip` starts the dashboard on a bundle instead of a cluster. The file is
+treated as untrusted input:
+
+- The reader applies every limit **before** unpacking: file size (32 MiB), entry count (500), per-entry
+  and total unpacked size (16 MiB / 24 MiB) while streaming, and a compression-ratio cap against zip
+  bombs. Only entry names of the export layout are accepted, without path parts, duplicates,
+  encryption flags or links; YAML is parsed without anchors and aliases.
+- A rejected file stops the start with one sentence on stderr and exit code 1; it is never served to
+  the browser.
+- Bundle mode never constructs a Kubernetes client, so opening a file cannot touch a cluster; the
+  app refuses to start with `WRITE_ENABLED` set, and export endpoints answer `400`.
+- Opening a bundle needs no cluster credentials. The file itself is the sensitivity: a redacted
+  bundle carries placeholders, an unredacted one carries real names, hostnames and addresses — handle
+  both like the data they hold.
+
 Out of scope:
 
 - vulnerabilities in third-party software that are not caused by how this project uses it (report

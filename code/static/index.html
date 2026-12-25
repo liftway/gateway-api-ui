@@ -104,8 +104,8 @@
 
     <div class="header-tools">
       <div class="system-status">
-        <span class="status-dot" :class="!loaded ? '' : (ctx.connected ? 'ok' : 'bad')" aria-hidden="true"></span>
-        <strong role="status" x-text="!loaded ? 'Connecting…' : (ctx.connected ? 'Cluster connected' : 'Cluster unreachable')"></strong>
+        <span class="status-dot" :class="!loaded || bundleMode() ? '' : (ctx.connected ? 'ok' : 'bad')" aria-hidden="true"></span>
+        <strong role="status" x-text="!loaded ? 'Connecting…' : (bundleMode() ? 'Bundle, no cluster' : ctx.connected ? 'Cluster connected' : 'Cluster unreachable')"></strong>
         <span class="status-badges pop-anchor" x-show="ctx.connected" @click.outside="openMenu==='access' && (openMenu=null)" @keydown.escape.stop="openMenu==='access' && (openMenu=null)">
           <button type="button" class="badge plain badge-btn" :class="canWrite() && 'write'" @click="toggleMenu('access')" :aria-expanded="openMenu==='access'" aria-haspopup="dialog"
                   :title="canWrite() ? 'Write mode: you can change resources. Click for details.' : 'Read-only: you cannot change resources. Click to see why.'">
@@ -158,7 +158,7 @@
         </div>
       </div>
 
-      <div class="menu-anchor" @click.outside="openMenu==='refresh' && (openMenu=null)" @keydown.escape.stop="closeMenu('refresh')">
+      <div class="menu-anchor" x-show="!bundleMode()" @click.outside="openMenu==='refresh' && (openMenu=null)" @keydown.escape.stop="closeMenu('refresh')">
         <button class="ctl ctl-quiet" type="button" x-ref="refreshBtn" @click="toggleMenu('refresh')" :aria-expanded="openMenu==='refresh'" aria-haspopup="menu" :aria-label="'Auto-refresh: ' + (refreshSecs ? refreshSecs + 's' : 'Off')" :class="refreshSecs && 'ctl-on'">
           <span class="icon" style="--icon:url(/icons/timer.svg)" aria-hidden="true"></span>
           <span class="ctl-text" x-text="refreshSecs ? refreshSecs + 's' : 'Off'"></span>
@@ -175,7 +175,7 @@
 
       <span class="sr-only" role="status" x-text="updatedExact()"></span><span class="fresh hide-sm" :title="updatedExact()" x-text="updatedLabel()"></span>
 
-      <button class="ctl ctl-icon" type="button" :class="loading && 'spinning'" @click="reload(true)" title="Refresh now" aria-label="Refresh now"><span class="icon" style="--icon:url(/icons/refresh-cw.svg)" aria-hidden="true"></span></button>
+      <button class="ctl ctl-icon" type="button" x-show="!bundleMode()" :class="loading && 'spinning'" @click="reload(true)" title="Refresh now" aria-label="Refresh now"><span class="icon" style="--icon:url(/icons/refresh-cw.svg)" aria-hidden="true"></span></button>
       <button class="ctl ctl-icon" type="button" @click="toggleTheme()" :title="dark ? 'Switch to light theme' : 'Switch to dark theme'" :aria-label="dark ? 'Switch to light theme' : 'Switch to dark theme'">
         <span x-show="!dark"><span class="icon" style="--icon:url(/icons/moon.svg)" aria-hidden="true"></span></span><span x-show="dark" x-cloak><span class="icon" style="--icon:url(/icons/sun.svg)" aria-hidden="true"></span></span>
       </button>
@@ -199,6 +199,12 @@
 
   <main class="content" id="content" tabindex="-1">
 
+    <!-- diagnostics bundle: a fixed picture of one exported moment, opened with BUNDLE_FILE -->
+    <section class="banner plain" x-show="bundleMode()" role="status">
+      <span class="icon" style="--icon:url(/icons/info.svg)" aria-hidden="true"></span>
+      <span x-text="bundleBanner()"></span>
+    </section>
+
     <section class="page-heading" x-ref="pageHead" x-show="view!=='learn'">
       <div>
         <span class="page-eyebrow"><span x-text="ctx.context || 'Gateway API'"></span><span x-show="namespace!=='all'"> · <span x-text="namespace"></span></span></span>
@@ -206,7 +212,7 @@
         <p x-text="meta().desc"></p>
       </div>
       <div class="page-actions">
-        <button class="btn btn-secondary" type="button" x-show="view==='gateways' && namespace!=='all'" @click="openDiagExport('namespace')" title="Export this namespace as a diagnostics bundle"><span class="icon" style="--icon:url(/icons/activity.svg)" aria-hidden="true"></span>Download diagnostics</button>
+        <button class="btn btn-secondary" type="button" x-show="!bundleMode() && view==='gateways' && namespace!=='all'" @click="openDiagExport('namespace')" title="Export this namespace as a diagnostics bundle"><span class="icon" style="--icon:url(/icons/activity.svg)" aria-hidden="true"></span>Download diagnostics</button>
         <button class="btn btn-primary" type="button" x-show="canWrite() && view==='routes'" @click="openCreate()"><span class="icon" style="--icon:url(/icons/plus.svg)" aria-hidden="true"></span>New route</button>
         <button class="btn btn-primary" type="button" x-show="canWrite() && view==='policies'" @click="openCreateYaml('New SecurityPolicy', securityPolicyTemplate())"><span class="icon" style="--icon:url(/icons/plus.svg)" aria-hidden="true"></span>Add policy</button>
       </div>
@@ -639,12 +645,12 @@
         <div class="banner" :class="diagProblems() ? '' : 'ok'" role="status">
           <span class="hs" :data-h="diagProblems() ? 'error' : 'ok'" aria-hidden="true"></span>
           <span x-show="diagProblems()"><strong x-text="diagProblems() + (diagProblems() === 1 ? ' resource cannot' : ' resources cannot') + ' be read.'"></strong> A resource that cannot be read looks the same as one with nothing in it, so views that depend on it can be incomplete.</span>
-          <span x-show="!diagProblems()"><strong>Everything the dashboard lists can be read.</strong> A resource marked Not installed is an optional CRD that this cluster does not have.</span>
+          <span x-show="!diagProblems()"><strong x-text="bundleMode() ? 'Everything the bundle recorded could be read.' : 'Everything the dashboard lists can be read.'"></strong> A resource marked Not installed is an optional CRD that this cluster does not have.</span>
         </div>
 
         <section class="panel diag-flat" aria-labelledby="diag-h">
           <div class="panel-head"><h2 id="diag-h">Resources</h2>
-            <span class="hint grow">Checked by listing one item of each resource, cluster-wide.</span>
+            <span class="hint grow" x-text="bundleMode() ? 'As it was when the bundle was exported.' : 'Checked by listing one item of each resource, cluster-wide.'"></span>
           </div>
           <table class="data-table" aria-label="Resources the dashboard reads">
               <thead><tr><th scope="col">Resource</th><th scope="col">State</th><th scope="col">Version</th><th scope="col" class="hide-md">Last success</th><th scope="col">Last error</th></tr></thead>
@@ -657,7 +663,7 @@
                       <span class="cell-sub" x-show="i.failingScopes.length > 1 || (i.failingScopes.length === 1 && i.failingScopes[0] !== '*')" x-text="'failing in: ' + i.failingScopes.map(s => s === '*' ? 'cluster-wide' : s).join(', ')"></span>
                     </td>
                     <td class="cell-mono nowrap" x-text="i.version || '—'"></td>
-                    <td class="hide-md nowrap cell-mono"><span :title="fullDate(i.lastSuccess)" x-text="i.lastSuccess ? timeAgo(i.lastSuccess) : 'never'"></span></td>
+                    <td class="hide-md nowrap cell-mono"><span :title="fullDate(i.lastSuccess)" x-text="i.lastSuccess ? (bundleMode() ? 'at the export' : timeAgo(i.lastSuccess)) : (bundleMode() ? '—' : 'never')"></span></td>
                     <td>
                       <span x-show="!i.lastError" class="dash">—</span>
                       <span x-show="i.lastError"><span x-text="i.lastError ? errorClass(i.lastError.class) : ''"></span><span class="cell-mono" x-show="i.lastError && i.lastError.status" x-text="i.lastError && i.lastError.status ? ' · HTTP ' + i.lastError.status : ''"></span>
@@ -691,7 +697,7 @@
         <form class="panel form-flat" @submit.prevent="testerSubmit()" aria-labelledby="tester-h" novalidate>
           <div class="panel-head">
             <h2 id="tester-h">Request</h2>
-            <span class="hint">Judged against the cached Gateways and routes of the whole cluster. No traffic is sent.</span>
+            <span class="hint" x-text="'Judged against the ' + (bundleMode() ? 'Gateways and routes in this bundle' : 'cached Gateways and routes of the whole cluster') + '. No traffic is sent.'"></span>
           </div>
           <div class="tester-body">
             <div class="tester-grid">
@@ -935,7 +941,7 @@
         <span class="badge accent plain" x-text="drawer.kind"></span>
         <span class="badge" x-show="drawer.health" :class="drawer.health"><span class="hs" :data-h="drawer.health" aria-hidden="true"></span><span x-text="healthLabel(drawer.health)"></span></span>
         <div class="drawer-actions">
-          <button class="btn btn-secondary btn-sm" type="button" x-show="drawer.kind==='Gateway' && !drawer.loading" @click="openDiagExport('gateway')" title="Export this gateway and its routes as a diagnostics bundle"><span class="icon" style="--icon:url(/icons/activity.svg)" aria-hidden="true"></span>Download diagnostics</button>
+          <button class="btn btn-secondary btn-sm" type="button" x-show="!bundleMode() && drawer.kind==='Gateway' && !drawer.loading" @click="openDiagExport('gateway')" title="Export this gateway and its routes as a diagnostics bundle"><span class="icon" style="--icon:url(/icons/activity.svg)" aria-hidden="true"></span>Download diagnostics</button>
           <button class="btn btn-secondary btn-sm" type="button" x-show="canWrite() && !drawer.loading && drawer.raw" @click="openEdit()"><span class="icon" style="--icon:url(/icons/pencil.svg)" aria-hidden="true"></span>Edit</button>
           <button class="btn btn-danger btn-sm" type="button" x-show="canWrite() && !drawer.loading && drawer.raw" @click="deleteObj({kind:drawer.kind,name:drawer.name,namespace:drawer.namespace})"><span class="icon" style="--icon:url(/icons/trash-2.svg)" aria-hidden="true"></span>Delete</button>
           <button class="ctl ctl-icon" type="button" x-ref="drawerClose" @click="closeDrawer()" aria-label="Close details" title="Close details (Esc)"><span class="icon" style="--icon:url(/icons/x.svg)" aria-hidden="true"></span></button>

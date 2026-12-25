@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Open a diagnostics bundle without a cluster: start the dashboard with
+  `BUNDLE_FILE=/path/to/bundle.zip` (or `make open-bundle FILE=…` from a checkout) and it serves the
+  views of the export moment — the same picture the person who exported it saw. A banner names the
+  scope, export time, dashboard version and redaction state; Prometheus panels, write and export
+  controls stay off. What the export does not hold (Service details, live metrics, current ages)
+  says "not in this bundle" instead of showing an empty cluster.
+- A hardened reader for bundle files: file size, entry count, per-entry and total unpacked size and
+  the compression ratio are checked before anything is unpacked; only entries of the export layout
+  are accepted (no path parts, duplicates, encryption or links), and YAML is parsed without anchors
+  and aliases. A rejected file stops the start with one sentence and exit code 1; objects of unknown
+  kinds are skipped and counted. Bundle mode never builds a Kubernetes client, refuses to start
+  together with `WRITE_ENABLED`, and answers export requests with `400 bundle_read_only`.
+
 ## 2.5.0 - 2026-12-25
 
 ### Added

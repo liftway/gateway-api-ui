@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -22,6 +23,7 @@ from pathlib import Path
 
 import auth
 import bundle
+import bundle_source
 import certs
 import conflicts
 import metrics
@@ -252,6 +254,9 @@ def create_app(settings: Settings | None = None,
                kube_factory: Callable[[], KubeClient] | None = None,
                jwks_fetcher: Callable[[str, float], dict] | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
+    # Opening a bundle happens before anything else: a bad file stops the start with
+    # one sentence (the module-level wrapper turns the error into the exit).
+    bundle_data = bundle_source.load_bundle(settings.bundle_file) if settings.bundle_file else None
     authn = auth.build_authenticator(settings.auth, jwks_fetcher)
     for warning in settings.startup_warnings():
         log.warning(warning)
@@ -297,7 +302,11 @@ def create_app(settings: Settings | None = None,
 
     # ----- kube client (created lazily so the app starts without a cluster) -----
     holder: dict = {"kube": None}
-    factory = kube_factory or (lambda: KubeClient(cache_ttl=settings.cache_ttl))
+    # In bundle mode the bundle is the only source: the factory answers from the opened
+    # file and KubeClient (kubeconfig or in-cluster load) is never constructed, even
+    # when a caller passed a factory - a bundle is read with no cluster, ever.
+    factory = (lambda: bundle_source.BundleKube(bundle_data)) if bundle_data is not None else (
+        kube_factory or (lambda: KubeClient(cache_ttl=settings.cache_ttl)))
 
     def kube() -> KubeClient:
         if holder["kube"] is None:
@@ -350,7 +359,9 @@ def create_app(settings: Settings | None = None,
         except ApiError as exc:
             return JSONResponse(status_code=503, content={
                 "connected": False, "error": exc.detail, "code": exc.code})
-        return {
+        # A bundle is a fixed picture of one past moment: still "connected" (the SPA
+        # boots on it), but never metrics and never live data.
+        out = {
             "connected": True,
             "inCluster": k.in_cluster,
             "context": k.context_name,
@@ -359,8 +370,18 @@ def create_app(settings: Settings | None = None,
             # not merely what the environment asked for.
             "readOnly": not settings.write_effective,
             "writeEnabled": settings.write_effective,
-            "metricsEnabled": prom.enabled(),
+            "metricsEnabled": prom.enabled() and bundle_data is None,
         }
+        if bundle_data is not None:
+            m = bundle_data.manifest
+            out["bundle"] = {
+                "scope": m.get("scope"),
+                "exportedAt": m.get("generatedAt"),
+                "dashboardVersion": m.get("dashboardVersion"),
+                "redacted": m.get("redacted"),
+                "skipped": len(bundle_data.skipped),
+            }
+        return out
 
     # ---------------------------------------------------------------------
     # namespaces
@@ -434,7 +455,9 @@ def create_app(settings: Settings | None = None,
         if any(certs.terminating_listeners(g) for g in views):
             items, state = k.certificates(namespace)
         index = certs.index_certificates(items)
-        now = certs.utcnow()
+        # A bundle carries the health of its export moment; its own timestamp stands in
+        # for "now" so certificate validity is judged as it was then.
+        now = getattr(k, "export_time", None) or certs.utcnow()
         for g in views:
             certs.annotate_gateway(g, index, state, now, settings.cert_warn_days)
         return views
@@ -661,7 +684,8 @@ def create_app(settings: Settings | None = None,
         for pk in POLICY_KINDS:
             pols.extend(model.policy_view(o, pk) for o in k.list_kind(pk))
         return request_tester.trace(req, gws, rts, namespace_labels=k.namespace_labels(),
-                           services=k.list_services(), endpoints=k.endpoint_counts(), policies=pols)
+                           services=k.list_services(), endpoints=k.endpoint_counts(), policies=pols,
+                           ports_known=bundle_data is None)
 
     # ---------------------------------------------------------------------
     # conflicting and shadowed routes (code/conflicts.py)
@@ -739,6 +763,8 @@ def create_app(settings: Settings | None = None,
     @app.get("/api/metrics/check")
     def metrics_check():
         """Diagnostics for the Prometheus integration (reachability + sample labels)."""
+        if bundle_data is not None:
+            return {"enabled": False}  # a bundle has no live metrics to diagnose
         return prom.diagnose()
 
 
@@ -748,7 +774,7 @@ def create_app(settings: Settings | None = None,
         """Time series (rps / p95 / error-rate) for one route - powers the drawer charts."""
         valid_name(namespace, "namespace", 63)
         valid_name(name, "name")
-        if not prom.enabled():
+        if not prom.enabled() or bundle_data is not None:
             return {"enabled": False}
         # step: keep ~60-120 points across the window
         step = max(15, (window * 60) // 90)
@@ -769,7 +795,7 @@ def create_app(settings: Settings | None = None,
         queries to just those routes. Returns {"enabled": false} when unconfigured.
         """
         _valid_keys(keys)
-        if not prom.enabled():
+        if not prom.enabled() or bundle_data is not None:
             return {"enabled": False, "items": {}}
         key_list = [x for x in (keys.split(",") if keys else []) if x.strip()]
         try:
@@ -1213,6 +1239,9 @@ def create_app(settings: Settings | None = None,
         bundle instead: one ZIP with every object in scope (see bundle.py). It carries
         cluster data, so an export is audited like a write.
         """
+        if bundle_data is not None and (namespace is not None or gateway is not None):
+            raise ApiError(400, "This dashboard is showing a diagnostics bundle; "
+                                "exporting needs a live cluster.", "bundle_read_only")
         if namespace is None and gateway is None:
             return kube().diagnostics()
         if namespace is not None and gateway is not None:
@@ -1327,4 +1356,14 @@ class GuardMiddleware:
         await self.app(scope, receive, send)
 
 
-app = create_app()
+def _app_or_exit():
+    """Module entry: on a bad bundle or a bad setting print one sentence and exit 1,
+    never a traceback."""
+    try:
+        return create_app()
+    except (bundle_source.BundleError, auth.ConfigError) as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+app = _app_or_exit()

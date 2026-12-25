@@ -136,8 +136,9 @@ function gatewayUI() {
         });
       }
       window.addEventListener('resize', () => { if (this.view === 'topology') this.drawEdges(); });
-      // freshness label ticks every second
-      setInterval(() => { this.now = Date.now(); }, 1000);
+      // freshness label ticks every second; a bundle never gets fresher, so its clock
+      // is frozen at the export time (see loadContext)
+      setInterval(() => { if (!this.bundleMode()) this.now = Date.now(); }, 1000);
       const saved = Number(store('refresh'));
       this.refreshSecs = this.REFRESH_OPTIONS.includes(saved) ? saved : (store('auto') === '1' ? 30 : 0);
       await this.boot();
@@ -178,6 +179,22 @@ function gatewayUI() {
 
     clusterDown() { return this.loaded && !this.ctx.connected; },
     canWrite() { return !!this.ctx.writeEnabled && this.me.canWrite !== false; },
+    // A diagnostics bundle (started with BUNDLE_FILE) is a fixed picture of one past
+    // moment: views work, but nothing refreshes, writes or queries live metrics.
+    bundleMode() { return !!this.ctx.bundle; },
+    bundleBanner() {
+      const b = this.ctx.bundle; if (!b) return '';
+      const s = b.scope || {};
+      const scope = s.type === 'gateway' && s.gateway ? `gateway ${s.namespace}/${s.gateway}`
+                                                      : `namespace ${s.namespace}`;
+      let text = `Diagnostics bundle of ${scope}, exported ${this.fullDate(b.exportedAt)}`
+        + ` by version ${b.dashboardVersion || 'unknown'}`
+        + (b.redacted ? ', redacted' : ', not redacted') + '. Objects outside it are not shown.';
+      if (b.skipped) {
+        text += ` ${b.skipped} ${b.skipped === 1 ? 'object' : 'objects'} in the bundle could not be shown.`;
+      }
+      return text;
+    },
     focusContent() { const c = document.getElementById('content'); if (c) c.focus(); },
     docked() { return this.wide; },
     viewReady() { return this.loaded && !!this.viewLoaded[this.view]; },
@@ -521,6 +538,12 @@ function gatewayUI() {
     async loadContext() {
       try { this.ctx = await this.api('/api/context'); }
       catch (e) { this.ctx = { connected: false, error: String(e.message || e) }; }
+      if (this.bundleMode()) {
+        document.title = 'Diagnostics bundle — Gateway API UI';
+        // ages and every "ago" label count from the export, and they do not move
+        const t = new Date(this.ctx.bundle.exportedAt).getTime();
+        this.now = isNaN(t) ? 0 : t;
+      }
     },
 
     async loadNamespaces() {
@@ -539,7 +562,8 @@ function gatewayUI() {
       if (this.loading) { this._again = true; return; }
       this.loading = true; this.loadError = '';
       store('ns', this.namespace);
-      if (force) { try { await fetch('/api/refresh', { method: 'POST' }); } catch (e) {} }
+      // a bundle has no cache to refresh; /api/refresh would only be a no-op round trip
+      if (force && !this.bundleMode()) { try { await fetch('/api/refresh', { method: 'POST' }); } catch (e) {} }
       const v = this.view;
       try {
         const q = this.qs();
@@ -695,13 +719,15 @@ function gatewayUI() {
     // ---- refresh controls ----
     setupAuto() {
       clearInterval(this._timer);
-      if (this.refreshSecs) this._timer = setInterval(() => { if (!document.hidden) this.reload(); }, this.refreshSecs * 1000);
+      // a bundle is opened once; re-reading the same file changes nothing
+      if (this.refreshSecs && !this.bundleMode()) this._timer = setInterval(() => { if (!document.hidden) this.reload(); }, this.refreshSecs * 1000);
     },
     setRefresh(s) {
       this.refreshSecs = s; store('refresh', String(s)); this.openMenu = null; this.setupAuto();
       this.notify(s ? `Auto-refresh every ${s} seconds` : 'Auto-refresh off');
     },
     updatedLabel() {
+      if (this.bundleMode()) return 'From bundle';
       if (!this.lastUpdated) return 'Loading…';
       const s = Math.max(0, Math.round((this.now - this.lastUpdated) / 1000));
       if (s < 5) return 'Updated just now';
@@ -709,7 +735,13 @@ function gatewayUI() {
       if (s < 3600) return `Updated ${Math.floor(s / 60)}m ago`;
       return `Updated ${Math.floor(s / 3600)}h ago`;
     },
-    updatedExact() { return this.lastUpdated ? 'Last refreshed at ' + new Date(this.lastUpdated).toLocaleTimeString() : ''; },
+    updatedExact() {
+      if (this.bundleMode()) {
+        return this.ctx.bundle.exportedAt ? 'Bundle exported at ' + this.fullDate(this.ctx.bundle.exportedAt)
+                                          : 'Read from a diagnostics bundle';
+      }
+      return this.lastUpdated ? 'Last refreshed at ' + new Date(this.lastUpdated).toLocaleTimeString() : '';
+    },
     applyTheme(t) {
       this.dark = t === 'dark';
       document.documentElement.setAttribute('data-theme', t);
