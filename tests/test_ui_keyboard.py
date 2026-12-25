@@ -97,3 +97,15 @@ def test_refresh_status_is_not_a_per_second_live_region():
     fresh = _tag(html, 'class="fresh hide-sm"')
     assert 'role="status"' not in fresh and "updatedLabel()" in fresh
     assert '<span class="sr-only" role="status" x-text="updatedExact()"></span>' in html
+
+
+def test_access_denied_dialog_takes_and_keeps_the_focus():
+    html, js, _css = _ui()
+    # Reproduced in Firefox (header auth, user not in an allowed group): the full-screen
+    # alertdialog took no focus on load and Tab cycled through the skip link and the
+    # sidebar links behind the opaque card.
+    assert 'role="alertdialog" aria-modal="true" aria-labelledby="denied-h" @keydown.tab="trapTab($event)"' in html
+    assert 'x-ref="deniedBtn"' in html
+    # boot-time focus races the x-show flush, so it retries until the card has rendered
+    assert "const focusDenied" in js and "requestAnimationFrame(focusDenied)" in js
+    assert "this.$refs.deniedBtn" in js

@@ -1171,7 +1171,7 @@
 
 <!-- ===================== Access denied ===================== -->
 <div class="dialog-scrim center" x-show="accessDenied()" x-cloak style="z-index:90;background:var(--bg)">
-  <div class="dialog narrow denied-card" role="alertdialog" aria-modal="true" aria-labelledby="denied-h">
+  <div class="dialog narrow denied-card" role="alertdialog" aria-modal="true" aria-labelledby="denied-h" @keydown.tab="trapTab($event)">
     <div class="confirm-icon"><span class="icon icon-lg" style="--icon:url(/icons/shield-x.svg)" aria-hidden="true"></span></div>
     <h2 id="denied-h" style="font-size:1.25rem;font-weight:605;letter-spacing:-.028em">Access denied</h2>
     <p style="margin:0">You are signed in, but your account is not in a group that is allowed to use this dashboard.</p>
@@ -1190,7 +1190,7 @@
       <div class="eyebrow" style="margin-bottom:.5rem">Allowed groups</div>
       <div class="row-wrap"><template x-for="g in me.allowedGroups" :key="g"><span class="tag accent" x-text="g"></span></template></div>
     </div>
-    <button class="btn btn-primary" type="button" @click="logout()"><span class="icon" style="--icon:url(/icons/log-out.svg)" aria-hidden="true"></span>Sign out</button>
+    <button class="btn btn-primary" type="button" x-ref="deniedBtn" @click="logout()"><span class="icon" style="--icon:url(/icons/log-out.svg)" aria-hidden="true"></span>Sign out</button>
   </div>
 </div>
 

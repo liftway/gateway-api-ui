@@ -145,7 +145,22 @@ function gatewayUI() {
       const target = this.parseHash();
       this.applyRoute(target);
       await this.loadMe();
-      if (this.accessDenied()) { this.loaded = true; return; }
+      if (this.accessDenied()) {
+        this.loaded = true;
+        // The denied card covers the whole app: it must take and keep the focus.
+        // x-show applies its display during Alpine's flush, which can land after boot
+        // returns, and focus() on a hidden element is silently ignored — so retry
+        // until the card has actually rendered.
+        let frames = 0;
+        const focusDenied = () => {
+          const b = this.$refs.deniedBtn;
+          if (!b) return;
+          if (b.offsetParent === null && frames++ < 100) { requestAnimationFrame(focusDenied); return; }
+          b.focus();
+        };
+        requestAnimationFrame(focusDenied);
+        return;
+      }
       await this.loadContext();
       if (!this.ctx.connected) { this.loaded = true; return; }
       await this.loadNamespaces();
