@@ -30,6 +30,7 @@ import metrics
 import metrics_server
 import model
 import prom
+import request_decision
 import request_tester
 import security
 import visibility
@@ -346,13 +347,16 @@ def create_app(settings: Settings | None = None,
         resolver = visibility.Resolver(settings.visibility, sources, reviewer)
 
     scoped: dict = {"client": None}
+    # One decision per request: ScopedKube and the endpoints ask this instead of the
+    # resolver directly, so the claims are mapped once, not once per object ask.
+    scoped_decision = request_decision.RequestDecision(resolver) if resolver is not None else None
 
     def kube() -> KubeClient:
         base = raw_kube()
         if resolver is None:
             return base
         if scoped["client"] is None:
-            scoped["client"] = visibility.ScopedKube(base, resolver)
+            scoped["client"] = visibility.ScopedKube(base, scoped_decision)
         return scoped["client"]
 
     def decision() -> visibility.Decision:
@@ -360,7 +364,9 @@ def create_app(settings: Settings | None = None,
         if resolver is None:
             return visibility.VISIBLE
         p = visibility.current_principal()
-        return resolver.visible(p) if p is not None else visibility.HIDDEN
+        if p is None:
+            return visibility.HIDDEN
+        return scoped_decision.visible(p)
 
     def can_see(namespace: str | None) -> bool:
         return decision().allows(namespace)
@@ -407,7 +413,7 @@ def create_app(settings: Settings | None = None,
         view["visibilityMode"] = settings.visibility.mode
         view["visibleNamespaces"] = None
         if resolver is not None and p.authenticated:
-            d = resolver.visible(p)
+            d = scoped_decision.visible(p)
             if d.namespaces is not None:
                 view["visibleNamespaces"] = sorted(d.namespaces)
         return view
@@ -1453,6 +1459,7 @@ def create_app(settings: Settings | None = None,
                     refresh_seen[p.username or ""] = now
             if decision_due:
                 resolver.refresh(p)
+                scoped_decision.forget(p)      # the next ask in this request recomputes
         return {"status": "ok", "invalidated": due}
 
 
