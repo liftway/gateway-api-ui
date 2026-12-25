@@ -58,7 +58,9 @@ export one; it holds nothing the dashboard does not show them already.
 
 - Always removed: `managedFields`, the last-applied annotation, labels and annotations outside the
   allow-list, Secret payloads, environment variables, and values that are credentials by their name
-  or shape. The manifest counts every removal.
+  or shape. Also removed as server bookkeeping the dashboard never renders: `metadata.uid`,
+  `metadata.resourceVersion`, `metadata.finalizers` and the `uid` of an `ownerReferences` entry (the
+  owner's apiVersion, kind and name stay). The manifest counts every removal.
 - Redacted by default: hostnames, IP addresses, mail addresses and namespaces. The mapping is not
   part of the archive and is not kept on the server.
 - Not redacted: names of objects, services and Secrets, and free text. Redaction finds patterns and

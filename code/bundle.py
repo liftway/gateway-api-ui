@@ -214,6 +214,24 @@ def clean(obj: dict, counts: Counter) -> dict:
         md = o["metadata"] = dict(o["metadata"])
         if md.pop("managedFields", None) is not None:
             counts["managedFields"] += 1
+        # Server bookkeeping the dashboard never shows: uid and resourceVersion name
+        # the object inside its own cluster only, finalizers are controller-internal
+        # names, and an ownerReference's uid repeats the owner's bookkeeping. The
+        # owner's apiVersion, kind and name stay, so the relation is still readable.
+        for field in ("uid", "resourceVersion", "finalizers"):
+            if md.pop(field, None) is not None:
+                counts["server bookkeeping"] += 1
+        owners = md.get("ownerReferences")
+        if isinstance(owners, list):
+            # a fresh dict per owner: the input object must not be touched
+            stripped = [{k: v for k, v in owner.items() if k != "uid"}
+                        if isinstance(owner, dict) else owner for owner in owners]
+            dropped = sum(len(owner) - len(new) for owner, new in zip(owners, stripped,
+                                                                      strict=True)
+                          if isinstance(owner, dict))
+            if dropped:
+                counts["server bookkeeping"] += dropped
+                md["ownerReferences"] = stripped
         for field, one in (("annotations", "annotation"), ("labels", "label")):
             found = md.pop(field, None)
             if not isinstance(found, dict):

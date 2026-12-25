@@ -248,6 +248,10 @@ ALLOWED = {
     mark("spec.listeners[0].name"), mark("status.listeners[0].name"),
     mark("certificateRefs[0].name"), mark("spec.parametersRef.name"),
     mark("issuerRef.name"), mark("spec.secretName"), mark("spec.commonName"),
+    # the owner reference keeps the owner's identity (apiVersion, kind, name);
+    # only its uid is server bookkeeping and is stripped
+    mark("metadata.ownerReferences[0].apiVersion"), mark("metadata.ownerReferences[0].kind"),
+    mark("metadata.ownerReferences[0].name"),
     # free text: the specification's own words the supporter needs
     mark("spec.description"), mark("spec.listeners[0].protocol"),
     mark("spec.listeners[0].tls.mode"), mark("allowedRoutes.namespaces.from"),
@@ -291,6 +295,13 @@ SCRUBBED = {
     mark("header.set[0].value"),               # credential-like value, named header
 }
 
+# Fields the export removes outright in BOTH exports - the server bookkeeping of the
+# first attack, named by SECURITY.md. The key is gone, so the marker is gone.
+STRIPPED = {
+    mark("metadata.uid"), mark("metadata.resourceVersion"),
+    mark("metadata.finalizers[0]"), mark("metadata.ownerReferences[0].uid"),
+}
+
 
 def export_zip(kube, redact: bool = True) -> zipfile.ZipFile:
     import bundle
@@ -321,7 +332,7 @@ def test_the_unredacted_export_carries_every_marker():
     bodies = " ".join(zf.read(n).decode("utf-8", errors="replace") for n in zf.namelist())
     for o in OBJECTS:
         for m in markers_of(o):
-            assert m in bodies or m in SCRUBBED, m
+            assert m in bodies or m in SCRUBBED or m in STRIPPED, m
 
 
 def test_manifest_holds_only_the_fields_the_docs_name():
