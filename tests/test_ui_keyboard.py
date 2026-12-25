@@ -50,3 +50,13 @@ def test_closed_phone_sidebar_is_out_of_the_tab_order_and_escape_restores_focus(
     assert "sidebarOpen) this.closeSidebar()" in js                     # Escape path
     assert '@click="closeSidebar()"' in html                            # scrim click path
     assert 'x-ref="menuBtn"' in html
+
+
+def test_namespace_picker_returns_focus_to_its_trigger():
+    html, js, _css = _ui()
+    # Reproduced in Firefox: Escape in the namespace pop dropped the focus on BODY,
+    # and so did choosing an option, because the pop is hidden under the focused element.
+    assert "closeNsPicker() {" in js and "this.$refs.nsBtn" in js
+    assert '@keydown.escape.stop="closeNsPicker()"' in html             # Escape in the pop
+    assert "this.namespace = ns; this.closeNsPicker(); this.reload();" in js   # choose option
+    assert 'x-ref="nsBtn"' in html

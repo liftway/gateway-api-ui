@@ -127,8 +127,8 @@
         <span class="icon" style="--icon:url(/icons/search.svg)" aria-hidden="true"></span><span>Search</span><kbd>⌘K</kbd>
       </button>
 
-      <div class="menu-anchor" @keydown.escape.stop="nsPicker.open=false" @click.outside="nsPicker.open=false">
-        <button class="ctl" type="button" @click="toggleNsPicker()" :aria-expanded="nsPicker.open" aria-haspopup="listbox" aria-label="Namespace filter">
+      <div class="menu-anchor" @keydown.escape.stop="closeNsPicker()" @click.outside="nsPicker.open=false">
+        <button class="ctl" type="button" x-ref="nsBtn" @click="toggleNsPicker()" :aria-expanded="nsPicker.open" aria-haspopup="listbox" aria-label="Namespace filter">
           <span class="icon" style="--icon:url(/icons/layers.svg)" aria-hidden="true"></span>
           <span class="ctl-text" x-text="namespace==='all' ? 'All namespaces' : namespace"></span>
           <span class="icon icon-sm" style="--icon:url(/icons/chevron-down.svg)" aria-hidden="true"></span>

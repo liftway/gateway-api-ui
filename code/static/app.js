@@ -1778,6 +1778,15 @@ function gatewayUI() {
         this.$nextTick(() => { this.$refs.nsInput && this.$refs.nsInput.focus(); });
       }
     },
+    closeNsPicker() {
+      if (!this.nsPicker.open) return;
+      this.nsPicker.open = false;
+      // a dismissed pop-up returns the focus to its trigger, never to the body
+      this.$nextTick(() => {
+        const a = document.activeElement;
+        if (!a || a === document.body || a.closest('.ns-pop')) { const b = this.$refs.nsBtn; b && b.focus(); }
+      });
+    },
     nsResults() {
       const q = this.nsPicker.q.trim().toLowerCase();
       return q ? this.namespaces.filter(n => n.toLowerCase().includes(q)) : this.namespaces;
@@ -1793,7 +1802,7 @@ function gatewayUI() {
       if (ns) this.nsSelect(ns);
     },
     nsSelect(ns) {
-      this.namespace = ns; this.nsPicker.open = false; this.reload();
+      this.namespace = ns; this.closeNsPicker(); this.reload();
     },
 
     // ---- command palette ----
