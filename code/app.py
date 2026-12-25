@@ -554,7 +554,10 @@ def create_app(settings: Settings | None = None,
     # Conflict findings span the whole cluster (a namespace filter only narrows what is shown).
     # The analysis is memoised on the identity of the cached lists, which the kube client
     # replaces when its cache expires; holding the lists keeps their ids from being reused.
-    cx: dict = {"memo": None}     # (key, the lists, value), replaced as one
+    # The compute lock keeps a cache expiry from being analysed once per waiting browser:
+    # the first requester analyses, the others wait and are served the same value (a fresh
+    # expiry hands every requester the same list objects, so their keys match).
+    cx: dict = {"memo": None, "compute": threading.Lock()}     # replaced as one
 
     def _conflicts() -> dict:
         # Analysed from the unfiltered lists, also for a user who sees only some namespaces:
@@ -568,12 +571,17 @@ def create_app(settings: Settings | None = None,
         if memo is not None and memo[0] == key:
             value = memo[2]
         else:
-            gws = [model.gateway_view(o) for o in gws_raw]
-            rts = [model.route_view(o, t) for t, items in zip(("http", "grpc"), raw, strict=True) for o in items]
-            value = conflicts.analyze(gws, rts, labels)
-            value["byObject"] = conflicts.by_object(conflicts.problems_only(value["findings"]))  # badges, Problems
-            value["byObjectAll"] = conflicts.by_object(value["findings"])                         # detail panel
-            cx["memo"] = (key, (gws_raw, raw, labels), value)
+            with cx["compute"]:
+                memo = cx["memo"]          # another request may have analysed while we waited
+                if memo is not None and memo[0] == key:
+                    value = memo[2]
+                else:
+                    gws = [model.gateway_view(o) for o in gws_raw]
+                    rts = [model.route_view(o, t) for t, items in zip(("http", "grpc"), raw, strict=True) for o in items]
+                    value = conflicts.analyze(gws, rts, labels)
+                    value["byObject"] = conflicts.by_object(conflicts.problems_only(value["findings"]))  # badges, Problems
+                    value["byObjectAll"] = conflicts.by_object(value["findings"])                         # detail panel
+                    cx["memo"] = (key, (gws_raw, raw, labels), value)
         if not limited():
             return value
         # The analysis is shared between users; each limited one gets their own cut of it.
