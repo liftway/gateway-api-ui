@@ -1,8 +1,9 @@
 import json
 import time
 
+import auth
 import pytest
-from auth import JwksCache, JwksUnavailable, UnknownKey
+from auth import JwksCache, JwksUnavailable, UnknownKey, env_bool, fetch_jwks
 from conftest import JWT_ENV, bearer
 from fakes import AUDIENCE, ISSUER, FakeJwks, hs256_with_public_key
 
@@ -200,3 +201,87 @@ def test_alg_not_matching_key_type_is_invalid_not_error(make, rsa_signer, ec_sig
     assert r.status_code == 401 and r.json()["code"] == "invalid_token"
     r = c.get("/api/overview", headers=bearer(rsa_signer.token(headers={"kid": ec_signer.kid})))
     assert r.status_code == 401 and r.json()["code"] == "invalid_token"
+# --- behaviour pinned after the mutation campaign ---------------------------
+
+
+def test_enabled_flag_accepts_the_documented_truthy_words(make):
+    assert env_bool("on") is True and env_bool("ON") is True
+    assert env_bool("yes") is True and env_bool("0") is False and env_bool("") is False
+    # AUTH_ENABLED=on must enable auth, not silently leave the app open
+    assert make.client({"AUTH_ENABLED": "on"}).get("/api/overview").status_code == 401
+
+
+def test_string_groups_claim_is_a_single_group(client, rsa_signer):
+    me = client.get("/api/me", headers=bearer(rsa_signer.token(groups="readers"))).json()
+    assert me["groups"] == ["readers"] and me["allowed"] is True
+
+
+def test_fetch_jwks_rejects_non_200(monkeypatch):
+    class Resp:
+        status = 503
+
+        def read(self, _n):
+            return b'{"keys": []}'
+
+        def release_conn(self):
+            pass
+
+    class Pool:
+        def __init__(self, **kwargs):
+            pass
+
+        def request(self, *args, **kwargs):
+            return Resp()
+
+        def clear(self):
+            pass
+
+    monkeypatch.setattr(auth.urllib3, "PoolManager", Pool)
+    with pytest.raises(JwksUnavailable):
+        fetch_jwks("https://idp/jwks", 5)
+
+
+def test_encryption_keys_are_not_trusted_for_signatures(make):
+    from fakes import Signer
+    s = Signer("rsa", "k1")
+    s.jwk["use"] = "enc"
+    make.jwks = FakeJwks(s)
+    c = make.client(JWT_ENV)
+    assert c.get("/api/overview", headers=bearer(s.token())).status_code == 401
+
+
+def test_failed_key_refresh_backs_off_even_for_unknown_kids(rsa_signer):
+    from fakes import JWKS_URL
+    clock = {"t": 1000.0}
+    calls = []
+    state = {"broken": False}
+
+    def fetcher(url, timeout):
+        calls.append(url)
+        if state["broken"]:
+            raise OSError("idp down")
+        return {"keys": [rsa_signer.jwk]}
+
+    cache = JwksCache(JWKS_URL, fetcher, clock=lambda: clock["t"])
+    assert cache.get("k1") is not None
+    state["broken"] = True
+    clock["t"] += 60                 # past min_refresh_interval, so a rotation check is due
+    for _ in range(3):
+        with pytest.raises(UnknownKey):
+            cache.get("nope")
+    assert len(calls) == 2           # initial fetch + ONE refresh; garbage cannot hammer the IdP
+
+
+def test_non_string_kid_is_rejected_not_a_500(client, rsa_signer):
+    import base64
+    head, body, sig = rsa_signer.token().split(".")
+    header = json.loads(base64.urlsafe_b64decode(head + "=" * (-len(head) % 4)))
+    header["kid"] = {"controlled": "by the token header"}
+    forged = base64.urlsafe_b64encode(json.dumps(header).encode()).rstrip(b"=").decode()
+    r = client.get("/api/overview", headers=bearer(f"{forged}.{body}.{sig}"))
+    assert r.status_code == 401 and r.json()["code"] == "invalid_token"
+
+
+def test_small_clock_skew_is_tolerated(client, rsa_signer):
+    tok = rsa_signer.token(exp=int(time.time()) - 5)   # inside the default leeway of 10s
+    assert client.get("/api/overview", headers=bearer(tok)).status_code == 200
