@@ -1,7 +1,7 @@
 """A write that outlives WRITE_TIMEOUT must not be reported as "failed".
 
 The apiserver may still have applied the change after the client gave up waiting, so the
-answer says the result is unknown and points at the object; the audit line records
+answer says that the object may have changed and points at it; the audit line records
 "unknown:timeout". A dry run cannot change anything, so there a timeout stays a plain
 failure. Every apiserver call of the write path carries the timeout, and a timeout on the
 underlying client (urllib3.exceptions.ReadTimeoutError, verified against this stack)
@@ -10,11 +10,14 @@ becomes k8s.WriteTimeout.
 
 import json
 import logging
+import socket
+import threading
 
 import k8s
 import pytest
 import urllib3
 from fakes import api_exception
+from kubernetes import client
 from test_k8s_reads import Recorder, make_client
 
 ENV = {"WRITE_ENABLED": "true", "WRITE_ALLOW_UNAUTHENTICATED": "true"}
@@ -45,7 +48,8 @@ def test_apply_timeout_answers_result_unknown(make, caplog):
     assert r.status_code == 504
     body = r.json()
     assert body["code"] == "result_unknown"
-    assert "unknown" in body["detail"] and "failed" not in body["detail"]
+    assert "may have" in body["detail"] and "failed" not in body["detail"]
+    assert make.kube.invalidations  # the next look at the object is a fresh one
     (line,) = audit_lines(caplog)
     assert line["verb"] == "apply" and line["result"] == "unknown:timeout"
     assert line["name"] == "web" and line["namespace"] == "team-a"
@@ -90,7 +94,7 @@ def test_delete_timeout_answers_result_unknown(make, caplog):
         r = c.delete("/api/object", params={"kind": "HTTPRoute", "name": "web",
                                             "namespace": "team-a"})
     assert r.status_code == 504 and r.json()["code"] == "result_unknown"
-    assert "unknown" in r.json()["detail"]
+    assert "may have been deleted" in r.json()["detail"] and make.kube.invalidations
     (line,) = audit_lines(caplog)
     assert line["verb"] == "delete" and line["result"] == "unknown:timeout"
 
@@ -141,3 +145,50 @@ def test_read_timeout_of_the_client_becomes_write_timeout():
     k = make_client(custom=Recorder(raises={"delete_namespaced_custom_object": timeout}))
     with pytest.raises(k8s.WriteTimeout):
         k.delete_object("HTTPRoute", "web", "team-a")
+
+
+@pytest.fixture
+def silent_server():
+    """Accepts connections and never answers; yields its URL and the list of connections."""
+    sock = socket.create_server(("127.0.0.1", 0))
+    seen = []
+
+    def accept():
+        while True:
+            try:
+                seen.append(sock.accept()[0])
+            except OSError:
+                return
+
+    threading.Thread(target=accept, daemon=True).start()
+    yield f"http://127.0.0.1:{sock.getsockname()[1]}", seen
+    sock.close()
+    for conn in seen:
+        conn.close()
+
+
+@pytest.mark.parametrize("call, args", [
+    ("create_namespaced_custom_object", ({},)),
+    ("get_namespaced_custom_object", ("web",)),
+    ("replace_namespaced_custom_object", ("web", {})),
+    ("delete_namespaced_custom_object", ("web",)),
+])
+def test_a_call_without_an_answer_is_sent_once(silent_server, monkeypatch, call, args):
+    # with the default retries of urllib3 all but the create are sent four times
+    url, seen = silent_server
+    monkeypatch.setattr(k8s, "WRITE_TIMEOUT", 0.2)
+    before = client.Configuration.get_default_copy()
+
+    def load(self):
+        configuration = client.Configuration()
+        configuration.host = url
+        client.Configuration.set_default(configuration)
+
+    monkeypatch.setattr(k8s.KubeClient, "_load_config", load)
+    try:
+        kube = k8s.KubeClient()
+        with pytest.raises(k8s.WriteTimeout):
+            k8s._bounded(getattr(kube.custom, call), "g", "v1", "team-a", "p", *args)
+    finally:
+        client.Configuration.set_default(before)
+    assert len(seen) == 1

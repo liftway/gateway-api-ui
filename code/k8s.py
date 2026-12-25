@@ -44,18 +44,28 @@ WRITE_TIMEOUT = 15.0
 
 
 class WriteTimeout(Exception):
-    """An apply or delete did not answer within WRITE_TIMEOUT.
+    """The apiserver did not answer an apply or delete within WRITE_TIMEOUT. The change may
+    still have taken effect: only reading the object tells."""
 
-    The request may still have taken effect on the apiserver; whether the object was
-    written is unknown until it is read back."""
+
+class _Retry(urllib3.Retry):
+    """The retries of the Kubernetes client, except after a read timeout. urllib3 repeats GET,
+    PUT and DELETE three times, which makes four times the timeout and repeats a write that
+    may have been done."""
+
+    def increment(self, method=None, url=None, response=None, error=None, _pool=None, _stacktrace=None):
+        if isinstance(error, urllib3.exceptions.ReadTimeoutError):
+            raise error
+        return super().increment(method, url, response, error, _pool, _stacktrace)
 
 
 def _bounded(op, *args, **kwargs):
-    """One apiserver call of the write path, with the timeout; a timeout becomes WriteTimeout."""
+    """One write to the apiserver, with the timeout; no answer in time becomes WriteTimeout."""
     try:
         return op(*args, _request_timeout=WRITE_TIMEOUT, **kwargs)
-    except (urllib3.exceptions.TimeoutError, TimeoutError) as exc:
-        raise WriteTimeout(f"the apiserver did not answer the write within {WRITE_TIMEOUT:.0f}s") from exc
+    except urllib3.exceptions.ReadTimeoutError as exc:
+        raise WriteTimeout(f"no answer within {WRITE_TIMEOUT:.0f}s") from exc
+
 
 GROUP = "gateway.networking.k8s.io"
 AI_GROUP = "aigateway.envoyproxy.io"
@@ -392,6 +402,9 @@ class KubeClient:
         self.in_cluster = False
         self.context_name: str | None = None
         self._load_config()
+        configuration = client.Configuration.get_default_copy()
+        configuration.retries = _Retry(3)
+        client.Configuration.set_default(configuration)
 
         self.core = client.CoreV1Api()
         self.custom = client.CustomObjectsApi()
@@ -698,11 +711,11 @@ class KubeClient:
                 raise
         # exists -> replace, carrying the current resourceVersion
         if namespaced:
-            current = _bounded(self.custom.get_namespaced_custom_object,
-                               group, version, namespace, plural, name)
+            current = self.custom.get_namespaced_custom_object(
+                group, version, namespace, plural, name, _request_timeout=WRITE_TIMEOUT)
         else:
-            current = _bounded(self.custom.get_cluster_custom_object,
-                               group, version, plural, name)
+            current = self.custom.get_cluster_custom_object(
+                group, version, plural, name, _request_timeout=WRITE_TIMEOUT)
         obj.setdefault("metadata", {})["resourceVersion"] = \
             current.get("metadata", {}).get("resourceVersion")
         if namespaced:

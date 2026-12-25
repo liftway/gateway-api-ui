@@ -6,9 +6,10 @@ message. Skipped when helm is absent, like the other chart tests.
 """
 
 import shutil
+import subprocess
 
 import pytest
-from test_chart import render
+from test_chart import CHART, render
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
 
@@ -73,6 +74,9 @@ def failed(*sets: str) -> str:
      "topologySpreadConstraints[0].whenUnsatisfiable=ScheduleAnyway",
      "priorityClassName=system-cluster-critical"),
     ("global.imageRegistry=registry.example",),
+    ("enabled=true",),                        # the switch of a parent chart (dependency condition)
+    ("config.cacheTtlSeconds=2.5",),
+    ("resources=null", "affinity=null", "securityContext=null", "image.tag=null", "ingress.annotations=null"),
 ])
 def test_values_sets_from_tests_and_readme_validate(sets):
     render(*sets)
@@ -93,6 +97,16 @@ def test_passthrough_fragments_stay_free():
            "resources.limits.cpu=2",
            "ingress.tls[0].secretName=tls-secret", "ingress.tls[0].hosts[0]=ui.example.com",
            "metrics.prometheusRule.extraRules[0].alert=A", "metrics.prometheusRule.extraRules[0].expr=vector(1)")
+
+
+def test_whole_numbers_may_come_as_strings():
+    # --set-string and Argo CD parameters give strings; the rendered manifest is the same
+    values = ["--set-string", "service.port=8080", "--set-string", "replicaCount=2",
+              "--set-string", "config.cacheTtlSeconds=5"]
+    cmd = ["helm", "template", "x", str(CHART), *values]
+    proc = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
+    assert proc.returncode == 0, proc.stderr
+    assert "port: 8080" in proc.stdout and "replicas: 2" in proc.stdout
 
 
 def test_annotation_values_must_be_strings():

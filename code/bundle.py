@@ -267,9 +267,8 @@ def _in_scope(kube, namespace: str, gateway: str | None) -> list[tuple[str, dict
 
 
 def _attached(route: dict, namespace: str, gateway: str) -> bool:
-    return any(p.get("kind", "Gateway") == "Gateway" and p.get("name") == gateway
-               and (p.get("namespace") or _meta(route)[0]) == namespace
-               for p in (route.get("spec") or {}).get("parentRefs") or [])
+    refs = model.gateway_parent_refs((route.get("spec") or {}).get("parentRefs"))
+    return any(p.get("name") == gateway and (p.get("namespace") or _meta(route)[0]) == namespace for p in refs)
 
 
 def _targets(policy: dict, kind: str, targets: set[tuple]) -> bool:

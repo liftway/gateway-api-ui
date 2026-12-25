@@ -21,6 +21,22 @@ All notable changes to this project are documented here. The format follows
   times out keeps a plain failure answer, since it cannot change anything.
 - Escape in the auto-refresh and the account menu now returns the focus to the menu button
   instead of dropping it on the page body.
+- The Helm chart has a values schema: `helm install`, `upgrade` and `lint` refuse unknown keys and
+  wrong types and name the key. **Before you upgrade**, run `helm template` with your values: a key
+  that did nothing until now is an error.
+
+### Changed
+
+- An apply or a delete ends after 15 seconds without an answer of the Kubernetes API. The dashboard
+  then says that the object may have been changed and that you should look at it; the audit log says
+  `unknown:timeout`.
+
+### Fixed
+
+- A read of the Kubernetes API really ends after 30 seconds: it was repeated up to three times.
+- Related objects and the topology do not take a parent of another API group for a Gateway, as the
+  request tester and the conflict finder already did.
+- Escape in the refresh and account menus returns the focus to the button.
 
 ## 2.4.1 - 2026-12-25
 

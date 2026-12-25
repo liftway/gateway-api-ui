@@ -1,15 +1,19 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "gateway-api-ui chart values",
-  "description": "Hand-written schema mirroring values.yaml. Chart-native settings are closed objects so typos and wrong types are refused at install time with the offending key named. Fragments passed through to Kubernetes (podAnnotations, tolerations, resources, probes, securityContexts, parentRefs, tls, relabelings, extraRules, ...) stay free on purpose.",
+  "description": "Hand-written schema mirroring values.yaml. Chart-native settings are closed objects so typos and wrong types are refused at install time with the offending key named. Whole numbers may also come as strings (--set-string, Argo CD parameters). Fragments passed through to Kubernetes (podAnnotations, tolerations, resources, probes, securityContexts, parentRefs, tls, relabelings, extraRules, ...) stay free on purpose.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "enabled": {
+      "description": "Not read here. A parent chart that has this one as a dependency switches it with `condition: gateway-api-ui.enabled`.",
+      "type": "boolean"
+    },
     "global": {
       "description": "Helm convention: values shared with subcharts. Nothing in this chart reads it, so it stays free.",
       "type": "object"
     },
-    "replicaCount": {"type": "integer"},
+    "replicaCount": {"type": ["integer", "string"], "pattern": "^[0-9]+$"},
     "image": {
       "type": "object",
       "additionalProperties": false,
@@ -57,7 +61,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "cacheTtlSeconds": {"type": "integer"},
+        "cacheTtlSeconds": {"type": ["number", "string"], "pattern": "^[0-9]+([.][0-9]+)?$"},
         "certExpiryWarnDays": {
           "description": "Number, string or null on purpose: the chart's own validate helper must stay the one that refuses values, so it can name the exact rule (whole days, 1 to 3650).",
           "type": ["number", "string", "null"]
@@ -194,7 +198,7 @@
       "additionalProperties": false,
       "properties": {
         "type": {"type": "string"},
-        "port": {"type": "integer"}
+        "port": {"type": ["integer", "string"], "pattern": "^[0-9]+$"}
       }
     },
     "metrics": {
@@ -311,10 +315,10 @@
       "additionalProperties": false,
       "properties": {
         "enabled": {"type": "boolean"},
-        "minReplicas": {"type": "integer"},
-        "maxReplicas": {"type": "integer"},
-        "targetCPUUtilizationPercentage": {"type": "integer"},
-        "targetMemoryUtilizationPercentage": {"type": "integer"}
+        "minReplicas": {"type": ["integer", "string"], "pattern": "^[0-9]+$"},
+        "maxReplicas": {"type": ["integer", "string"], "pattern": "^[0-9]+$"},
+        "targetCPUUtilizationPercentage": {"type": ["integer", "string"], "pattern": "^[0-9]+$"},
+        "targetMemoryUtilizationPercentage": {"type": ["integer", "string"], "pattern": "^[0-9]+$"}
       }
     },
     "podDisruptionBudget": {
