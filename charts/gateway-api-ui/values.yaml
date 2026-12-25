@@ -173,7 +173,9 @@ networkPolicy:
     #   podSelector:
     #     matchLabels:
     #       app.kubernetes.io/name: prometheus
-  # Also allow traffic from other pods in this release's namespace.
+  # Also allow traffic from other pods in this release's namespace. With false, `from`
+  # must name the allowed pods: an ingress rule without any 'from' admits every source,
+  # so the render fails instead of producing a policy that restricts nothing.
   allowSameNamespace: true
   # Opt-in tighter trust for auth.mode=headers (the next major will make this the
   # default). When true, same-namespace trust is switched off whatever

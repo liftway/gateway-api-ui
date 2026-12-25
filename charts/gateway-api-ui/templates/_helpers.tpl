@@ -135,6 +135,9 @@ Fail the render for unsafe or inconsistent combinations.
 {{- fail "networkPolicy.strict=true with auth.mode=headers cannot be combined with networkPolicy.enabled=false" -}}
 {{- end -}}
 {{- end -}}
+{{- if and (include "gateway-api-ui.networkPolicyEnabled" .) (not (include "gateway-api-ui.sameNamespaceTrust" .)) (not .Values.networkPolicy.from) -}}
+{{- fail "networkPolicy: allowSameNamespace=false with empty networkPolicy.from leaves the policy's only ingress rule without any 'from', and in the NetworkPolicy API that admits every source instead of none; name the pods that may reach the dashboard in networkPolicy.from or set allowSameNamespace=true" -}}
+{{- end -}}
 {{- if .Values.metrics.separatePort -}}
 {{- $p := int .Values.metrics.port -}}
 {{- if or (lt $p 1) (gt $p 65535) (eq $p 8000) (eq $p (int .Values.service.port)) -}}

@@ -155,6 +155,19 @@ def test_strict_does_not_change_the_default_when_false():
     assert len(np_peers(docs)) == 2
 
 
+@pytest.mark.parametrize("sets", [
+    ["auth.enabled=true"],                    # header mode: policy rendered by default
+    ["networkPolicy.enabled=true"],           # no auth: policy forced on
+])
+def test_no_peer_left_fails_instead_of_admitting_everyone(sets):
+    # In the NetworkPolicy API an ingress rule with an empty 'from' matches ALL sources,
+    # so allowSameNamespace=false with empty networkPolicy.from would render a policy that
+    # restricts nothing (NOTES would claim it restricts to networkPolicy.from).
+    proc = render(*sets, "networkPolicy.allowSameNamespace=false", check=False)
+    assert proc.returncode != 0
+    assert "networkPolicy.from" in proc.stderr and "every" in proc.stderr
+
+
 # ---- NOTES.txt warnings ----
 
 def test_notes_warn_about_same_namespace_trust_in_header_mode():
