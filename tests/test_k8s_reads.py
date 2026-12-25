@@ -198,6 +198,19 @@ def test_raw_json_lists_tolerate_null_fields(monkeypatch):
     assert k.endpoint_counts() == {}
 
 
+def test_namespace_labels_degrade_on_any_read_error():
+    """namespace_labels promises None when namespaces cannot be listed; a dropped
+    connection or a read timeout is the same "cannot list" condition as the RBAC
+    refusal and must not 500 the views that only use the labels as a hint."""
+    class Refused:
+        @staticmethod
+        def list_namespace(*args, **kwargs):
+            raise TimeoutError("read timed out")
+
+    k = make_client(core=Refused())
+    assert k.namespace_labels() is None
+
+
 def test_list_reads_are_bounded_by_a_timeout(monkeypatch):
     """Every LIST read carries _request_timeout: a hung apiserver must not wedge the UI."""
     disc = Recorder(items=[])

@@ -720,7 +720,7 @@ class KubeClient:
         def _do() -> dict[str, dict[str, str]] | None:
             try:
                 items = self.core.list_namespace(_request_timeout=READ_TIMEOUT).items
-            except ApiException:
+            except Exception:  # RBAC refusal or a failed connection: labels stay unknown
                 return None
             return {ns.metadata.name: dict(ns.metadata.labels or {}) for ns in items}
         return self._cached("namespace-labels", _do)
