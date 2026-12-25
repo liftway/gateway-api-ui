@@ -268,6 +268,9 @@ class Principal:
     error: AuthError | None = field(default=None, compare=False)
     # Stable identity from the verified token's `sub` (jwt mode only; headers mode has none).
     subject: str | None = None
+    # The verified token payload (jwt mode only). Per-user visibility re-reads it with its
+    # own claim names and prefixes, independent of the display identity above.
+    claims: Mapping[str, Any] = field(default_factory=dict, compare=False)
 
     @property
     def display(self) -> str | None:
@@ -497,7 +500,7 @@ class JwtAuthenticator:
             # credentials token) is not a user session.
             return Principal(error=AuthError(401, "invalid_token", "token carries no user identity"))
         return Principal(True, name, username, email, groups,
-                         subject=_clean(claims.get("sub")))
+                         subject=_clean(claims.get("sub")), claims=claims)
 
 
 class OpenAuthenticator:

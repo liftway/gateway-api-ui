@@ -22,10 +22,14 @@ import json
 import logging
 import os
 import re
-from collections.abc import Mapping
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
-from auth import MODE_JWT, AuthConfig, ConfigError
+from auth import MAX_IDENTITY_LEN, MODE_JWT, AuthConfig, ConfigError
 
 log = logging.getLogger("gateway-api-ui")
 
@@ -241,3 +245,351 @@ class VisibilityConfig:
                 "AUTH_VISIBILITY=static but AUTH_VISIBILITY_STATIC_GROUPS is empty: "
                 "signed-in users will not see any namespaces.")
         return out
+
+
+# ---------------------------------------------------------------------------
+# identity mapping (kubectl --oidc-* style)
+# ---------------------------------------------------------------------------
+
+# A token claiming thousands of groups must not turn into thousands of reviews; anything
+# beyond this is treated as hostile and truncated (logged).
+MAX_GROUPS = 64
+SYSTEM_AUTHENTICATED = "system:authenticated"
+SYSTEM_PREFIX = "system:"
+
+
+@dataclass(frozen=True)
+class Identity:
+    """The review identity of one request: prefixed username plus prefixed groups."""
+
+    username: str | None
+    groups: tuple[str, ...]
+
+
+class IdentityMapper:
+    """Maps verified token claims to the identity the visibility decision uses.
+
+    Mirrors the API server's --oidc-username-claim/--oidc-username-prefix and
+    --oidc-groups-claim/--oidc-groups-prefix: the review name is prefix + claim value,
+    so the names match the cluster's RBAC bindings. Groups starting with system: AFTER
+    the prefix are dropped (that prefix is reserved for built-in groups; keeping them
+    could let a crafted token pose as a cluster group). Every identity gains
+    system:authenticated, exactly like a real API server request.
+    """
+
+    def __init__(self, cfg: VisibilityConfig) -> None:
+        self.cfg = cfg
+
+    def identity(self, claims: Mapping) -> Identity:
+        cfg = self.cfg
+        raw_user = claims.get(cfg.username_claim)
+        username = _clean_id(raw_user)
+        if username and cfg.username_prefix:
+            username = cfg.username_prefix + username
+        groups: list[str] = []
+        for g in _claim_groups(claims.get(cfg.groups_claim)):
+            name = cfg.groups_prefix + g
+            if name.startswith(SYSTEM_PREFIX):
+                log.info("dropping claimed group %r: names with the %s* prefix are reserved",
+                         name, SYSTEM_PREFIX)
+                continue
+            groups.append(name)
+        unique = list(dict.fromkeys(groups))[:MAX_GROUPS]
+        if len(unique) < len(groups):
+            log.warning("token claims more than %d groups; the excess are ignored", MAX_GROUPS)
+        unique.append(SYSTEM_AUTHENTICATED)
+        return Identity(username, tuple(unique))
+
+
+def _clean_id(value) -> str | None:
+    """Normalise an identity string: printable, stripped, bounded (like auth._clean)."""
+    if value is None:
+        return None
+    text = "".join(ch for ch in str(value) if ch.isprintable()).strip()
+    return text[:MAX_IDENTITY_LEN] or None
+
+
+def _claim_groups(value) -> tuple[str, ...]:
+    """Groups from a token claim: a JSON array of strings (nested lists are ignored) or
+    a comma/semicolon/line-break separated string. Same shapes auth._claim_groups accepts."""
+    if isinstance(value, list):
+        return tuple(str(x).strip() for x in value
+                     if isinstance(x, (str, int)) and str(x).strip())
+    if isinstance(value, str):
+        text = value.strip().replace("\r", ",").replace("\n", ",")
+        return tuple(p.strip() for p in text.replace(";", ",").split(",") if p.strip())
+    return ()
+
+
+# ---------------------------------------------------------------------------
+# the decision
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Decision:
+    """Which namespaces a user may see.
+
+    `namespaces` is None when the user may read the whole cluster (access-review said
+    yes cluster-wide, or the default `all` mode). Otherwise it is the set of visible
+    namespace names — possibly empty. `complete` is False when some reviews failed or
+    timed out, so the answer may be too small (fail closed); such answers are cached
+    only briefly.
+    """
+
+    namespaces: frozenset[str] | None
+    complete: bool = True
+
+    @classmethod
+    def everything(cls) -> Decision:
+        return cls(None, True)
+
+    @classmethod
+    def nothing(cls, complete: bool = True) -> Decision:
+        return cls(frozenset(), complete)
+
+    def allows(self, namespace: str | None) -> bool:
+        """Whether `namespace` is visible. None (cluster-scoped objects) is decided by
+        the caller by kind — the wrapper shows GatewayClasses to everyone."""
+        if self.namespaces is None:
+            return True
+        return namespace is not None and namespace in self.namespaces
+
+    @property
+    def limited(self) -> bool:
+        """True when the user sees a subset rather than the whole cluster."""
+        return self.namespaces is not None
+
+
+VISIBLE = Decision.everything()
+HIDDEN = Decision.nothing()              # complete "nothing" (e.g. no usable identity)
+HIDDEN_INCOMPLETE = Decision.nothing(complete=False)
+
+
+def selector_matches(sel: Selector, labels: Mapping[str, str]) -> bool:
+    """Kubernetes LabelSelector semantics (labels.Requirement.Matches)."""
+    for key, value in sel.match_labels:
+        if labels.get(key) != value:
+            return False
+    for key, op, values in sel.match_expressions:
+        actual = labels.get(key)
+        if op == "In":
+            if actual is None or actual not in values:
+                return False
+        elif op == "NotIn":
+            # a missing key satisfies NotIn, like the API server
+            if actual is not None and actual in values:
+                return False
+        elif op == "Exists":
+            if actual is None:
+                return False
+        elif op == "DoesNotExist" and actual is not None:
+            return False
+    return True
+
+
+@dataclass(frozen=True)
+class Sources:
+    """The cluster facts the decision needs, as callables so tests can fake them.
+
+    candidates: namespaces that hold dashboard objects (access-review reviews those one
+    by one); None when the list itself cannot be read.
+    namespace_labels: {namespace: labels} for static selectors; None when unreadable.
+    namespace_names: all namespace names, for intersecting static name entries; None
+    when unreadable (the configured names are then used as-is).
+    """
+
+    candidates: Callable[[], tuple[str, ...] | None] = lambda: ()
+    namespace_labels: Callable[[], dict[str, dict[str, str]] | None] = lambda: {}
+    namespace_names: Callable[[], tuple[str, ...] | None] = lambda: ()
+
+
+Reviewer = Callable[[dict], bool]  # runs one SubjectAccessReview; raises on failure
+
+
+class Resolver:
+    """Caches per-user visibility decisions; singleflies concurrent computations.
+
+    Fail-closed everywhere: an error, a timeout or an unusable identity hides
+    namespaces, it never shows them. Complete decisions live cache_seconds; incomplete
+    ones only a few seconds so a recovered API server is noticed quickly.
+    """
+
+    INCOMPLETE_SECONDS = 5.0
+    MAX_CACHE_ENTRIES = 512
+    MAX_LOCKS = 1024
+
+    def __init__(self, cfg: VisibilityConfig, sources: Sources, reviewer: Reviewer | None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.cfg = cfg
+        self.sources = sources
+        self.reviewer = reviewer
+        self._clock = clock
+        self._mapper = IdentityMapper(cfg)
+        self._cache: OrderedDict[tuple, tuple[Decision, float]] = OrderedDict()
+        self._mu = threading.Lock()
+        self._locks: OrderedDict[tuple, threading.Lock] = OrderedDict()
+        # Budget for ONE full decision (all its reviews), not per review.
+        self.deadline_seconds = 10.0
+        self.parallel = 8
+
+    # -- identity / cache key ------------------------------------------------
+
+    def identity_of(self, principal) -> Identity:
+        return self._mapper.identity(getattr(principal, "claims", None) or {})
+
+    @staticmethod
+    def key_of(identity: Identity) -> tuple:
+        return (identity.username, identity.groups)
+
+    # -- public API ------------------------------------------------------------
+
+    def visible(self, principal) -> Decision:
+        """The cached (or freshly computed) decision for this principal."""
+        identity = self.identity_of(principal)
+        key = self.key_of(identity)
+        with self._mu:
+            entry = self._cache.get(key)
+            if entry and entry[1] > self._clock():
+                self._cache.move_to_end(key)
+                return entry[0]
+        lock = self._lock_for(key)
+        if not lock.acquire(timeout=self.deadline_seconds + 5.0):
+            # The owner is still computing (or stuck): fail closed, cache nothing.
+            return HIDDEN_INCOMPLETE
+        try:
+            with self._mu:
+                entry = self._cache.get(key)
+                if entry and entry[1] > self._clock():
+                    self._cache.move_to_end(key)
+                    return entry[0]
+            decision = self._compute(identity)
+            ttl = self.cfg.cache_seconds if decision.complete else self.INCOMPLETE_SECONDS
+            with self._mu:
+                self._cache[key] = (decision, self._clock() + ttl)
+                self._cache.move_to_end(key)
+                while len(self._cache) > self.MAX_CACHE_ENTRIES:
+                    self._cache.popitem(last=False)
+            return decision
+        finally:
+            lock.release()
+
+    def refresh(self, principal) -> None:
+        """Drop the caller's cached decision (used by /api/refresh)."""
+        key = self.key_of(self.identity_of(principal))
+        with self._mu:
+            self._cache.pop(key, None)
+
+    def _lock_for(self, key: tuple) -> threading.Lock:
+        with self._mu:
+            lock = self._locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._locks[key] = lock
+                self._locks.move_to_end(key)
+                while len(self._locks) > self.MAX_LOCKS:
+                    self._locks.popitem(last=False)
+            return lock
+
+    # -- computation -----------------------------------------------------------
+
+    def _compute(self, identity: Identity) -> Decision:
+        if self.cfg.mode == VISIBILITY_STATIC:
+            return self._static(identity)
+        return self._access_review(identity)
+
+    # -- static mode -----------------------------------------------------------
+
+    def _static(self, identity: Identity) -> Decision:
+        groups = set(identity.groups)
+        names: set[str] = set()
+        selectors: list[Selector] = []
+        matched = False
+        for group, entries in self.cfg.static_groups.items():
+            if group not in groups:
+                continue
+            matched = True
+            for entry in entries:
+                if isinstance(entry, str):
+                    names.add(entry)
+                else:
+                    selectors.append(entry)
+        if not matched:
+            return Decision.nothing()
+        if selectors:
+            labels = self.sources.namespace_labels()   # None = unreadable: fail closed
+            if labels is None:
+                log.warning("cannot read namespace labels; static selectors stay unresolved")
+                return Decision(frozenset(names), complete=False)
+            for sel in selectors:
+                for ns, ns_labels in labels.items():
+                    if selector_matches(sel, ns_labels):
+                        names.add(ns)
+        known = self.sources.namespace_names()
+        if known:   # None (unreadable) or empty (listing refused) leaves the names as-is
+            names &= set(known)
+        return Decision(frozenset(names), complete=True)
+
+    # -- access-review mode ----------------------------------------------------
+
+    def _access_review(self, identity: Identity) -> Decision:
+        if not identity.username or self.reviewer is None:
+            # No usable review identity (e.g. a token without the configured claim):
+            # nothing is visible; complete, because retrying cannot change it.
+            return Decision.nothing()
+        try:
+            cluster_wide = self._review(identity, None)
+        except Exception as exc:  # any failure hides namespaces, never shows them
+            log.info("cluster-wide review failed: %s: %s", type(exc).__name__, exc)
+            return HIDDEN_INCOMPLETE
+        if cluster_wide:
+            return Decision.everything()          # cluster-wide list permission
+        candidates = self.sources.candidates()
+        if candidates is None:
+            log.warning("cannot list candidate namespaces; visibility stays undetermined")
+            return HIDDEN_INCOMPLETE
+        if not candidates:
+            return Decision.nothing()
+        allowed, complete = self._review_namespaces(identity, candidates)
+        return Decision(frozenset(allowed), complete=complete)
+
+    def _review(self, identity: Identity, namespace: str | None) -> bool:
+        """One SubjectAccessReview; raises on transport/authority errors."""
+        attributes: dict = {"verb": "list", "group": "gateway.networking.k8s.io",
+                            "resource": "httproutes"}
+        if namespace:
+            attributes["namespace"] = namespace
+        spec = {"apiVersion": "authorization.k8s.io/v1", "kind": "SubjectAccessReview",
+                "spec": {"user": identity.username, "groups": list(identity.groups),
+                         "resourceAttributes": attributes}}
+        return self.reviewer(spec)
+
+    def _review_namespaces(self, identity: Identity,
+                           candidates: tuple[str, ...]) -> tuple[set[str], bool]:
+        """Review candidate namespaces in parallel under one overall deadline."""
+        deadline = self._clock() + self.deadline_seconds
+        allowed: set[str] = set()
+        failures = 0
+        with ThreadPoolExecutor(max_workers=min(self.parallel, max(len(candidates), 1))) as pool:
+            futures = {pool.submit(self._review_one, identity, ns, deadline): ns
+                       for ns in candidates}
+            for future in as_completed(futures):
+                ok, error = future.result()
+                if ok:
+                    allowed.add(futures[future])
+                elif error:
+                    failures += 1
+        if failures:
+            log.warning("%d namespace review(s) failed or timed out; "
+                        "those namespaces stay hidden", failures)
+        return allowed, failures == 0
+
+    def _review_one(self, identity: Identity, ns: str,
+                    deadline: float) -> tuple[bool, str | None]:
+        """(allowed, error) for one namespace; errors are reported, never raised."""
+        if self._clock() >= deadline:
+            return False, "deadline passed"
+        try:
+            return self._review(identity, ns), None
+        except Exception as exc:
+            log.info("review for namespace %s failed: %s: %s", ns, type(exc).__name__, exc)
+            return False, f"{type(exc).__name__}: {exc}"
