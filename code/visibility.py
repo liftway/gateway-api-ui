@@ -596,6 +596,21 @@ class Resolver:
             return False, f"{type(exc).__name__}: {exc}"
 
 
+def write_review_spec(identity: Identity, group: str, resource: str, verb: str,
+                      namespace: str | None) -> dict:
+    """One SubjectAccessReview spec for a WRITE verb (the read reviews always ask `list`).
+
+    app.py runs this fresh for every apply/delete so a user cannot write into a
+    namespace their (cached) read decision shows; `namespace` is omitted for
+    cluster-scoped kinds, where the apiserver answers for the cluster-wide permission."""
+    attributes: dict = {"verb": verb, "group": group, "resource": resource}
+    if namespace:
+        attributes["namespace"] = namespace
+    return {"apiVersion": "authorization.k8s.io/v1", "kind": "SubjectAccessReview",
+            "spec": {"user": identity.username, "groups": list(identity.groups),
+                     "resourceAttributes": attributes}}
+
+
 # ---------------------------------------------------------------------------
 # the principal of the running request
 # ---------------------------------------------------------------------------

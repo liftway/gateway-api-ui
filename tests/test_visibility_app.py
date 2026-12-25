@@ -324,3 +324,120 @@ def test_refresh_without_identity_does_not_reask(make):
     make.kube = kube
     c = make.client({})                    # all mode: no resolver
     assert c.post("/api/refresh").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# writes: a fresh review with the real verb, before the cluster is touched
+# ---------------------------------------------------------------------------
+
+ENV_WRITE = {**ENV, "WRITE_ENABLED": "true", "AUTH_WRITE_GROUPS": "ops"}
+
+
+def writer(signer, **extra):
+    """Alice may write (group ops) and may read team-a only."""
+    return bearer(signer.token({"sub": "alice", "groups": ["/readers", "/ops"], **extra}))
+
+
+ROUTE_DOC = ("apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\n"
+             "metadata:\n  name: {n}\n  namespace: {ns}\nspec: {{}}\n")
+
+
+def test_write_into_an_invisible_namespace_is_refused_before_the_cluster(make, rsa_signer):
+    kube = two_tenants()
+    c = vis_client(make, rsa_signer, kube, env=ENV_WRITE)
+    applied = []
+    kube.apply_object = lambda obj, dry_run=False: applied.append(obj) or {"action": "created"}
+    r = c.post("/api/apply", json={"yaml": ROUTE_DOC.format(n="r1", ns="team-b")},
+               headers=writer(rsa_signer))
+    assert r.status_code == 403 and r.json()["code"] == "write_forbidden"
+    assert applied == []                   # nothing reached the (fake) cluster
+
+
+def test_apply_runs_a_fresh_create_and_update_review(make, rsa_signer):
+    kube = two_tenants()
+    c = vis_client(make, rsa_signer, kube, env=ENV_WRITE)
+    before = len(kube.sar_calls)
+    r = c.post("/api/apply", json={"yaml": ROUTE_DOC.format(n="r1", ns="team-a")},
+               headers=writer(rsa_signer))
+    assert r.status_code == 200 and r.json()["results"][0]["action"] == "created"
+    reviews = [s["spec"]["resourceAttributes"] for s in kube.sar_calls[before:]]
+    assert {"verb": "create", "group": "gateway.networking.k8s.io", "resource": "httproutes",
+            "namespace": "team-a"} in reviews
+    assert {"verb": "update", "group": "gateway.networking.k8s.io", "resource": "httproutes",
+            "namespace": "team-a"} in reviews
+
+
+def test_write_review_runs_again_even_when_the_read_decision_is_cached(make, rsa_signer):
+    """The refusal must not depend on the read cache having expired: a namespace the
+    user cannot see is refused on every request, fresh review each time."""
+    kube = two_tenants()
+    c = vis_client(make, rsa_signer, kube, env=ENV_WRITE)
+    h = writer(rsa_signer)
+    c.get("/api/gateways", headers=h)      # read decision cached now
+    before = len(kube.sar_calls)
+    r = c.post("/api/apply", json={"yaml": ROUTE_DOC.format(n="r1", ns="team-b")}, headers=h)
+    assert r.status_code == 403
+    assert len(kube.sar_calls) > before    # a NEW review, not the cached decision
+
+
+def test_delete_runs_a_fresh_delete_review(make, rsa_signer):
+    kube = two_tenants()
+    c = vis_client(make, rsa_signer, kube, env=ENV_WRITE)
+    kube.deleted.append(("HTTPRoute", "web-a", "team-a"))
+    r = c.delete("/api/object?kind=HTTPRoute&name=web-a&namespace=team-a",
+                 headers=writer(rsa_signer))
+    assert r.status_code == 200
+    reviews = [s["spec"]["resourceAttributes"] for s in kube.sar_calls]
+    assert {"verb": "delete", "group": "gateway.networking.k8s.io", "resource": "httproutes",
+            "namespace": "team-a"} in reviews
+
+
+def test_write_review_refusal_is_audited_not_answered(make, rsa_signer, caplog):
+    import logging
+    c = vis_client(make, rsa_signer, two_tenants(), env=ENV_WRITE)
+    with caplog.at_level(logging.INFO, logger="gateway-api-ui.audit"):
+        r = c.post("/api/apply", json={"yaml": ROUTE_DOC.format(n="r1", ns="team-b")},
+                   headers=writer(rsa_signer))
+    assert r.status_code == 403
+    assert "team-b" not in r.text          # the reason is not disclosed to the caller
+    lines = [json.loads(x.message.removeprefix("audit ")) for x in caplog.records
+             if x.name == "gateway-api-ui.audit"]
+    assert any(x.get("result") == "denied:not_visible" and x.get("namespace") == "team-b"
+               for x in lines)
+
+
+def test_write_review_failure_fails_closed(make, rsa_signer):
+    kube = two_tenants()
+
+    def broken(spec):
+        raise RuntimeError("apiserver unreachable")
+
+    c = vis_client(make, rsa_signer, kube, env=ENV_WRITE, sar=broken)
+    r = c.post("/api/apply", json={"yaml": ROUTE_DOC.format(n="r1", ns="team-a")},
+               headers=writer(rsa_signer))
+    assert r.status_code == 403 and r.json()["code"] == "write_forbidden"
+
+
+def test_static_mode_refuses_cluster_scoped_writes(make, rsa_signer):
+    """A namespace map cannot answer for GatewayClass: refuse without asking."""
+    kube = two_tenants()
+    env = {**ENV_STATIC, "WRITE_ENABLED": "true", "AUTH_WRITE_GROUPS": "ops"}
+    c = vis_client(make, rsa_signer, kube, env=env, sar=None)
+    gc_doc = "apiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\n" \
+             "metadata:\n  name: gc-new\nspec:\n  controllerName: example\n"
+    r = c.post("/api/apply", json={"yaml": gc_doc}, headers=writer(rsa_signer))
+    assert r.status_code == 403 and r.json()["code"] == "write_forbidden"
+    assert kube.applied == []
+    # a namespaced write inside the visible namespace still works (cached decision)
+    r = c.post("/api/apply", json={"yaml": ROUTE_DOC.format(n="r1", ns="team-a")},
+               headers=writer(rsa_signer))
+    assert r.status_code == 200
+
+
+def test_writes_in_all_mode_need_no_review(make):
+    kube = two_tenants()
+    make.kube = kube
+    c = make.client({"WRITE_ENABLED": "true", "WRITE_ALLOW_UNAUTHENTICATED": "true"})
+    r = c.post("/api/apply", json={"yaml": ROUTE_DOC.format(n="r1", ns="team-b")})
+    assert r.status_code == 200
+    assert kube.sar_calls == []

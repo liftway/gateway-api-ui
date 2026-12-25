@@ -323,6 +323,7 @@ def create_app(settings: Settings | None = None,
     # from the RAW client (its listings must stay unfiltered); endpoints get the wrapper
     # from kube() instead. /metrics and the metrics-server thread keep the raw client.
     resolver = None
+    reviewer = None
     if settings.visibility.per_user:
         def _candidates() -> tuple[str, ...] | None:
             """Namespaces that hold dashboard objects: the set access-review mode reviews
@@ -339,7 +340,6 @@ def create_app(settings: Settings | None = None,
             candidates=_candidates,
             namespace_labels=lambda: raw_kube().namespace_labels(),
             namespace_names=lambda: tuple(raw_kube().list_namespaces()))
-        reviewer = None
         if settings.visibility.mode == visibility.VISIBILITY_ACCESS_REVIEW:
             def reviewer(spec: dict) -> bool:
                 return raw_kube().create_subject_access_review(spec)
@@ -894,6 +894,41 @@ def create_app(settings: Settings | None = None,
             raise ApiError(403, "not authorized to modify objects", "write_forbidden")
 
 
+    def check_write_review(request: Request, audit_verb: str, verb: str, kind, ns, name) -> None:
+        """The fresh per-write permission review (access-review visibility mode only).
+
+        Asks the apiserver the REAL verb before the dashboard touches the cluster, so a
+        user cannot write into a namespace their (cached) read decision still shows.
+        apply is reviewed as create AND update, because the apiserver applies
+        create-or-replace and the dashboard cannot know whether the object exists.
+        Static mode has no reviewer: there the cached decision decides (checked again by
+        the client wrapper), and cluster-scoped objects are refused, because a namespace
+        map cannot answer for them. A review that errors refuses the write (fail
+        closed). Why a write was refused is an audit-trail fact, never an answer body.
+        """
+        if reviewer is None:
+            return
+        reg = KIND_REGISTRY.get(kind) if isinstance(kind, str) else None
+        if reg is None:
+            return                      # unsupported kinds get their own 400 + audit line
+        group, _versions, plural, namespaced = reg
+        if namespaced and not ns:
+            return                      # nothing to review; the client wrapper refuses
+        p = principal_of(request)
+        spec = visibility.write_review_spec(resolver.identity_of(p), group, plural, verb,
+                                            ns if namespaced else None)
+        try:
+            allowed = reviewer(spec)
+        except Exception as exc:
+            log.warning("write review failed for %s %s/%s: %s: %s", kind, ns, name,
+                        type(exc).__name__, exc)
+            audit(request, audit_verb, kind, ns, name, "denied:review_failed")
+            raise ApiError(403, "not authorized to modify objects", "write_forbidden") from exc
+        if not allowed:
+            audit(request, audit_verb, kind, ns, name, "denied:not_visible")
+            raise ApiError(403, "not authorized to modify objects", "write_forbidden")
+
+
     def _apply_error(request: Request, verb: str, kind, namespace, name, exc: Exception,
                      label: str, **extra) -> ApiError:
         status = getattr(exc, "status", None)
@@ -964,6 +999,10 @@ def create_app(settings: Settings | None = None,
         for doc in docs:
             meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
             kind, name, ns = doc.get("kind"), meta.get("name"), meta.get("namespace")
+            # fresh reviews BEFORE anything is written; outside the try so a refusal is
+            # not reshaped into the invalid-manifest 400 of the apply errors below
+            for verb in ("create", "update"):
+                check_write_review(request, "apply" + suffix, verb, kind, ns, name)
             try:
                 if not isinstance(kind, str) or not isinstance(name, str):
                     raise ValueError("manifest must have kind and metadata.name")
@@ -1017,6 +1056,8 @@ def create_app(settings: Settings | None = None,
             # unsupported kind the same way, so delete must not stay silent.
             audit(request, "delete", kind, namespace, name, "error:invalid")
             raise ApiError(400, "unsupported kind", "unsupported_kind")
+        # the fresh delete review runs before the client call (see check_write_review)
+        check_write_review(request, "delete", "delete", kind, _ns(namespace), name)
         try:
             k.delete_object(kind, name, _ns(namespace))
         except ValueError as exc:
