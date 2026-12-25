@@ -31,19 +31,14 @@ All notable changes to this project are documented here. The format follows
   still counts the whole cluster. The chart value `auth.visibility` renders the needed
   `subjectaccessreviews` `create` rule only in `access-review` mode.
 
-### Fixed
+### Security
 
-- With per-user visibility, the conflict analysis served the whole-cluster `truncated` count, so a
-  limited user could read how many findings hide in namespaces they cannot see. The count now covers
-  only the findings cut on Gateways the user can see (and stays the whole-cluster number for a user
-  who sees everything).
-- In `static` visibility mode, group names matched with a full Unicode case fold: a token group
-  spelled with a look-alike character (the Kelvin sign `K` for a plain `k`) received the namespaces
-  of the configured group it resembled. Names now match ASCII case-insensitively, as documented.
-- The allow-list and the write groups folded group names the same Unicode way, so a token group
-  spelled with a look-alike character passed `AUTH_ALLOWED_GROUPS` and `AUTH_WRITE_GROUPS` (a write
-  with the dashboard's rights included). They now match ASCII case-insensitively, like the static
-  map, through the same `fold_group` helper.
+- The allow-list and the write groups (`AUTH_ALLOWED_GROUPS`, `AUTH_WRITE_GROUPS`) matched group names
+  after a full Unicode case fold, so a token group spelled with a look-alike character (the Kelvin sign
+  U+212A for a plain `k`) counted as the configured group. Only a user who can choose the name of a group
+  in the identity provider could use this, and only with `AUTH_MODE=jwt`. Names now match without regard
+  to the case of ASCII letters only. A configured name with other letters, for example Cyrillic, must now
+  be written in the case the token carries.
 
 ## 2.5.0 - 2026-12-25
 
