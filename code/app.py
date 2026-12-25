@@ -481,7 +481,8 @@ def create_app(settings: Settings | None = None,
         if informers is not None:
             # warm-up state (None once warm) and the short per-informer state table
             out["warming"] = informers.warming()
-            out["informers"] = informers.state_rows()
+            if not limited():     # the counts and times cover the whole cluster
+                out["informers"] = informers.state_rows()
         return out
 
     # ---------------------------------------------------------------------
