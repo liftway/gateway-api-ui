@@ -31,6 +31,16 @@ All notable changes to this project are documented here. The format follows
   still counts the whole cluster. The chart value `auth.visibility` renders the needed
   `subjectaccessreviews` `create` rule only in `access-review` mode.
 
+### Fixed
+
+- With per-user visibility, the conflict analysis served the whole-cluster `truncated` count, so a
+  limited user could read how many findings hide in namespaces they cannot see. The count now covers
+  only the findings cut on Gateways the user can see (and stays the whole-cluster number for a user
+  who sees everything).
+- In `static` visibility mode, group names matched with a full Unicode case fold: a token group
+  spelled with a look-alike character (the Kelvin sign `K` for a plain `k`) received the namespaces
+  of the configured group it resembled. Names now match ASCII case-insensitively, as documented.
+
 ## 2.5.0 - 2026-12-25
 
 ### Added

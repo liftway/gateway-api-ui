@@ -167,6 +167,7 @@ auth:
   #       - team-b
   #     /tenant-support:
   #       - matchLabels: {tenant: support}
+  # Names match case-insensitively (ASCII only) and ignore a leading /.
   visibilityStaticGroups: {}
 
 # Restricts which pods may reach the dashboard's Service directly.

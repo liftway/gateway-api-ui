@@ -75,12 +75,14 @@ a statement of intent, not a promise of dates.
   views of the export moment — with a hardened reader (size, entry count and zip-bomb limits applied
   before unpacking) and honest "not in this bundle" answers where the export holds no data.
 
-### 2.6 (in progress)
+### 2.6 (per-user namespace visibility)
 
 - Per-user namespace visibility (`AUTH_VISIBILITY`): a signed-in user sees only the namespaces they may
   read — decided by the apiserver with SubjectAccessReviews (`access-review`) or by a fixed group map
-  (`static`). Objects elsewhere answer `404`, conflict findings name only the visible side, writes are
+  (`static`). Objects elsewhere answer `404`, conflict findings name only the visible side (their
+  truncation count covers only Gateways the user can see), writes are
   refused before the cluster is touched, and the account menu shows the user their namespace list.
+  Audited against cross-tenant disclosure; the proofs live in `tests/test_visibility_leaks.py`.
 
 ## Next
 

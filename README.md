@@ -339,7 +339,7 @@ as values (right-hand column of each table).
 | `AUTH_VISIBILITY_GROUPS_CLAIM` | `groups` | `auth.visibilityGroupsClaim` | per-user modes: token claim with the groups for the review (mirrors `--oidc-groups-claim`) |
 | `AUTH_VISIBILITY_GROUPS_PREFIX` | empty | `auth.visibilityGroupsPrefix` | per-user modes: prefix prepended to each group (mirrors `--oidc-groups-prefix`) |
 | `AUTH_VISIBILITY_CACHE_SECONDS` | `60` | `auth.visibilityCacheSeconds` | per-user modes: seconds a user's answer is cached; incomplete answers are kept only 5 s |
-| `AUTH_VISIBILITY_STATIC_GROUPS` | empty | `auth.visibilityStaticGroups` | `static` mode only: group name → list of namespace names and label selector objects |
+| `AUTH_VISIBILITY_STATIC_GROUPS` | empty | `auth.visibilityStaticGroups` | `static` mode only: group name → list of namespace names and label selector objects; names match case-insensitively (ASCII only) and ignore a leading `/` |
 | `AUTH_NAME_HEADER` | `X-Auth-Request-User` | `auth.headers.name` | header mode: display name |
 | `AUTH_USERNAME_HEADER` | `X-Auth-Request-Preferred-Username` | `auth.headers.username` | header mode: user name |
 | `AUTH_EMAIL_HEADER` | `X-Auth-Request-Email` | `auth.headers.email` | header mode: e-mail |
@@ -445,13 +445,16 @@ it only when `auth.visibility=access-review`.
 members see, as namespace names and label selector objects (for example
 `{"/platform-team": ["team-a", "team-b"], "/tenant-support": [{"matchLabels": {"tenant": "support"}}]}`).
 A user in several groups sees the union. Groups are matched like the allow-list: leading `/` and
-case are ignored. Label values are strings (`"true"`, not `true`), and an empty selector is refused:
-it would open every namespace.
+case are ignored — ASCII letters only, so a group spelled with a Unicode look-alike character (the
+Kelvin sign `K` for a plain `k`, for example) does not match. Label values are strings (`"true"`, not
+`true`), and an empty selector is refused: it would open every namespace.
 
 What a limited user gets: lists, counts, the topology graph and the request tester show only their
 namespaces; objects elsewhere answer `404` as if they did not exist, and so do conflict findings that
 would name them (a conflict is reported when it involves something the user can see, with the other
-side named as "a route in a namespace you cannot see"). A Gateway in a hidden namespace that a visible
+side named as "a route in a namespace you cannot see"). The analysis `truncated` count covers only
+findings cut on Gateways in their namespaces: the whole-cluster number would tell them how busy the
+hidden namespaces are. A Gateway in a hidden namespace that a visible
 route attaches to appears in the topology only, with its name, class, health and the ports the route
 uses. A
 backend Service in a hidden namespace is shown as "in a namespace you cannot see", not as missing. The
@@ -462,7 +465,8 @@ namespace the user cannot see are refused with `403` before the cluster is touch
 `access-review` mode with a fresh review of the real verb (`create` and `update` for an apply,
 `delete` for a delete) on every request, so a cached read answer can never widen a write.
 `/metrics` keeps reporting the whole cluster (counts only, no names), because Prometheus scrapes it
-with the dashboard's ServiceAccount. The account menu shows the user their mode and namespace list
+with the dashboard's ServiceAccount. The response time of the conflict analysis also grows with the whole
+cluster. The account menu shows the user their mode and namespace list
 (`/api/me` reports `visibilityMode` and `visibleNamespaces`); the Refresh button re-asks the user's
 own answer at most once per 5 seconds.
 
@@ -845,7 +849,8 @@ the controller's `Conflicted` condition (`agree`, `dashboard_only`, `controller_
 | `too_many_routes` | the listener has more attached routes than the limit, so its routes were not compared |
 
 Limits: at most 2,000 attached routes are checked per listener (more produces one `too_many_routes`
-finding), at most 1,000 findings are returned (`truncated` counts the rest), a hostname claim names at
+finding), at most 1,000 findings are returned (`truncated` counts the rest; for a user with per-user
+visibility it counts only the cuts on Gateways they can see), a hostname claim names at
 most 10 routes and a shadowed rule at most 5 shadowing rules. Matching is linear in the number of
 matches (canonical keys in a dictionary), so 2,000 routes on one listener are analysed in well under a
 second. Routes that omit `hostnames` are grouped apart from routes that name the listener's hostname,
