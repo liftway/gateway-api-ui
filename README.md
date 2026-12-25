@@ -276,7 +276,7 @@ With the container image:
 
 ```bash
 docker run --rm -p 8000:8000 -v "$HOME/.kube:/home/appuser/.kube:ro" \
-  -e KUBECONFIG=/home/appuser/.kube/config ghcr.io/liftway/gateway-api-ui:2.4.1
+  -e KUBECONFIG=/home/appuser/.kube/config ghcr.io/liftway/gateway-api-ui:2.5.0
 ```
 
 Mounting a kubeconfig gives the container your credentials; prefer a read-only kubeconfig for a

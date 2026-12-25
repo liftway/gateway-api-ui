@@ -95,6 +95,7 @@ Merging a version bump **is** the release. There is nothing to tag or run by han
 
 1. In a pull request, bump `version` and `appVersion` in `charts/gateway-api-ui/Chart.yaml` (they must
    be equal and `MAJOR.MINOR.PATCH`), the image tag in `deploy/deployment.yaml` and the README example,
+   `DASHBOARD_VERSION` in `code/version.py`,
    and add a `## <version> - YYYY-MM-DD` section to `CHANGELOG.md` (it becomes the GitHub Release
    notes). The **release guard** check in CI fails the pull request if any of that is inconsistent or the tag
    `v<version>` already exists. Run it locally with
