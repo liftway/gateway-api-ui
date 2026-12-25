@@ -86,3 +86,14 @@ def test_search_controls_expose_the_active_option_to_assistive_tech():
     assert '<div class="ns-list" role="listbox" id="ns-list" aria-label="Namespaces">' in html
     assert 'id="ns-o-0"' in html and ':id="\'ns-o-\' + (i + 1)"' in html
     assert '<div class="pop ns-pop" x-show="nsPicker.open" x-cloak role="listbox" aria-label="Namespaces"' not in html
+
+
+def test_refresh_status_is_not_a_per_second_live_region():
+    html, _js, _css = _ui()
+    # Reproduced in Firefox: the top-bar span is a role="status" live region whose text
+    # ("Updated 5s ago" ...) changes every second, so a screen reader announced it every
+    # second. The ticking text must not be live; a visually hidden live region announces
+    # the refresh itself (its text only changes when data was actually reloaded).
+    fresh = _tag(html, 'class="fresh hide-sm"')
+    assert 'role="status"' not in fresh and "updatedLabel()" in fresh
+    assert '<span class="sr-only" role="status" x-text="updatedExact()"></span>' in html

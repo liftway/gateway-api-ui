@@ -173,7 +173,7 @@
         </div>
       </div>
 
-      <span class="fresh hide-sm" role="status" :title="updatedExact()" x-text="updatedLabel()"></span>
+      <span class="sr-only" role="status" x-text="updatedExact()"></span><span class="fresh hide-sm" :title="updatedExact()" x-text="updatedLabel()"></span>
 
       <button class="ctl ctl-icon" type="button" :class="loading && 'spinning'" @click="reload(true)" title="Refresh now" aria-label="Refresh now"><span class="icon" style="--icon:url(/icons/refresh-cw.svg)" aria-hidden="true"></span></button>
       <button class="ctl ctl-icon" type="button" @click="toggleTheme()" :title="dark ? 'Switch to light theme' : 'Switch to dark theme'" :aria-label="dark ? 'Switch to light theme' : 'Switch to dark theme'">
