@@ -710,6 +710,20 @@ The dashboard reads standard Gateway API objects (`gateway.networking.k8s.io`: `
 
 The automated tests (`pytest`) use a fake Kubernetes client, so no controller is exercised by CI.
 
+## Scale and measured limits
+
+Measured with the fake-cluster benchmark (`python benchmarks/bench_api.py`) on 300 namespaces, 200
+Gateways, 5,000 routes with 3 rules, 5,000 Services and 2,000 policies (Ryzen 9 7950X3D, 125 GB,
+Python 3.13). One browser, warm cache: namespace-scoped reads 1–5 ms, full-cluster views 5–560 ms
+(`/api/graph` ≈ 0.56 s, 3.9 MB body); the first call after a cache expiry adds one conflicts
+analysis (0.3–0.9 s). Peak memory per request under 65 MB, server process ~560 MB RSS. Ten
+concurrent browsers: `/api/graph` p95 ≈ 1.8 s with a limited view and ≈ 10 s in `all` mode or with
+200 ms reviews, `/api/routes` p95 0.7–5.7 s, `/api/gateways` p95
+45–712 ms, `/api/me` over 700 req/s. Per-user decisions are cached 60 s and cost one round of
+reviews per user: ~0.25 s cold with 5 ms reviews, ~8 s with 200 ms reviews (a review deadline can
+leave parts of a cold user's first view hidden until the decision completes); `static` adds no
+measurable cost.
+
 ## Metrics
 
 `/metrics` exposes the dashboard's own HTTP metrics and the current state of the Gateway API objects,

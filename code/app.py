@@ -30,6 +30,7 @@ import metrics
 import metrics_server
 import model
 import prom
+import request_decision
 import request_tester
 import security
 import visibility
@@ -346,13 +347,16 @@ def create_app(settings: Settings | None = None,
         resolver = visibility.Resolver(settings.visibility, sources, reviewer)
 
     scoped: dict = {"client": None}
+    # One decision per request: ScopedKube and the endpoints ask this instead of the
+    # resolver directly, so the claims are mapped once, not once per object ask.
+    scoped_decision = request_decision.RequestDecision(resolver) if resolver is not None else None
 
     def kube() -> KubeClient:
         base = raw_kube()
         if resolver is None:
             return base
         if scoped["client"] is None:
-            scoped["client"] = visibility.ScopedKube(base, resolver)
+            scoped["client"] = visibility.ScopedKube(base, scoped_decision)
         return scoped["client"]
 
     def decision() -> visibility.Decision:
@@ -360,7 +364,9 @@ def create_app(settings: Settings | None = None,
         if resolver is None:
             return visibility.VISIBLE
         p = visibility.current_principal()
-        return resolver.visible(p) if p is not None else visibility.HIDDEN
+        if p is None:
+            return visibility.HIDDEN
+        return scoped_decision.visible(p)
 
     def can_see(namespace: str | None) -> bool:
         return decision().allows(namespace)
@@ -407,7 +413,7 @@ def create_app(settings: Settings | None = None,
         view["visibilityMode"] = settings.visibility.mode
         view["visibleNamespaces"] = None
         if resolver is not None and p.authenticated:
-            d = resolver.visible(p)
+            d = scoped_decision.visible(p)
             if d.namespaces is not None:
                 view["visibleNamespaces"] = sorted(d.namespaces)
         return view
@@ -548,7 +554,10 @@ def create_app(settings: Settings | None = None,
     # Conflict findings span the whole cluster (a namespace filter only narrows what is shown).
     # The analysis is memoised on the identity of the cached lists, which the kube client
     # replaces when its cache expires; holding the lists keeps their ids from being reused.
-    cx: dict = {"memo": None}     # (key, the lists, value), replaced as one
+    # The compute lock keeps a cache expiry from being analysed once per waiting browser:
+    # the first requester analyses, the others wait and are served the same value (a fresh
+    # expiry hands every requester the same list objects, so their keys match).
+    cx: dict = {"memo": None, "compute": threading.Lock()}     # replaced as one
 
     def _conflicts() -> dict:
         # Analysed from the unfiltered lists, also for a user who sees only some namespaces:
@@ -562,12 +571,17 @@ def create_app(settings: Settings | None = None,
         if memo is not None and memo[0] == key:
             value = memo[2]
         else:
-            gws = [model.gateway_view(o) for o in gws_raw]
-            rts = [model.route_view(o, t) for t, items in zip(("http", "grpc"), raw, strict=True) for o in items]
-            value = conflicts.analyze(gws, rts, labels)
-            value["byObject"] = conflicts.by_object(conflicts.problems_only(value["findings"]))  # badges, Problems
-            value["byObjectAll"] = conflicts.by_object(value["findings"])                         # detail panel
-            cx["memo"] = (key, (gws_raw, raw, labels), value)
+            with cx["compute"]:
+                memo = cx["memo"]          # another request may have analysed while we waited
+                if memo is not None and memo[0] == key:
+                    value = memo[2]
+                else:
+                    gws = [model.gateway_view(o) for o in gws_raw]
+                    rts = [model.route_view(o, t) for t, items in zip(("http", "grpc"), raw, strict=True) for o in items]
+                    value = conflicts.analyze(gws, rts, labels)
+                    value["byObject"] = conflicts.by_object(conflicts.problems_only(value["findings"]))  # badges, Problems
+                    value["byObjectAll"] = conflicts.by_object(value["findings"])                         # detail panel
+                    cx["memo"] = (key, (gws_raw, raw, labels), value)
         if not limited():
             return value
         # The analysis is shared between users; each limited one gets their own cut of it.
@@ -1342,7 +1356,7 @@ def create_app(settings: Settings | None = None,
             out.append({"kind": "Gateway", "name": v["name"], "namespace": v["namespace"], "health": v["health"]})
         for t in ROUTE_KINDS:
             for o in k.list_gateway(ROUTE_KINDS[t], ns):
-                v = model.route_view(o, t)
+                v = model.route_summary(o, t)   # slim view: the index wants 4 fields per route
                 out.append({"kind": v["kind"], "name": v["name"], "namespace": v["namespace"], "health": v["health"]})
         for pk in POLICY_KINDS:
             for o in k.list_kind(pk, ns):
@@ -1453,6 +1467,7 @@ def create_app(settings: Settings | None = None,
                     refresh_seen[p.username or ""] = now
             if decision_due:
                 resolver.refresh(p)
+                scoped_decision.forget(p)      # the next ask in this request recomputes
         return {"status": "ok", "invalidated": due}
 
 

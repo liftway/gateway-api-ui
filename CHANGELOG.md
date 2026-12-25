@@ -30,9 +30,20 @@ All notable changes to this project are documented here. The format follows
   `/api/me` reports `visibilityMode` and `visibleNamespaces`, and the account menu shows them. `/metrics`
   still counts the whole cluster. The chart value `auth.visibility` renders the needed
   `subjectaccessreviews` `create` rule only in `access-review` mode.
+- A fake-cluster benchmark harness under `benchmarks/`: it measures the time and memory of every API
+  route against a cluster of 300 namespaces, 200 Gateways, 5,000 routes with 3 rules each, 5,000
+  Services and 2,000 policies, first call and cached call, and with ten concurrent browsers rotating
+  50 limited users in every visibility mode. Run it with `python benchmarks/bench_api.py`.
 
 ### Changed
 
+- The per-user visibility decision is computed once per request instead of once per object ask. On a
+  large cluster a single graph request asked for the same user's decision thousands of times (once
+  per `backendRef`); every ask re-mapped the token claims and re-took the resolver lock.
+- One cache expiry of the conflicts analysis is analysed once and shared with the concurrent
+  requests that hit it, instead of every waiting browser repeating the whole cluster analysis.
+- The command-palette index (`/api/index`) builds its route entries from the slim route summary
+  instead of the full route view; it needs only kind, name, namespace and health.
 - Diagnostics exports carry less server bookkeeping: `metadata.uid`, `metadata.resourceVersion`,
   `metadata.finalizers` and the `uid` of an `ownerReferences` entry (the owner's apiVersion, kind and
   name stay) are removed from redacted and unredacted exports alike, and the manifest counts the

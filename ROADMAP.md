@@ -84,6 +84,9 @@ a statement of intent, not a promise of dates.
   refused before the cluster is touched, and the account menu shows the user their namespace list.
   Audited against cross-tenant disclosure; the proofs live in `tests/test_visibility_leaks.py`,
   `tests/test_visibility_groups.py` and `tests/test_group_lookalike.py`.
+  This closes what used to be listed under "left out" as *per-user authorization of reads*: reads now
+  follow the user's own rights instead of the ServiceAccount's. Writes still act with the
+  ServiceAccount (see *Per-namespace write scoping* below).
 
 ## Next
 
@@ -125,10 +128,8 @@ These were considered and consciously deferred; each one is a candidate for a fu
   remaining item of the security model.
 - **Per-namespace write scoping.** Write mode currently acts with the dashboard's ServiceAccount on
   every namespace its ClusterRole covers. Options: map groups to namespaces, impersonate the user, or
-  generate per-namespace Roles.
-- **Per-user authorization of reads.** Today anyone allowed in sees all objects the ServiceAccount can
-  read. Showing only what the user could read themselves needs impersonation or a SubjectAccessReview
-  per object.
+  generate per-namespace Roles. (Per-user authorization of *reads* is done, see the visibility
+  entry above.)
 - **Multi-cluster.** One instance talks to one cluster (one kubeconfig context or the in-cluster
   config). A cluster switcher or federation is not planned until single-cluster use is solid.
 - **Built-in OIDC login.** The app verifies tokens but does not run a login flow; that stays with your
