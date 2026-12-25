@@ -295,9 +295,12 @@ def test_diagnostics_follows_the_access_model_of_the_other_reads(make):
     assert c.post("/api/diagnostics", headers=READER).status_code in (403, 405)
 
 
-def test_diagnostics_is_read_only_and_has_no_parameters(make):
+def test_diagnostics_is_read_only_and_refuses_a_malformed_scope(make):
+    # the report itself stays parameter-free; a namespace that would start an export
+    # must be a valid DNS name, so injected strings are refused instead of ignored
     c = make.client()
-    assert c.get("/api/diagnostics?namespace=%24%7Bx%7D").status_code == 200
+    assert c.get("/api/diagnostics").status_code == 200
+    assert c.get("/api/diagnostics?namespace=%24%7Bx%7D").status_code == 400
     assert c.delete("/api/diagnostics").status_code in (403, 405)
 
 

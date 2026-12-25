@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import auth
+import bundle
 import certs
 import conflicts
 import metrics
@@ -1174,12 +1175,52 @@ def create_app(settings: Settings | None = None,
     # ---------------------------------------------------------------------
 
     @app.get("/api/diagnostics")
-    def diagnostics():
+    def diagnostics(request: Request,
+                    namespace: str | None = Query(default=None),
+                    gateway: str | None = Query(default=None),
+                    redact: bool = Query(default=True)):
         """Per resource the dashboard reads: served version, whether LIST is allowed, the
         last success and the last error class, plus the ClusterRole rule that is missing for
         a forbidden one. No error bodies. Same access as every other read endpoint: anyone
-        allowed to use the dashboard may see it (it names permissions, not cluster data)."""
-        return kube().diagnostics()
+        allowed to use the dashboard may see it (it names permissions, not cluster data).
+
+        With exactly one of `namespace` or `gateway` the same path returns a diagnostics
+        bundle instead: one ZIP with every object in scope (see bundle.py). It carries
+        cluster data, so an export is audited like a write.
+        """
+        if namespace is None and gateway is None:
+            return kube().diagnostics()
+        if namespace is not None and gateway is not None:
+            raise ApiError(400, "pass namespace or gateway, not both", "ambiguous_scope")
+        gw_name = None
+        if gateway is not None:
+            gw_ns, _, gw_name = gateway.partition("/")
+            valid_name(gw_ns, "namespace", 63)
+            valid_name(gw_name, "name")
+        else:
+            gw_ns = valid_name(namespace, "namespace", 63)
+            if gw_ns == "all":  # what the console calls "every namespace"
+                raise ApiError(400, "name one namespace or one gateway", "scope_required")
+        switches = {"writeMode": settings.write_enabled,
+                    "authentication": settings.auth.enabled,
+                    "authMode": settings.auth.mode,
+                    "prometheus": prom.enabled(),
+                    "metricsEndpoint": settings.metrics_port != 0,
+                    "apiDocs": settings.api_docs_enabled}
+        try:
+            data, count, stem = bundle.build(kube(), namespace=gw_ns, gateway=gw_name,
+                                             redact=redact, switches=switches)
+        except bundle.GatewayNotFound as exc:
+            raise ApiError(404, str(exc), "not_found") from None
+        except bundle.BundleTooLarge as exc:
+            audit(request, "export", "diagnostics", gw_ns, gw_name, "denied:too_large")
+            raise ApiError(413, str(exc), "bundle_too_large") from None
+        audit(request, "export", "diagnostics", gw_ns, gw_name,
+              f"ok objects={count} bytes={len(data)} redacted={'true' if redact else 'false'}")
+        # the file name goes with the file: `stem` is redacted like the content
+        return Response(content=data, media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="gateway-diagnostics-{stem}.zip"',
+            "Cache-Control": "no-store"})
 
     # ---------------------------------------------------------------------
     # cache refresh (rate limited: one effective invalidation per interval)

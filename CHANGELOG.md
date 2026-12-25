@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Diagnostics bundles: **Download diagnostics** on the Gateways view (one namespace) and in the
+  details of a Gateway saves the objects in scope as one ZIP, for someone who cannot see the cluster.
+  Credentials are always removed; hostnames, addresses and namespaces are redacted unless you turn
+  that off. The API is `GET /api/diagnostics?namespace=…` or `?gateway=namespace/name`.
+
 ## 2.4.1 - 2026-12-25
 
 Fixes found by a check of 2.4.0. The API is the same.

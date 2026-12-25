@@ -62,6 +62,10 @@ use built-in sample data.
   filter, sortable columns, an Age column and rows that open as a whole. Filter and sort state is
   kept in the URL, so a list view can be shared (for example `#/routes?status=error&sort=name:desc`).
   Empty states say why a list is empty.
+- **Diagnostics bundle**: a Download diagnostics button in the Gateway drawer and on the Gateways
+  view (one namespace) saves the objects in scope as one ZIP for someone who cannot see the
+  cluster. Hostnames, addresses and namespaces are redacted by default. See
+  [Diagnostics bundles](#diagnostics-bundles) for what the archive holds and what stays readable.
 - **Detail panel** per object: status conditions, related objects (parents, routes, backends,
   policies, each with its own health), the raw YAML with copy buttons, and a `kubectl get` command.
 - **Stale status and silent parents**: an object whose conditions carry an `observedGeneration` lower
@@ -673,6 +677,7 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 | `GET /api/capabilities` | what the cluster serves: `bundle` (installed Gateway API version and channel, read from the CRD annotations; `null` when the CRDs cannot be read), `upstreamRelease` (the release the `channel` field refers to, currently v1.7.0), and per kind `version` (first served version found by probing, `null` when the CRD is missing or unreadable), `servedVersions` and `installedChannel` (from the CRD; `null` when unreadable), `channel` (`standard` for Gateway API kinds in the upstream release, `implementation` for Envoy Gateway / AI Gateway kinds); plus each GatewayClass's `supportedFeatures` |
 | `GET /api/related?kind=&name=&namespace=` | neighbours with health. A backend carries a `note` when its state is "Service not found" (health `error`) or "Services could not be listed" (health `unknown`) |
 | `GET /api/diagnostics` | per resource the dashboard lists: `state` (`ok`, `absent`, `forbidden`, `error`, `unknown`), `version` (served version, `null` if absent), `listAllowed` (`true`, `false`, or `null` when unknown), `lastSuccess`, `lastError` (`class`, HTTP `status`, time), `failingScopes`, and for a forbidden resource `rule` / `ruleYaml`; plus `summary` and `missingRulesYaml`, the rules to add to the ClusterRole. Probes with a one-item read, cached for `CACHE_TTL_SECONDS`. Same access as the other read endpoints |
+| `GET /api/diagnostics?namespace=&redact=` | a diagnostics bundle for one namespace (or `?gateway=namespace/name` for one gateway) as one downloadable ZIP, see [Diagnostics bundles](#diagnostics-bundles). Exactly one of `namespace` and `gateway` is required; `redact` defaults to `true`. A scope that does not fit the limits is refused with `413` and a sentence that says how to narrow it. Exports are audit-logged like writes |
 | `GET /api/trace?host=&path=&method=&scheme=&port=&header=Name:Value` | the request tester: every Gateway, listener and route considered with its verdict and reason, the winning rule, its backends (weight, share, ready endpoints) and the policies in effect, see below |
 | `GET /api/conflicts?namespace=&type=` | conflicting and shadowed routes and overlapping listeners (findings with both objects, a stable `id` and the winner), see below. The same findings are folded into `/api/overview` (`problems`, `conflicts`), `/api/routes` (a `conflicts` count per route) and `/api/object` (`conflicts` for routes and Gateways) |
 | `GET /api/metrics/routes`, `/api/metrics/route`, `/api/metrics/check` | Prometheus-backed route metrics and diagnostics |
@@ -759,6 +764,35 @@ matches (canonical keys in a dictionary), so 2,000 routes on one listener are an
 second. Routes that omit `hostnames` are grouped apart from routes that name the listener's hostname,
 and a wildcard hostname is a different group from an exact one: the specification ranks the more
 specific hostname before any match is looked at, so those rules never compete.
+
+### Diagnostics bundles
+
+`GET /api/diagnostics?namespace=team-a` returns the objects of one namespace as a ZIP.
+`?gateway=team-a/gw` returns one Gateway with its class, the routes attached to it from any
+namespace, the policies on them and the certificates its listeners use. The archive holds:
+
+- `manifest.json`: dashboard version, time, scope, object counts, what was removed, what could not be
+  read and why, how much was redacted;
+- `objects/`: one YAML file per object;
+- `health.json`: the computed health with the conditions that carry the reasons;
+- `services.json`: ready endpoints of the services in scope (`null`: no EndpointSlice was seen);
+- `capabilities.json` and `config.json`: what the cluster serves, and which dashboard features are on.
+
+These never enter a bundle, with or without redaction: `managedFields`, the last-applied annotation,
+labels and annotations outside a short allow-list, Secret payloads, and values that are credentials
+by their name or shape (an `Authorization` header in a filter, `Bearer …`, a user and password in a
+URL).
+
+With `redact=true`, the default, hostnames become `host-N.example`, addresses `192.0.2.N` or
+`2001:db8::N`, mail addresses `user-N@mail.example` and namespaces `namespace-N`, also inside regular
+expressions and status messages. One value has the same placeholder in every file, and the mapping is
+not kept anywhere. **Names of objects, services and Secrets stay**, and so does free text: a
+route called `payroll-migration` is still called that (only a name that equals a namespace
+changes with it). Domains of known controllers and API groups
+stay as well. Read the bundle before you send it to anyone.
+
+A bundle holds at most 400 objects and 16 MiB; a bigger scope is refused with `413`. Every export is
+in the audit log: who, which scope, redacted or not, size.
 
 ## Troubleshooting
 

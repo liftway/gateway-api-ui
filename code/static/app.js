@@ -66,6 +66,9 @@ function gatewayUI() {
     _dv: 0,
     groupsOpen: {},
     shortcuts: { open: false },
+    // Diagnostics bundle export: scope 'namespace' from the page actions, 'gateway'
+    // from the drawer; redact defaults to on because the bundle leaves the cluster.
+    diagExport: { open: false, scope: 'namespace', namespace: '', gateway: '', redact: true, busy: false, error: '' },
     chord: false,
     learn: { topic: '', anchor: '', mounted: false, missing: false },
     // Request tester: the form mirrors the hash (#/tester?host=&path=&method=&scheme=&port=&header=Name:Value)
@@ -1738,12 +1741,66 @@ function gatewayUI() {
       const back = this._scReturn; this._scReturn = null;
       this.$nextTick(() => { if (back && back.focus && document.contains(back)) back.focus(); });
     },
+    // ---- diagnostics bundle export ----
+    openDiagExport(scope) {
+      const ns = scope === 'gateway' ? this.drawer.namespace
+                                     : (this.namespace !== 'all' ? this.namespace : '');
+      if (!ns) return;
+      this.diagExport = { open: true, scope, namespace: ns,
+                          gateway: scope === 'gateway' ? this.drawer.name : '',
+                          redact: true, busy: false, error: '' };
+      this._diagReturn = document.activeElement;
+      this.$nextTick(() => this.$refs.diagExportGo && this.$refs.diagExportGo.focus());
+    },
+    closeDiagExport() {
+      if (!this.diagExport.open) return;
+      this.diagExport.open = false;
+      const back = this._diagReturn; this._diagReturn = null;
+      this.$nextTick(() => { if (back && back.focus && document.contains(back)) back.focus(); });
+    },
+    diagExportScope() {
+      const d = this.diagExport;
+      return d.scope === 'gateway' ? d.namespace + '/' + d.gateway : d.namespace;
+    },
+    async runDiagExport() {
+      const d = this.diagExport;
+      const scope = d.scope === 'gateway'
+        ? 'gateway=' + encodeURIComponent(d.namespace + '/' + d.gateway)
+        : 'namespace=' + encodeURIComponent(d.namespace);
+      d.busy = true; d.error = '';
+      try {
+        const r = await fetch('/api/diagnostics?' + scope + '&redact=' + (d.redact ? 'true' : 'false'));
+        if (r.status === 401 || r.status === 403) {
+          // Authorization changed under us — flip into the access-denied screen.
+          this.me.authEnabled = true;
+          this.me.authenticated = r.status !== 401;
+          this.me.allowed = false;
+          this.diagExport.open = false;
+          return;
+        }
+        if (!r.ok) {
+          const detail = (await r.json().catch(() => ({}))).detail;
+          throw new Error(typeof detail === 'string' ? detail : r.statusText);
+        }
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(await r.blob());
+        // the server names the file: with redaction on, the name is redacted too
+        a.download = (/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '') || [])[1] || 'gateway-diagnostics.zip';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000); // Safari still reads it after the click
+        this.closeDiagExport();
+        this.notify('Diagnostics bundle downloaded' + (d.redact ? ' with redaction' : ''));
+      } catch (e) {
+        d.error = String(e.message || e);
+      } finally { d.busy = false; }
+    },
+
     openShortcuts() {
       this._scReturn = document.activeElement;
       this.shortcuts.open = true;
       this.$nextTick(() => this.$refs.shortcutsClose && this.$refs.shortcutsClose.focus());
     },
-    dialogOpen() { return this.palette.open || this.editor.open || this.confirm.open || this.shortcuts.open || this.accessDenied(); },
+    dialogOpen() { return this.palette.open || this.editor.open || this.confirm.open || this.shortcuts.open || this.diagExport.open || this.accessDenied(); },
     onEscape() {
       const a = document.activeElement;
       if (a && a.id === 'list-filter' && this.search) { this.search = ''; this.onFilterInput(); return; }
@@ -1751,6 +1808,7 @@ function gatewayUI() {
       else if (this.confirm.open) this.closeConfirm();
       else if (this.palette.open) this.closePalette();
       else if (this.editor.open) this.closeEditor();
+      else if (this.diagExport.open) this.closeDiagExport();
       else if (this.openMenu) this.openMenu = null;
       else if (this.nsPicker.open) this.nsPicker.open = false;
       else if (this.sidebarOpen) this.closeSidebar();
