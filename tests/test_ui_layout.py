@@ -28,7 +28,7 @@ def test_catalogue_table_first_column_cannot_force_page_overflow():
     # A long object name must not push the whole page wide: the first column's intrinsic
     # contribution is capped and the name link is a block so it tracks the cell it is in.
     td = _rule(CSS, ".panel.list-flat .data-table td:first-child")
-    assert re.search(r"max-width:\s*1px", td), "first catalogue column must cap its intrinsic width"
+    assert re.search(r"max-width:\s*min\(", td), "first catalogue column must cap its intrinsic width"
     link = _rule(CSS, ".panel.list-flat .data-table a.cell-link")
     assert re.search(r"display:\s*block", link), "cell link must track the capped cell"
 
