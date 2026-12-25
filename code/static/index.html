@@ -133,20 +133,21 @@
           <span class="ctl-text" x-text="namespace==='all' ? 'All namespaces' : namespace"></span>
           <span class="icon icon-sm" style="--icon:url(/icons/chevron-down.svg)" aria-hidden="true"></span>
         </button>
-        <div class="pop ns-pop" x-show="nsPicker.open" x-cloak role="listbox" aria-label="Namespaces"
+        <div class="pop ns-pop" x-show="nsPicker.open" x-cloak
              x-transition:enter="fade-enter" x-transition:enter-start="fade-from" x-transition:enter-end="fade-to">
           <div class="ns-search">
             <span class="icon icon-sm" style="--icon:url(/icons/search.svg)" aria-hidden="true"></span>
             <input x-ref="nsInput" x-model="nsPicker.q" @input="nsPicker.sel=0" placeholder="Filter namespaces…" aria-label="Filter namespaces"
+                   role="combobox" aria-expanded="true" aria-controls="ns-list" :aria-activedescendant="'ns-o-' + nsPicker.sel"
                    @keydown.arrow-down.prevent="nsMove(1)" @keydown.arrow-up.prevent="nsMove(-1)" @keydown.enter.prevent="nsEnter()" />
           </div>
-          <div class="ns-list">
-            <button class="ns-opt" type="button" role="option" :aria-selected="namespace==='all'" :class="[namespace==='all' && 'sel', nsPicker.sel===0 && 'active']" @click="nsSelect('all')" @mouseenter="nsPicker.sel=0">
+          <div class="ns-list" role="listbox" id="ns-list" aria-label="Namespaces">
+            <button class="ns-opt" type="button" role="option" id="ns-o-0" :aria-selected="namespace==='all'" :class="[namespace==='all' && 'sel', nsPicker.sel===0 && 'active']" @click="nsSelect('all')" @mouseenter="nsPicker.sel=0">
               <span class="icon icon-sm" style="--icon:url(/icons/globe.svg)" aria-hidden="true"></span> All namespaces
               <span class="check" x-show="namespace==='all'"><span class="icon icon-sm" style="--icon:url(/icons/check.svg)" aria-hidden="true"></span></span>
             </button>
             <template x-for="(ns,i) in nsResults()" :key="ns">
-              <button class="ns-opt" type="button" role="option" :aria-selected="namespace===ns" :class="[namespace===ns && 'sel', nsPicker.sel===i+1 && 'active']" @click="nsSelect(ns)" @mouseenter="nsPicker.sel=i+1">
+              <button class="ns-opt" type="button" role="option" :id="'ns-o-' + (i + 1)" :aria-selected="namespace===ns" :class="[namespace===ns && 'sel', nsPicker.sel===i+1 && 'active']" @click="nsSelect(ns)" @mouseenter="nsPicker.sel=i+1">
                 <span class="mono" x-text="ns"></span>
                 <span class="check" x-show="namespace===ns"><span class="icon icon-sm" style="--icon:url(/icons/check.svg)" aria-hidden="true"></span></span>
               </button>
@@ -1456,12 +1457,12 @@
       <input x-ref="paletteInput" x-model="palette.q" @input="palette.sel=0"
              @keydown.arrow-down.prevent="paletteMove(1)" @keydown.arrow-up.prevent="paletteMove(-1)"
              @keydown.enter.prevent="paletteEnter()" @keydown.escape.prevent="closePalette()"
-             placeholder="Search gateways, routes, policies in all namespaces…" aria-label="Search everything" role="combobox" aria-expanded="true" aria-controls="palette-list" autocomplete="off" />
+             placeholder="Search gateways, routes, policies in all namespaces…" aria-label="Search everything" role="combobox" aria-expanded="true" aria-controls="palette-list" :aria-activedescendant="paletteResults().length ? 'pal-' + palette.sel : null" autocomplete="off" />
       <kbd>esc</kbd>
     </div>
     <div class="palette-list" id="palette-list" role="listbox" aria-label="Results">
       <template x-for="(r,i) in paletteResults()" :key="r.kind+r.namespace+r.name">
-        <div class="palette-item" role="option" :aria-selected="i===palette.sel" :class="i===palette.sel && 'sel'" @click="paletteOpen(r)" @mouseenter="palette.sel=i">
+        <div class="palette-item" role="option" :id="'pal-' + i" :aria-selected="i===palette.sel" :class="i===palette.sel && 'sel'" @click="paletteOpen(r)" @mouseenter="palette.sel=i">
           <span class="hs" :data-h="r.health" aria-hidden="true"></span>
           <span class="icon" :style="'--icon:url(/icons/'+(kindIcon(r.kind))+'.svg)'" aria-hidden="true"></span>
           <div style="flex:1;min-width:0">

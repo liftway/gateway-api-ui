@@ -60,3 +60,29 @@ def test_namespace_picker_returns_focus_to_its_trigger():
     assert '@keydown.escape.stop="closeNsPicker()"' in html             # Escape in the pop
     assert "this.namespace = ns; this.closeNsPicker(); this.reload();" in js   # choose option
     assert 'x-ref="nsBtn"' in html
+
+
+def _tag(html: str, marker: str) -> str:
+    """Return the whole element tag that contains `marker`."""
+    i = html.index(marker)
+    start = html.rindex("<", 0, i)
+    end = html.index(">", i)
+    return html[start:end + 1]
+
+
+def test_search_controls_expose_the_active_option_to_assistive_tech():
+    html, _js, _css = _ui()
+    # Reproduced in Firefox: arrow keys moved the visual highlight, but the palette
+    # combobox had no aria-activedescendant and the option elements had no ids, so a
+    # screen reader announced nothing; the namespace pop even was a role="listbox"
+    # that contained the filter textbox and the footer text.
+    # palette: the combobox points at the highlighted option
+    assert ':aria-activedescendant="paletteResults().length ? \'pal-\' + palette.sel : null"' in _tag(html, 'x-ref="paletteInput"')
+    assert ':id="\'pal-\' + i"' in _tag(html, 'class="palette-item"')
+    # namespace picker: the listbox owns only options, the filter input drives it as a combobox
+    ns_input = _tag(html, 'x-ref="nsInput"')
+    assert 'role="combobox"' in ns_input and 'aria-controls="ns-list"' in ns_input
+    assert ':aria-activedescendant="\'ns-o-\' + nsPicker.sel"' in ns_input
+    assert '<div class="ns-list" role="listbox" id="ns-list" aria-label="Namespaces">' in html
+    assert 'id="ns-o-0"' in html and ':id="\'ns-o-\' + (i + 1)"' in html
+    assert '<div class="pop ns-pop" x-show="nsPicker.open" x-cloak role="listbox" aria-label="Namespaces"' not in html
