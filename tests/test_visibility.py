@@ -80,8 +80,8 @@ def test_static_mode_parses_names_and_selectors():
     assert sel[1].match_expressions == (("tier", "In", ("gold", "silver")),)
 
 
-def test_static_entries_are_trimmed_and_scalar_values_coerced():
-    groups = {"team": [" ns1 ", {"matchLabels": {"weight": 5}}]}
+def test_static_entries_are_trimmed():
+    groups = {"team": [" ns1 ", {"matchLabels": {"weight": "5"}}]}
     env = {**JWT, "AUTH_VISIBILITY": "static",
            "AUTH_VISIBILITY_STATIC_GROUPS": json.dumps(groups)}
     v = Settings.from_env(env).visibility
@@ -108,6 +108,10 @@ def test_static_entries_are_trimmed_and_scalar_values_coerced():
     '{"team": [{"matchLabels": "a=b"}]}',
     '{"team": [{"matchLabels": {"": "a"}}]}',
     '{"team": [{"matchLabels": {"a": ["b"]}}]}',
+    '{"team": [{"matchLabels": {"a": true}}]}',                # label values are strings
+    '{"team": [{"matchLabels": {"a": 1.0}}]}',
+    '{"team": [{"matchLabels": {}}]}',                         # would match every namespace
+    '{"team": ["ns1"], "/Team": ["ns2"]}',                     # one group, written twice
 ])
 def test_bad_static_groups_refuse_to_start(raw):
     env = {**JWT, "AUTH_VISIBILITY": "static", "AUTH_VISIBILITY_STATIC_GROUPS": raw}
@@ -196,7 +200,48 @@ def test_identity_without_usable_claims_fails_closed():
     assert MAPPER.identity({}).username is None
     assert MAPPER.identity({"sub": ""}).username is None
     assert MAPPER.identity({"sub": "  \x01\x02  "}).username is None   # control chars only
-    assert MAPPER.identity({"sub": "a" * 999}).username == "a" * 256
+
+
+@pytest.mark.parametrize("name", [
+    "a" * 257,               # cut to 256 characters it could be somebody else
+    "admin\u200b",           # a zero-width space: looks like admin, is not admin
+    " admin", "admin\n", 7, ["admin"], True,
+    "system:kube-controller-manager", "system:serviceaccount:kube-system:x", "system:",
+])
+def test_a_user_name_is_taken_exactly_or_refused(name):
+    assert MAPPER.identity({"sub": name}).username is None
+
+
+def test_a_prefix_cannot_complete_a_system_name():
+    mapper = IdentityMapper(VisibilityConfig(username_prefix="sys"))
+    assert mapper.identity({"sub": "tem:admin"}).username is None
+
+
+def test_groups_with_invisible_characters_are_dropped():
+    assert MAPPER.identity({"sub": "u", "groups": ["ops\u200b", "dev", "x" * 300]}).groups == (
+        "dev", "system:authenticated")
+
+
+def test_the_cap_counts_different_groups_only(caplog):
+    with caplog.at_level("WARNING", logger="gateway-api-ui"):
+        MAPPER.identity({"sub": "u", "groups": ["dev", "dev"]})
+    assert not caplog.records
+
+
+def test_static_groups_ignore_case_and_a_leading_slash():
+    env = {**JWT, "AUTH_VISIBILITY": "static",
+           "AUTH_VISIBILITY_STATIC_GROUPS": json.dumps({"/Platform-Team": ["ns1"]})}
+    r = Resolver(Settings.from_env(env).visibility, Sources(namespace_names=lambda: ("ns1", "ns2")), None)
+    assert r.visible(principal({"sub": "u", "groups": ["platform-team"]})).namespaces == {"ns1"}
+
+
+def test_the_claims_of_a_token_are_not_in_the_repr():
+    assert "s3cret-claim" not in repr(principal({"sub": "u", "note": "s3cret-claim"}))
+
+
+def test_a_bundle_cannot_be_opened_with_per_user_visibility():
+    with pytest.raises(ConfigError, match="BUNDLE_FILE"):
+        Settings.from_env({**JWT, "AUTH_VISIBILITY": "access-review", "BUNDLE_FILE": "/x.zip"})
 
 
 # ---------------------------------------------------------------------------

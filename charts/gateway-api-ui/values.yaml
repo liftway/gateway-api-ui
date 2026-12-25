@@ -160,7 +160,7 @@ auth:
   # button re-asks the caller's own answer at most once per 5 s.
   visibilityCacheSeconds: 60
   # Only for visibility: static. Group name (as the identity provider sends it) ->
-  # list of namespace names and/or one label selector object, e.g.:
+  # list of namespace names and label selector objects, e.g.:
   #   visibilityStaticGroups:
   #     /platform-team:
   #       - team-a

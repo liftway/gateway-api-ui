@@ -30,7 +30,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
-from auth import MAX_IDENTITY_LEN, MODE_JWT, AuthConfig, ConfigError
+from auth import MAX_IDENTITY_LEN, MODE_JWT, AuthConfig, ConfigError, norm_group
 
 log = logging.getLogger("gateway-api-ui")
 
@@ -55,11 +55,10 @@ class Selector:
 
 
 def _label_value(group: str, value) -> str:
-    """Selector values arrive as JSON scalars; Kubernetes label values are strings."""
+    """Kubernetes label values are strings; an unquoted YAML `true` or `1.0` is refused like
+    the API server refuses it, because there is no telling which text was meant."""
     if isinstance(value, str):
         return value
-    if isinstance(value, (bool, int, float)):
-        return str(value)
     raise ConfigError(
         f"AUTH_VISIBILITY_STATIC_GROUPS[{group!r}]: label values must be strings, got {value!r}")
 
@@ -90,6 +89,13 @@ def _parse_selector(group: str, raw) -> Selector:
                 raise ConfigError(
                     f"AUTH_VISIBILITY_STATIC_GROUPS[{group!r}]: label keys must not be empty")
             labels.append((name, _label_value(group, value)))
+        if not labels and me is None:
+            # In Kubernetes an empty selector matches everything. Here that would open the
+            # whole cluster by a forgotten line, so it has to be said in words.
+            raise ConfigError(
+                f"AUTH_VISIBILITY_STATIC_GROUPS[{group!r}]: an empty matchLabels would match every "
+                "namespace; to mean that, use matchExpressions with operator Exists on "
+                "kubernetes.io/metadata.name")
     exprs: list[tuple[str, str, tuple[str, ...]]] = []
     if me is not None:
         if not isinstance(me, list) or not me:
@@ -149,9 +155,12 @@ def _parse_static_groups(raw: str | None) -> dict[str, tuple]:
             "a list of namespaces or selectors")
     out: dict[str, tuple] = {}
     for group, entries in data.items():
-        name = group.strip() if isinstance(group, str) else ""
+        name = norm_group(group)
         if not name:
             raise ConfigError("AUTH_VISIBILITY_STATIC_GROUPS: group names must be non-empty strings")
+        if name in out:
+            raise ConfigError(f"AUTH_VISIBILITY_STATIC_GROUPS: group {name!r} is listed twice "
+                              "(a leading / and upper or lower case make no difference)")
         if not isinstance(entries, list) or not entries:
             raise ConfigError(
                 f"AUTH_VISIBILITY_STATIC_GROUPS[{name!r}] must map to a non-empty JSON "
@@ -196,7 +205,7 @@ class VisibilityConfig:
     groups_claim: str = "groups"
     groups_prefix: str = ""
     cache_seconds: float = 60.0
-    # group name (after prefix) -> tuple of namespace names / Selector objects
+    # normalised group name (after prefix) -> tuple of namespace names / Selector objects
     static_groups: Mapping[str, tuple] = field(default_factory=dict, compare=False)
 
     @property
@@ -274,7 +283,10 @@ class IdentityMapper:
     --oidc-groups-claim/--oidc-groups-prefix: the review name is prefix + claim value,
     so the names match the cluster's RBAC bindings. Groups starting with system: AFTER
     the prefix are dropped (that prefix is reserved for built-in groups; keeping them
-    could let a crafted token pose as a cluster group). Every identity gains
+    could let a crafted token pose as a cluster group). A user name with that prefix is
+    refused the same way: "system:kube-controller-manager" would borrow the rights of a
+    cluster component. Names are taken as they are or not at all; a name that had to be
+    cut or cleaned first could become somebody else's. Every identity gains
     system:authenticated, exactly like a real API server request.
     """
 
@@ -283,31 +295,42 @@ class IdentityMapper:
 
     def identity(self, claims: Mapping) -> Identity:
         cfg = self.cfg
-        raw_user = claims.get(cfg.username_claim)
-        username = _clean_id(raw_user)
-        if username and cfg.username_prefix:
+        username = _exact_id(claims.get(cfg.username_claim))
+        if username:
             username = cfg.username_prefix + username
+            if username.startswith(SYSTEM_PREFIX):
+                log.warning("refusing user name %r: names with the %s prefix are reserved",
+                            username, SYSTEM_PREFIX)
+                username = None
         groups: list[str] = []
-        for g in _claim_groups(claims.get(cfg.groups_claim)):
+        for raw in _claim_groups(claims.get(cfg.groups_claim)):
+            g = _exact_id(raw)
+            if g is None:
+                continue
             name = cfg.groups_prefix + g
             if name.startswith(SYSTEM_PREFIX):
                 log.info("dropping claimed group %r: names with the %s* prefix are reserved",
                          name, SYSTEM_PREFIX)
                 continue
             groups.append(name)
-        unique = list(dict.fromkeys(groups))[:MAX_GROUPS]
-        if len(unique) < len(groups):
+        distinct = list(dict.fromkeys(groups))
+        unique = distinct[:MAX_GROUPS]
+        if len(unique) < len(distinct):
             log.warning("token claims more than %d groups; the excess are ignored", MAX_GROUPS)
         unique.append(SYSTEM_AUTHENTICATED)
         return Identity(username, tuple(unique))
 
 
-def _clean_id(value) -> str | None:
-    """Normalise an identity string: printable, stripped, bounded (like auth._clean)."""
-    if value is None:
+def _exact_id(value) -> str | None:
+    """An identity string exactly as the token carries it, or None when it is no usable name.
+
+    auth._clean drops invisible characters and cuts long text, which is right for display.
+    For a permission question it would be wrong: "admin" plus a zero-width space, or two
+    long names with the same beginning, must not become one and the same person.
+    """
+    if not isinstance(value, str) or not value or len(value) > MAX_IDENTITY_LEN:
         return None
-    text = "".join(ch for ch in str(value) if ch.isprintable()).strip()
-    return text[:MAX_IDENTITY_LEN] or None
+    return value if value.isprintable() and value == value.strip() else None
 
 
 def _claim_groups(value) -> tuple[str, ...]:
@@ -501,7 +524,7 @@ class Resolver:
     # -- static mode -----------------------------------------------------------
 
     def _static(self, identity: Identity) -> Decision:
-        groups = set(identity.groups)
+        groups = {norm_group(g) for g in identity.groups}
         names: set[str] = set()
         selectors: list[Selector] = []
         matched = False
@@ -644,78 +667,6 @@ class WriteNotAllowed(Exception):
 
 
 # ---------------------------------------------------------------------------
-# conflict findings as seen by a limited user
-# ---------------------------------------------------------------------------
-
-HIDDEN_NS_TEXT = "a namespace you cannot see"
-HIDDEN_ROUTE_TEXT = "a route in a namespace you cannot see"
-# Characters that continue a namespace or object name ("ns/name", hyphenated names):
-# a token only counts when it stands alone, so "team-b" never matches inside "team-b-web".
-_NAME_CHARS = "A-Za-z0-9_./-"
-
-
-def _token_pattern(name: str) -> str:
-    return rf"(?<![{_NAME_CHARS}]){re.escape(name)}(?![{_NAME_CHARS}])"
-
-
-def _rewrite(text: str | None, tokens: list[tuple[str, str]]) -> str | None:
-    """Replace every standalone occurrence of the given names in free text.
-
-    Longer tokens first, so "team-b/web" is rewritten before its "team-b" prefix.
-    """
-    if not text or not tokens:
-        return text
-    for token, replacement in sorted(tokens, key=lambda pair: len(pair[0]), reverse=True):
-        text = re.sub(_token_pattern(token), replacement.replace("\\", "\\\\"), text)
-    return text
-
-
-def sanitize_findings(value: dict, decision: Decision) -> dict:
-    """The conflict analysis as seen by a user with a limited decision.
-
-    Findings that name no visible object are dropped; in the rest, hidden object
-    references are removed and every mention of a hidden route or namespace in the free
-    text becomes "a route in a namespace you cannot see", so mixed findings (a visible
-    and a hidden route in conflict) are still reported without naming the hidden side.
-    Copies everything it touches: the memoized raw analysis stays intact for other users.
-
-    The result carries no counts/byObject/byObjectAll — the caller recomputes them from
-    `findings` (they belong to the conflicts module, which this module does not import).
-    """
-    def visible(ns: str | None) -> bool:
-        return ns is None or decision.allows(ns)
-
-    kept: list[dict] = []
-    for f in value.get("findings") or []:
-        objs = f.get("objects") or []
-        if not any(visible(o.get("namespace")) for o in objs):
-            continue
-        gns = (f.get("gateway") or "").split("/", 1)[0] or None
-        tokens: list[tuple[str, str]] = []
-        for o in objs:
-            if not visible(o.get("namespace")):
-                tokens.append((f"{o.get('namespace')}/{o.get('name')}", HIDDEN_ROUTE_TEXT))
-        if not visible(gns):
-            tokens.append((gns, HIDDEN_NS_TEXT))
-        for ns in f.get("namespaces") or []:
-            if not visible(ns):
-                tokens.append((ns, HIDDEN_NS_TEXT))
-        out = {**f, "objects": [o for o in objs if visible(o.get("namespace"))]}
-        for text_field in ("message", "title", "tieBreak"):
-            out[text_field] = _rewrite(out.get(text_field), tokens)
-        # any namespace list (e.g. cross-namespace hostname claims) shows only the visible ones
-        if f.get("namespaces"):
-            out["namespaces"] = [ns for ns in f["namespaces"] if visible(ns)]
-        if not visible(gns):
-            # the tester link carries the hidden gateway's listener hostname and port
-            out["tester"] = None
-        kept.append(out)
-    return {**value, "findings": kept,
-            "skippedListeners": [s for s in value.get("skippedListeners") or []
-                                 if visible((s.get("gateway") or "").split("/", 1)[0] or None)]}
-
-
-# ---------------------------------------------------------------------------
 # the per-user client wrapper
 # ---------------------------------------------------------------------------
 
@@ -758,14 +709,19 @@ class ScopedKube:
     Wraps the shared KubeClient and offers the same surface, so app.py needs no per-call
     checks. Objects in namespaces the principal cannot read are not listed at all;
     cluster-scoped kinds (GatewayClass) are visible to everyone. A Gateway in a hidden
-    namespace that a VISIBLE route attaches to is listed in reduced form (see
-    `_reduced_gateway`) by cluster-wide `list_gateway("gateways")` only, so graphs and
-    topology stay connected without leaking its details; `list_kind("Gateway")` never
-    serves reduced objects, so /api/object answers 404 for them.
+    namespace that a VISIBLE route attaches to is served by `referenced_gateways` only, in
+    reduced form (see `_reduced_gateway`): the topology asks for it to stay connected, and
+    no list, count or judgement mistakes the reduced form for a whole Gateway.
 
     Fail-closed everywhere: with no principal in the context (a background thread, a
-    wiring mistake) nothing is visible.
+    wiring mistake) nothing is visible, and a client method that is neither defined here
+    nor named in PASS_THROUGH raises instead of answering unfiltered.
     """
+
+    # Client attributes that carry no object data and are the same for every user.
+    PASS_THROUGH = frozenset({
+        "in_cluster", "context_name", "server_version", "capabilities", "policy_available",
+        "incomplete", "diagnostics", "invalidate", "_resolved_version"})
 
     def __init__(self, inner, resolver: Resolver) -> None:
         self._inner = inner
@@ -798,10 +754,7 @@ class ScopedKube:
             return self._inner.list_gateway(plural, namespace)
         if namespace is not None:
             return self._inner.list_gateway(plural, namespace) if d.allows(namespace) else []
-        items = [o for o in self._inner.list_gateway(plural) if d.allows(self._ns_of(o))]
-        if plural == "gateways":
-            items.extend(self._referenced_reduced(d))
-        return items
+        return [o for o in self._inner.list_gateway(plural) if d.allows(self._ns_of(o))]
 
     def list_kind(self, kind: str, namespace: str | None = None) -> list[dict]:
         d = self._decision()
@@ -849,15 +802,11 @@ class ScopedKube:
     def endpoint_counts(self, namespace: str | None = None) -> dict[str, int]:
         return self._visible_map(self._inner.endpoint_counts(namespace), namespace)
 
-    def conflicts_seed(self) -> tuple:
-        """The FULL lists for the conflict analysis — no filtering here. Findings are
-        computed cluster-wide and sanitized per user afterwards (app._conflicts), so a
-        conflict between a visible and a hidden route is still reported to the user who
-        may see one of the two."""
-        return self._inner.conflicts_seed()
-
-    def _referenced_reduced(self, d: Decision) -> list[dict]:
+    def referenced_gateways(self) -> list[dict]:
         """Reduced raw objects for hidden Gateways that visible routes attach to."""
+        d = self._decision()
+        if d.namespaces is None:
+            return []
         used: dict[tuple[str, str], set[tuple]] = {}
         for plural in _ROUTE_PLURALS:
             for r in self._inner.list_gateway(plural):
@@ -901,9 +850,7 @@ class ScopedKube:
     # -- everything else -------------------------------------------------------
 
     def __getattr__(self, name: str):
-        """Attributes and methods without object data (in_cluster, invalidate,
-        incomplete, private client state such as _resolved_version) go straight to
-        the wrapped client; protocol dunders are not forwarded."""
-        if name.startswith("__") and name.endswith("__"):
-            raise AttributeError(name)
-        return getattr(self._inner, name)
+        """Only what PASS_THROUGH names goes to the wrapped client."""
+        if name in type(self).PASS_THROUGH:
+            return getattr(self._inner, name)
+        raise AttributeError(f"{name} is not available through the per-user view")

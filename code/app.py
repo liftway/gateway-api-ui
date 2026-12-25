@@ -355,6 +355,19 @@ def create_app(settings: Settings | None = None,
             scoped["client"] = visibility.ScopedKube(base, resolver)
         return scoped["client"]
 
+    def decision() -> visibility.Decision:
+        """What the caller of the running request may see."""
+        if resolver is None:
+            return visibility.VISIBLE
+        p = visibility.current_principal()
+        return resolver.visible(p) if p is not None else visibility.HIDDEN
+
+    def can_see(namespace: str | None) -> bool:
+        return decision().allows(namespace)
+
+    def limited() -> bool:
+        return decision().limited
+
     # Expose live Gateway API state as Prometheus gauges (read at scrape time).
     metrics.register(raw_kube)
 
@@ -533,31 +546,32 @@ def create_app(settings: Settings | None = None,
 
 
     # Conflict findings span the whole cluster (a namespace filter only narrows what is shown).
-    # The analysis is memoised on the identity of the seed lists, which the kube client
+    # The analysis is memoised on the identity of the cached lists, which the kube client
     # replaces when its cache expires; holding the lists keeps their ids from being reused.
-    cx: dict = {"key": None, "refs": None, "value": None}
+    cx: dict = {"memo": None}     # (key, the lists, value), replaced as one
 
-    def _conflicts(k: KubeClient) -> dict:
-        gws_raw, http_raw, grpc_raw, labels = k.conflicts_seed()
-        key = (id(gws_raw), id(http_raw), id(grpc_raw), id(labels))
-        if cx["key"] != key:
+    def _conflicts() -> dict:
+        # Analysed from the unfiltered lists, also for a user who sees only some namespaces:
+        # a visible route that loses to a hidden one must still be reported as losing.
+        k = raw_kube()
+        gws_raw = k.list_gateway("gateways")
+        raw = [k.list_gateway(ROUTE_KINDS[t]) for t in ("http", "grpc")]
+        labels = k.namespace_labels()
+        key = (id(gws_raw), id(raw[0]), id(raw[1]), id(labels))
+        memo = cx["memo"]
+        if memo is not None and memo[0] == key:
+            value = memo[2]
+        else:
             gws = [model.gateway_view(o) for o in gws_raw]
-            rts = [model.route_view(o, t) for t, items in
-                   zip(("http", "grpc"), (http_raw, grpc_raw), strict=True) for o in items]
+            rts = [model.route_view(o, t) for t, items in zip(("http", "grpc"), raw, strict=True) for o in items]
             value = conflicts.analyze(gws, rts, labels)
             value["byObject"] = conflicts.by_object(conflicts.problems_only(value["findings"]))  # badges, Problems
             value["byObjectAll"] = conflicts.by_object(value["findings"])                         # detail panel
-            cx.update(key=key, refs=(gws_raw, http_raw, grpc_raw, labels), value=value)
-        value = cx["value"]
-        # The memoised analysis is cluster-wide and shared between users: a limited user
-        # gets a sanitized copy (hidden routes and namespaces never named), computed fresh
-        # from their own decision on every call.
-        p = visibility.current_principal()
-        decision = resolver.visible(p) if (resolver is not None and p is not None) else None
-        if decision is None or not decision.limited:
+            cx["memo"] = (key, (gws_raw, raw, labels), value)
+        if not limited():
             return value
-        out = visibility.sanitize_findings(value, decision)
-        out["counts"] = conflicts.summarize(out["findings"])
+        # The analysis is shared between users; each limited one gets their own cut of it.
+        out = conflicts.for_viewer(value, can_see)
         out["byObject"] = conflicts.by_object(conflicts.problems_only(out["findings"]))
         out["byObjectAll"] = conflicts.by_object(out["findings"])
         return out
@@ -594,7 +608,7 @@ def create_app(settings: Settings | None = None,
         if q and q.strip():
             ql = q.strip().lower()
             items = [r for r in items if _route_matches(r, ql)]
-        by_obj = _conflicts(k)["byObject"]
+        by_obj = _conflicts()["byObject"]
         for r in items:
             r["conflicts"] = len(by_obj.get(f"{r['kind']}/{r['namespace']}/{r['name']}", ()))
         shaped = shape_list(items, lq, None, limit, offset, default_sort=lambda xs: sorted(
@@ -635,7 +649,7 @@ def create_app(settings: Settings | None = None,
                     "details": details[:5],
                 })
         _add_certificate_problems(problems, gws)
-        cfx = _conflicts(k)
+        cfx = _conflicts()
         by_key = {f"{p['kind']}/{p.get('namespace')}/{p['name']}": p for p in problems}
         for okey, found in sorted(cfx["byObject"].items()):
             kind, pns, pname = okey.split("/", 2)
@@ -703,6 +717,8 @@ def create_app(settings: Settings | None = None,
         ns = _ns(namespace)
         classes = [model.gatewayclass_view(o) for o in k.list_gateway("gatewayclasses")]
         gws = [model.gateway_view(o) for o in k.list_gateway("gateways", ns)]
+        if ns is None and limited():
+            gws += [model.gateway_view(o) for o in k.referenced_gateways()]
         rts = _all_routes(k, ns)
         services = k.list_services(ns)
         endpoints = k.endpoint_counts(ns)
@@ -712,7 +728,8 @@ def create_app(settings: Settings | None = None,
         unlisted = {g["resource"] for g in gaps}
         return {**model.build_graph(classes, gws, rts, services, endpoints,
                                     services_known=RID_SERVICES not in unlisted,
-                                    endpoints_known=RID_SLICES not in unlisted, scope_ns=ns),
+                                    endpoints_known=RID_SLICES not in unlisted, scope_ns=ns,
+                                    can_see=can_see),
                 "incomplete": gaps}
 
 
@@ -740,9 +757,16 @@ def create_app(settings: Settings | None = None,
         pols = []
         for pk in POLICY_KINDS:
             pols.extend(model.policy_view(o, pk) for o in k.list_kind(pk))
-        return request_tester.trace(req, gws, rts, namespace_labels=k.namespace_labels(),
+        out = request_tester.trace(req, gws, rts, namespace_labels=k.namespace_labels(),
                            services=k.list_services(), endpoints=k.endpoint_counts(), policies=pols,
-                           ports_known=bundle_data is None)
+                           ports_known=bundle_data is None, can_see=can_see)
+        if limited():
+            # Without this the verdict would claim more than it knows: a hidden route on the
+            # same listener may win, and a shared Gateway may live in a hidden namespace.
+            out["limited"] = True
+            out["notes"] = ["Judged only over the namespaces you can see. Gateways elsewhere were left out, "
+                            "and a route in a namespace you cannot see may take this request.", *out["notes"]]
+        return out
 
     # ---------------------------------------------------------------------
     # conflicting and shadowed routes (code/conflicts.py)
@@ -760,7 +784,7 @@ def create_app(settings: Settings | None = None,
         if type is not None and type not in conflicts.TYPES:
             raise _invalid("type")
         ns = _ns(namespace)
-        res = _conflicts(kube())
+        res = _conflicts()
         found = [f for f in res["findings"]
                  if (type is None or f["type"] == type)
                  and (ns is None or any(o["namespace"] == ns for o in f["objects"]))]
@@ -800,7 +824,7 @@ def create_app(settings: Settings | None = None,
                     extra["certificates"] = {ls["name"]: ls["certificates"]
                                              for ls in gv["listeners"] if ls["certificates"]}
                 okey = f"{kind}/{m.get('namespace')}/{name}"
-                found = (_conflicts(k)["byObjectAll"].get(okey, ())
+                found = (_conflicts()["byObjectAll"].get(okey, ())
                          if kind in ("Gateway", "HTTPRoute", "GRPCRoute") else ())
                 return {"raw": view, "yaml": yaml.safe_dump(view, sort_keys=False, allow_unicode=True),
                     "conflicts": [conflicts.slim(f, okey) for f in found],
@@ -822,6 +846,9 @@ def create_app(settings: Settings | None = None,
         """Diagnostics for the Prometheus integration (reachability + sample labels)."""
         if bundle_data is not None:
             return {"enabled": False}  # a bundle has no live metrics to diagnose
+        if limited() and prom.enabled():
+            # The answer quotes label values, which are the names of other teams' routes.
+            raise ApiError(403, "the metrics check needs access to every namespace", "forbidden")
         return prom.diagnose()
 
 
@@ -833,6 +860,8 @@ def create_app(settings: Settings | None = None,
         valid_name(name, "name")
         if not prom.enabled() or bundle_data is not None:
             return {"enabled": False}
+        if not can_see(namespace):
+            raise ApiError(404, "object not found", "not_found")
         # step: keep ~60-120 points across the window
         step = max(15, (window * 60) // 90)
         try:
@@ -855,6 +884,12 @@ def create_app(settings: Settings | None = None,
         if not prom.enabled() or bundle_data is not None:
             return {"enabled": False, "items": {}}
         key_list = [x for x in (keys.split(",") if keys else []) if x.strip()]
+        see = decision()
+        if key_list:
+            # not even asked: the time an answer takes would tell that a route exists
+            key_list = [x for x in key_list if see.allows(x.strip().split("/", 1)[0])]
+            if not key_list:
+                return {"enabled": True, "items": {}}
         try:
             data = prom.route_metrics(key_list or None)
         except Exception as exc:
@@ -863,6 +898,7 @@ def create_app(settings: Settings | None = None,
                     "code": "metrics_unavailable"}
         if not key_list and namespace and namespace != "all":
             data = {k: v for k, v in data.items() if k.startswith(f"{namespace}/")}
+        data = {k: v for k, v in data.items() if see.allows(k.split("/", 1)[0])}
         return {"enabled": True, "items": data}
 
 
@@ -935,7 +971,7 @@ def create_app(settings: Settings | None = None,
             audit(request, audit_verb, kind, ns, name, "denied:review_failed")
             raise ApiError(403, "not authorized to modify objects", "write_forbidden") from exc
         if not allowed:
-            audit(request, audit_verb, kind, ns, name, "denied:not_visible")
+            audit(request, audit_verb, kind, ns, name, "denied:access_review")
             raise ApiError(403, "not authorized to modify objects", "write_forbidden")
 
 
@@ -1193,7 +1229,9 @@ def create_app(settings: Settings | None = None,
                         bkey = f"{b['namespace']}/{b['name']}"
                         ready = endpoints.get(bkey)
                         note = None
-                        if RID_SERVICES in unlisted:
+                        if not can_see(b["namespace"]):
+                            bh, note = "unknown", "In a namespace you cannot see"
+                        elif RID_SERVICES in unlisted:
                             bh, note = "unknown", "Services could not be listed"
                         elif services.get(bkey) is None:
                             bh, note = "error", "Service not found"

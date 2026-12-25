@@ -1262,6 +1262,7 @@ function gatewayUI() {
         this.notify(n.ref?.kind === 'Service' ? 'Backend Service: ' + n.label : n.label);
         return;
       }
+      if (n.reduced) { this.notify('Gateway ' + n.label + ' is in a namespace you cannot see'); return; }
       this.openObj(n.ref);
     },
 

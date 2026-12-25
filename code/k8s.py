@@ -577,21 +577,6 @@ class KubeClient:
         key = f"kind:{kind}:{ns or '*'}"
         return self._cached(key, lambda: self._list_custom(group, versions, plural, ns))
 
-    def conflicts_seed(self) -> tuple:
-        """(gateways, HTTPRoutes, GRPCRoutes, namespace labels) for the conflict analysis.
-
-        The tuple is cached, so its members keep their identities across calls until the
-        cache is invalidated; app._conflicts memoizes on exactly those identities. The
-        visibility wrapper overrides this to hand out the same full lists, and filters
-        the resulting findings per user instead of the inputs.
-        """
-        return self._cached("conflicts:seed", lambda: (
-            self.list_gateway("gateways"),
-            self.list_gateway("httproutes"),
-            self.list_gateway("grpcroutes"),
-            self.namespace_labels(),
-        ))
-
     def certificates(self, namespace: str | None = None) -> tuple[list[dict], str]:
         """cert-manager Certificates (read-only, optional CRD) and how the read went:
         "ok", "absent" (the CRD is not installed), "forbidden" or "error". The listener

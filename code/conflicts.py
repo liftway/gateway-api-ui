@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import request_tester as rt
@@ -279,7 +280,8 @@ def _scan_listener(g: dict, lst: dict, entries: list[_Entry]) -> list[dict]:
             "tester": {"host": _sample_host(h, lst), "path": "/", "method": "GET",
                        "scheme": "https" if (lst.get("protocol") or "").upper() == "HTTPS" else "http",
                        "port": lst.get("port"), "headers": []},
-            "_idextra": h,
+            "_idextra": h, "_claims": [dict(shown[0], kind=r.get("kind"), namespace=r.get("namespace"), name=r.get("name"))
+                                       for r in ordered],
         })
 
     # ---- identical and dominated matches inside (route type, hostname) groups ----
@@ -495,7 +497,9 @@ def analyze(gateways: list[dict], routes: list[dict], namespace_labels: dict[str
         raw.extend(_scan_listener(g, lst, entries))
 
     merged: dict[str, dict] = {}
+    claims: dict[str, list[dict]] = {}   # finding id -> every claiming route; the finding itself shows the first few
     for f in raw:
+        every = f.pop("_claims", None)
         f["id"] = _fid(f["type"], f["gateway"], f["objects"], f.pop("_idextra", "") if f["type"] == "cross_namespace_hostname" else
                        ("|".join(f["listeners"]) if f["type"] in ("listener_overlap", "too_many_routes") else ""))
         # An overlap the specification allows (and the controller does not call a conflict) is only
@@ -503,6 +507,9 @@ def analyze(gateways: list[dict], routes: list[dict], namespace_labels: dict[str
         allowed_overlap = (f["type"] == "listener_overlap" and f.get("conflict") is False
                            and (f.get("controller") or {}).get("agreement") == "agree")
         f["severity"] = "info" if allowed_overlap else "warn"
+        if every:
+            known = claims.setdefault(f["id"], [])
+            known += [o for o in every if o not in known]
         have = merged.get(f["id"])
         if have is None:
             merged[f["id"]] = f
@@ -514,7 +521,7 @@ def analyze(gateways: list[dict], routes: list[dict], namespace_labels: dict[str
     truncated = max(len(out) - MAX_FINDINGS, 0)
     out = out[:MAX_FINDINGS]
     return {"findings": out, "counts": summarize(out), "truncated": truncated,
-            "skippedListeners": skipped,
+            "skippedListeners": skipped, "claims": claims,
             "limits": {"maxRoutesPerListener": MAX_ROUTES_PER_LISTENER, "maxFindings": MAX_FINDINGS}}
 
 
@@ -567,4 +574,72 @@ def problem_details(findings: list[dict], key: str) -> list[dict]:
             code = "ListenerConflict"
         out.append({"listener": listener, "type": "Conflict", "status": "True", "reason": code,
                     "message": f["message"], "findingId": f["id"]})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The result as a user sees it who may see only some namespaces
+# ---------------------------------------------------------------------------
+
+HIDDEN_ROUTE = "a route in a namespace you cannot see"
+
+
+def for_viewer(value: dict, can_see: Callable[[str | None], bool]) -> dict:
+    """The analysis cut down to what a user with limited visibility may know.
+
+    A finding that names no visible object is dropped. One with a hidden side keeps its
+    visible objects, and its texts are written again from those: the original sentences
+    carry names, rule names and ages of the hidden routes, and searching a sentence for
+    what to blank out is a promise that breaks with the next sentence. `value` is shared
+    between users and stays as it is.
+    """
+    found = []
+    for f in value["findings"]:
+        seen = [o for o in value["claims"].get(f["id"], f["objects"]) if can_see(o.get("namespace"))][:MAX_OBJECTS_SHOWN]
+        if not seen:
+            continue
+        spaces = f.get("namespaces") or []
+        if any(not can_see(ns) for ns in (*spaces, *(o.get("namespace") for o in f["objects"]))):
+            f = _partly_hidden(f, seen, [ns for ns in spaces if can_see(ns)])
+        if not can_see(f["gateway"].split("/", 1)[0]):
+            f = {**f, "tester": None}   # it names a port of a Gateway the tester would not find
+        found.append(f)
+    return {**value, "findings": found, "counts": summarize(found),
+            "skippedListeners": [s for s in value["skippedListeners"] if can_see(s["gateway"].split("/", 1)[0])]}
+
+
+def _ref_text(o: dict) -> str:
+    rule = "" if o.get("rule") is None else f" rule {o['rule'] + 1}" + (f" ({o['ruleName']})" if o.get("ruleName") else "")
+    return f"{_nsname(o)}{rule}"
+
+
+def _partly_hidden(f: dict, seen: list[dict], spaces: list[str]) -> dict:
+    host = f["hostnames"][0]
+    host = "any (the routes have no hostnames)" if host == _ANY else host
+    by_role: dict[str, list[str]] = defaultdict(list)
+    for o in seen:
+        by_role[o["role"]].append(_ref_text(o))
+    out = {**f, "objects": seen, "partlyHidden": True}
+    out.pop("moreObjects", None)
+    if f["type"] == "cross_namespace_hostname":
+        out["namespaces"] = spaces
+        out["title"] = f"{'catch-all' if f['hostnames'][0] == _ANY else host} is also claimed in namespaces you cannot see"
+        out["message"] = (f"{', '.join(by_role['claims'])} and routes in namespaces you cannot see claim the hostname {host} on "
+                          "the same listener. Requests for it are split between them by path, method, header and query "
+                          "matches, then by route age; a rule in one team's namespace can take over or hide another team's traffic.")
+    elif f["type"] == "identical_match":
+        win, lose = (by_role["winner"] or [HIDDEN_ROUTE])[0], (by_role["loser"] or [HIDDEN_ROUTE])[0]
+        why = "the specification gives the match to the oldest route, then to the first by namespace/name"
+        out["title"] = f"{lose[0].upper() + lose[1:] if lose == HIDDEN_ROUTE else lose} is ignored in favour of {win}"
+        out["tieBreak"] = why
+        out["message"] = (f"{lose[0].upper() + lose[1:] if lose == HIDDEN_ROUTE else lose} has the same match as {win} for hostname "
+                          f"{host} on the same listener, and the second one wins: {why}. The other rule is never selected for "
+                          "these requests, although its route may still report Accepted.")
+    else:   # shadowed_rule; findings about listeners name one Gateway and are never partly hidden
+        lost = (by_role["shadowed"] or ["A rule of " + HIDDEN_ROUTE])[0]
+        others = [*by_role["shadowing"], "routes in namespaces you cannot see"]
+        out["title"] = f"{lost} is never selected"
+        out["message"] = (f"{lost} is never selected: each of its matches is also matched, with the same or higher precedence, "
+                          f"by {' and '.join([', '.join(others[:-1]), others[-1]]) if len(others) > 1 else others[0]}. "
+                          "Its backends receive no traffic.")
     return out

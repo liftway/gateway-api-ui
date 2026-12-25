@@ -254,4 +254,4 @@ def test_visibility_requires_jwt_authentication():
 
 def test_visibility_rejects_unknown_modes():
     proc = render(*JWT, "auth.visibility=everybody", check=False)
-    assert proc.returncode != 0 and "/auth/visibility" in proc.stderr
+    assert proc.returncode != 0 and "auth.visibility must be" in proc.stderr

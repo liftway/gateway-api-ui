@@ -339,7 +339,7 @@ as values (right-hand column of each table).
 | `AUTH_VISIBILITY_GROUPS_CLAIM` | `groups` | `auth.visibilityGroupsClaim` | per-user modes: token claim with the groups for the review (mirrors `--oidc-groups-claim`) |
 | `AUTH_VISIBILITY_GROUPS_PREFIX` | empty | `auth.visibilityGroupsPrefix` | per-user modes: prefix prepended to each group (mirrors `--oidc-groups-prefix`) |
 | `AUTH_VISIBILITY_CACHE_SECONDS` | `60` | `auth.visibilityCacheSeconds` | per-user modes: seconds a user's answer is cached; incomplete answers are kept only 5 s |
-| `AUTH_VISIBILITY_STATIC_GROUPS` | empty | `auth.visibilityStaticGroups` | `static` mode only: group name → list of namespace names and/or one label selector object |
+| `AUTH_VISIBILITY_STATIC_GROUPS` | empty | `auth.visibilityStaticGroups` | `static` mode only: group name → list of namespace names and label selector objects |
 | `AUTH_NAME_HEADER` | `X-Auth-Request-User` | `auth.headers.name` | header mode: display name |
 | `AUTH_USERNAME_HEADER` | `X-Auth-Request-Preferred-Username` | `auth.headers.username` | header mode: user name |
 | `AUTH_EMAIL_HEADER` | `X-Auth-Request-Email` | `auth.headers.email` | header mode: e-mail |
@@ -442,17 +442,21 @@ ClusterRole needs one extra rule for this mode (`create` on `subjectaccessreview
 it only when `auth.visibility=access-review`.
 
 **`static`: you decide.** `AUTH_VISIBILITY_STATIC_GROUPS` maps a group name to the namespaces its
-members see, as namespace names and/or one label selector object (for example
+members see, as namespace names and label selector objects (for example
 `{"/platform-team": ["team-a", "team-b"], "/tenant-support": [{"matchLabels": {"tenant": "support"}}]}`).
 A user in several groups sees the union. Groups are matched like the allow-list: leading `/` and
-case are ignored.
+case are ignored. Label values are strings (`"true"`, not `true`), and an empty selector is refused:
+it would open every namespace.
 
 What a limited user gets: lists, counts, the topology graph and the request tester show only their
 namespaces; objects elsewhere answer `404` as if they did not exist, and so do conflict findings that
 would name them (a conflict is reported when it involves something the user can see, with the other
 side named as "a route in a namespace you cannot see"). A Gateway in a hidden namespace that a visible
-route attaches to is shown **reduced**: only the listeners the route uses, without addresses, TLS or
-conditions, so the attachment stays explainable without opening the rest of the object. Writes into a
+route attaches to appears in the topology only, with its name, class and the ports the route uses. A
+backend Service in a hidden namespace is shown as "in a namespace you cannot see", not as missing. The
+request tester judges only what the user can see and says so: with one shared Gateway in a namespace of
+the platform team, tenants need `list` on HTTPRoutes there to use it. Prometheus panels are limited the
+same way. Writes into a
 namespace the user cannot see are refused with `403` before the cluster is touched — in
 `access-review` mode with a fresh review of the real verb (`create` and `update` for an apply,
 `delete` for a delete) on every request, so a cached read answer can never widen a write.
@@ -461,10 +465,15 @@ with the dashboard's ServiceAccount. The account menu shows the user their mode 
 (`/api/me` reports `visibilityMode` and `visibleNamespaces`); the Refresh button re-asks the user's
 own answer at most once per 5 seconds.
 
-The answers are cached per user for `AUTH_VISIBILITY_CACHE_SECONDS` (default 60). An answer is only
-cached when every review succeeded; if some failed or timed out, the user sees nothing rather than
-too much, and the answer is kept for 5 seconds. Why a specific write was refused is recorded in the
+The answers are cached per user for `AUTH_VISIBILITY_CACHE_SECONDS` (default 60), so a right that was
+taken away can still show objects for that long. When a review fails or times out, its namespace stays
+hidden and the answer is kept for 5 seconds only. Why a specific write was refused is recorded in the
 audit log, never in the response.
+
+The user name and the groups are taken from the token exactly or not at all: a name with invisible
+characters, one longer than 256 characters and any name that starts with `system:` after the prefix
+sees nothing. Set the same claims and prefixes as the API server uses. With `BUNDLE_FILE` the per-user
+modes are refused at the start.
 
 ### Listener certificates
 

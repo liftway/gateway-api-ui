@@ -63,7 +63,6 @@ class FakeKube:
         self.cert_reads: list[str | None] = []      # namespace of every certificates() call
         self.sar_calls: list[dict] = []             # every SubjectAccessReview spec asked
         self.sar_decide = None                      # spec -> bool; None (or falsy answer) denies
-        self._seed = None                           # memo for conflicts_seed, stable until invalidate()
 
     def incomplete(self, resources, namespace=None):
         return [g for g in self.gaps if g["resource"] in resources]
@@ -101,16 +100,6 @@ class FakeKube:
 
     def list_ai(self, plural, namespace=None):
         return []
-
-    def conflicts_seed(self):
-        """Same data as KubeClient.conflicts_seed: full lists, stable while the underlying
-        lists keep their identities (the real client re-seeds when its cache expires)."""
-        fresh = (self.list_gateway("gateways"), self.list_gateway("httproutes"),
-                 self.list_gateway("grpcroutes"), self.namespace_labels())
-        if self._seed is None or any(a is not b
-                                     for a, b in zip(fresh, self._seed, strict=False)):
-            self._seed = fresh
-        return self._seed
 
     def create_subject_access_review(self, spec):
         """Programmable SubjectAccessReview: `sar_decide(spec)` decides, default deny."""

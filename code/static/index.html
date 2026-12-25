@@ -209,6 +209,11 @@
       <span x-text="bundleBanner()"></span>
     </section>
 
+    <section class="banner warn" x-show="me.visibleNamespaces && !me.visibleNamespaces.length && view!=='learn'" x-cloak role="status">
+      <span class="hs" data-h="warn" aria-hidden="true"></span>
+      <span><strong>You have no access to any namespace.</strong> The views are empty for that reason, not because the cluster is. Ask your cluster administrator.</span>
+    </section>
+
     <section class="page-heading" x-ref="pageHead" x-show="view!=='learn'">
       <div>
         <span class="page-eyebrow"><span x-text="ctx.context || 'Gateway API'"></span><span x-show="namespace!=='all'"> · <span x-text="namespace"></span></span></span>
@@ -701,7 +706,7 @@
         <form class="panel form-flat" @submit.prevent="testerSubmit()" aria-labelledby="tester-h" novalidate>
           <div class="panel-head">
             <h2 id="tester-h">Request</h2>
-            <span class="hint" x-text="'Judged against the ' + (bundleMode() ? 'Gateways and routes in this bundle' : 'cached Gateways and routes of the whole cluster') + '. No traffic is sent.'"></span>
+            <span class="hint" x-text="'Judged against the ' + (bundleMode() ? 'Gateways and routes in this bundle' : me.visibleNamespaces ? 'cached Gateways and routes of the namespaces you can see' : 'cached Gateways and routes of the whole cluster') + '. No traffic is sent.'"></span>
           </div>
           <div class="tester-body">
             <div class="tester-grid">
@@ -746,6 +751,7 @@
               <h2 id="tester-res-h">Result</h2>
               <span class="badge" :class="testerOutcome(tester.result?.outcome)"><span class="hs" :data-h="testerOutcome(tester.result?.outcome)" aria-hidden="true"></span><span x-text="testerOutcomeLabel(tester.result?.outcome)"></span></span>
               <span class="badge warn" x-show="tester.result?.approximate" title="A regular expression (implementation-specific) or an unreadable namespace label took part in this result. Python's re is not your controller's regex engine."><span class="hs" data-h="warn" aria-hidden="true"></span>Approximate</span>
+              <span class="badge warn" x-show="tester.result?.limited" title="Gateways and routes in namespaces you cannot see were left out of this result."><span class="hs" data-h="warn" aria-hidden="true"></span>Your namespaces only</span>
               <span class="hint grow mono" x-text="'Gateway API '+(tester.result?.specVersion||'')"></span>
             </div>
             <p class="tester-summary"><span class="hs" :data-h="testerOutcome(tester.result?.outcome)" aria-hidden="true"></span><span x-text="tester.result?.summary"></span></p>
@@ -912,6 +918,7 @@
                           <div class="ns" x-text="n.sub"></div>
                           <div class="ns node-note" x-show="n.type==='backend' && n.serviceState==='missing'">Service not found</div>
                           <div class="ns node-note" x-show="n.type==='backend' && n.serviceState==='unknown'">Service state unknown: could not be listed</div>
+                          <div class="ns node-note" x-show="n.serviceState==='hidden' || n.reduced">In a namespace you cannot see</div>
                         </div>
                       </template>
                       <div class="graph-empty" x-show="!col.nodes.length">None</div>

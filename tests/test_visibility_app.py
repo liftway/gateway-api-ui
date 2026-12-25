@@ -8,6 +8,7 @@ the hidden namespace's name — not in findings, not in the graph, not in /api/m
 
 import json
 
+import pytest
 from conftest import JWT_ENV, bearer
 from fakes import FakeJwks, FakeKube
 
@@ -168,24 +169,16 @@ def cross_referenced() -> FakeKube:
     return kube
 
 
-def test_reduced_gateway_is_listed_with_its_used_listener_only(make, rsa_signer):
+def test_reduced_gateway_is_in_the_topology_only(make, rsa_signer):
     c = vis_client(make, rsa_signer, cross_referenced())
     h = alice(rsa_signer)
-    items = c.get("/api/gateways", headers=h).json()["items"]
-    assert sorted((g["namespace"], g["name"]) for g in items) == [("team-a", "gw-a"),
-                                                                  ("team-b", "gw-b")]
-    reduced = next(g for g in items if g["namespace"] == "team-b")
-    assert reduced["reduced"] is True and reduced["name"] == "gw-b"
-    assert reduced["gatewayClassName"] == "eg"
-    # only what the visible route's parentRef reveals: the listener name, port, protocol
-    assert reduced["listeners"] == [{"name": "http", "hostname": None, "port": 80,
-                                     "protocol": "HTTP", "tlsMode": None, "tlsRefs": [],
-                                     "certificateRefs": [], "allowedRoutes": {},
-                                     "allowedKinds": [], "attachedRoutes": 0,
-                                     "conditions": [], "health": "unknown",
-                                     "certificates": []}]
-    assert reduced["addresses"] == []      # no addresses, no controller state
-    assert reduced["conditions"] == []
+    assert [g["name"] for g in c.get("/api/gateways", headers=h).json()["items"]] == ["gw-a"]
+    ov = c.get("/api/overview", headers=h).json()
+    assert ov["counts"]["gateways"] == 1            # not counted, not a problem of this user
+    assert not [p for p in ov["problems"] if p["name"] == "gw-b"]
+    node = next(n for n in c.get("/api/graph", headers=h).json()["nodes"] if n["id"] == "gateway/team-b/gw-b")
+    assert node["reduced"] is True and node["health"] == "unknown"
+    assert node["sub"] == "team-b · HTTP:80"        # no address, hostname or condition
 
 
 def test_reduced_gateway_has_no_object_drawer_and_no_namespaced_listing(make, rsa_signer):
@@ -230,8 +223,8 @@ def test_conflict_finding_keeps_the_visible_side_and_hides_the_other(make, rsa_s
     identical = next(f for f in body["findings"] if f["type"] == "identical_match")
     assert [(o["namespace"], o["name"]) for o in identical["objects"]] == [("team-a", "web-a")]
     assert "team-b" not in json.dumps(body) and "web-b" not in json.dumps(body)
-    assert "a route in a namespace you cannot see" in identical["message"]
-    assert "a route in a namespace you cannot see" in identical["title"]
+    assert "a route in a namespace you cannot see" in identical["message"].lower()
+    assert "a route in a namespace you cannot see" in identical["title"].lower()
     cross = next(f for f in body["findings"] if f["type"] == "cross_namespace_hostname")
     assert cross["namespaces"] == ["team-a"]     # the hidden claimant is not named
     assert body["counts"]["byType"] == {"cross_namespace_hostname": 1, "identical_match": 1}
@@ -244,7 +237,7 @@ def test_conflict_detail_on_the_visible_route_is_sanitized_too(make, rsa_signer)
     assert body["conflicts"], "the conflict must still be reported on the visible route"
     text = json.dumps(body)
     assert "team-b" not in text and "web-b" not in text
-    assert "a route in a namespace you cannot see" in text
+    assert "a route in a namespace you cannot see" in text.lower()
 
 
 def test_conflicts_show_both_sides_with_full_visibility(make, rsa_signer):
@@ -264,6 +257,137 @@ def test_conflict_purely_in_hidden_namespaces_disappears(make, rsa_signer):
     h = alice(rsa_signer)
     body = c.get("/api/conflicts", headers=h).json()
     assert body["findings"] == [] and body["counts"]["total"] == 0
+
+
+def test_nothing_of_the_hidden_route_is_in_a_finding(make, rsa_signer):
+    """Rule names, ages and matches of the hidden side stay out, whichever side wins."""
+    for hidden_wins in (True, False):
+        kube = conflicting()
+        mine, other = kube.routes
+        mine["metadata"]["creationTimestamp"] = "2026-02-02T00:00:00Z"
+        other["metadata"]["creationTimestamp"] = "2026-01-01T00:00:00Z" if hidden_wins else "2026-03-03T00:00:00Z"
+        other["spec"]["rules"][0]["name"] = "internal-codename"
+        c = vis_client(make, rsa_signer, kube)
+        body = c.get("/api/conflicts", headers=alice(rsa_signer))
+        for secret in ("team-b", "web-b", "internal-codename", "2026-01-01", "2026-03-03"):
+            assert secret not in body.text
+        f = next(f for f in body.json()["findings"] if f["type"] == "identical_match")
+        want = "team-a/web-a rule 1 is ignored in favour of a route in a namespace you cannot see" if hidden_wins \
+            else "A route in a namespace you cannot see is ignored in favour of team-a/web-a rule 1"
+        assert f["title"] == want
+
+
+def test_a_shadowed_rule_names_the_visible_side_only(make, rsa_signer):
+    kube = conflicting()
+    mine = kube.routes[0]
+    rule = mine["spec"]["rules"][0]
+    mine["spec"]["rules"] = [{**rule, "matches": [{"path": {"type": "PathPrefix", "value": p}} for p in ("/x", "/y")]}]
+    first = route("a-first", "team-b", "team-a/gw-a", section="http")
+    first["spec"]["rules"] = [{**rule, "matches": [{"path": {"type": "PathPrefix", "value": "/x"}}]}]
+    second = route("b-second", "team-c", "team-a/gw-a", section="http")
+    second["spec"]["rules"] = [{**rule, "matches": [{"path": {"type": "PathPrefix", "value": "/y"}}]}]
+    for r in (first, second):
+        r["metadata"]["creationTimestamp"] = "2025-01-01T00:00:00Z"
+    mine["metadata"]["creationTimestamp"] = "2026-01-01T00:00:00Z"
+    kube.routes = [mine, first, second]
+    c = vis_client(make, rsa_signer, kube)
+    body = c.get("/api/conflicts", headers=alice(rsa_signer))
+    f = next(f for f in body.json()["findings"] if f["type"] == "shadowed_rule")
+    assert f["title"] == "team-a/web-a rule 1 is never selected"
+    assert "by routes in namespaces you cannot see" in f["message"]
+    assert not any(x in body.text for x in ("team-b", "team-c", "a-first", "b-second"))
+
+
+def test_a_claim_is_reported_even_behind_ten_hidden_ones(make, rsa_signer):
+    """A finding shows ten routes; the user's own route may be the eleventh."""
+    kube = conflicting()
+    kube.gateways = [gw("gw", "team-a")]
+    kube.routes = [route(f"r{i}", f"a-hidden-{i:02d}", "team-a/gw", section="http") for i in range(12)]
+    kube.routes.append(route("mine", "team-a", "gw", section="http"))
+    c = vis_client(make, rsa_signer, kube)
+    body = c.get("/api/conflicts", headers=alice(rsa_signer))
+    f = next(f for f in body.json()["findings"] if f["type"] == "cross_namespace_hostname")
+    assert [(o["namespace"], o["name"]) for o in f["objects"]] == [("team-a", "mine")]
+    assert "hidden-" not in body.text
+
+
+# ---------------------------------------------------------------------------
+# what a hidden namespace does to the judgement of a visible route
+# ---------------------------------------------------------------------------
+
+def test_a_backend_in_a_hidden_namespace_is_not_called_missing(make, rsa_signer):
+    kube = two_tenants()
+    kube.gateways, kube.routes = [gw("gw-a", "team-a")], [route("web-a", "team-a", "gw-a")]
+    kube.routes[0]["spec"]["rules"][0]["backendRefs"] = [{"name": "svc", "namespace": "team-b", "port": 80}]
+    c = vis_client(make, rsa_signer, kube)
+    h = alice(rsa_signer)
+    node = next(n for n in c.get("/api/graph", headers=h).json()["nodes"] if n["type"] == "backend")
+    assert (node["serviceState"], node["health"], node["missing"]) == ("hidden", "unknown", False)
+    rel = c.get("/api/related?kind=HTTPRoute&name=web-a&namespace=team-a", headers=h).json()["items"]
+    backend = next(x for x in rel if x["relation"] == "backend")
+    assert (backend["health"], backend["note"]) == ("unknown", "In a namespace you cannot see")
+    trace = c.get("/api/trace?host=shop.example&path=/&port=80", headers=h).json()
+    got = next(g["winner"] for g in trace["gateways"] if g.get("winner"))["backends"][0]
+    assert got["health"] == "unknown" and got["serviceFound"] is None
+    assert "in a namespace you cannot see: not checked" in got["notes"]
+
+
+def test_the_request_tester_says_that_it_saw_only_a_part(make, rsa_signer):
+    c = vis_client(make, rsa_signer, two_tenants())
+    out = c.get("/api/trace?host=shop.example&path=/", headers=alice(rsa_signer)).json()
+    assert out["limited"] is True and "namespaces you can see" in out["notes"][0]
+    kube = cross_referenced()
+    kube.gateways = [gw("gw-b", "team-b")]
+    out = vis_client(make, rsa_signer, kube).get("/api/trace?host=shop.example&path=/", headers=alice(rsa_signer)).json()
+    assert out["summary"] == "there are no Gateways in the namespaces you can see"
+    assert out["otherRoutes"][0]["reason"] == "parent Gateway team-b/gw-b is in a namespace you cannot see"
+    c = vis_client(make, rsa_signer, two_tenants(), sar=allow_cluster_wide)
+    assert "limited" not in c.get("/api/trace?host=shop.example&path=/", headers=alice(rsa_signer)).json()
+
+
+# ---------------------------------------------------------------------------
+# Prometheus answers for the whole cluster: the names in it are filtered too
+# ---------------------------------------------------------------------------
+
+def test_metrics_of_hidden_routes_are_not_served(make, rsa_signer, monkeypatch):
+    asked = []
+    data = {"team-a/web-a": {"rps": 1}, "team-b/web-b": {"rps": 2}}
+    monkeypatch.setattr("prom.enabled", lambda: True)
+    monkeypatch.setattr("prom.route_metrics", lambda keys: asked.append(keys) or dict(data))
+    monkeypatch.setattr("prom.route_timeseries", lambda key, *a: asked.append(key) or {"enabled": True})
+    monkeypatch.setattr("prom.diagnose", lambda: {"sampleClusters": ["team-b/web-b"]})
+    c = vis_client(make, rsa_signer, two_tenants())
+    h = alice(rsa_signer)
+    assert list(c.get("/api/metrics/routes", headers=h).json()["items"]) == ["team-a/web-a"]
+    c.get("/api/metrics/routes?keys=team-a/web-a,team-b/web-b", headers=h)
+    assert asked[-1] == ["team-a/web-a"]
+    before = len(asked)
+    assert c.get("/api/metrics/routes?keys=team-b/web-b", headers=h).json()["items"] == {}
+    assert c.get("/api/metrics/route?namespace=team-b&name=web-b", headers=h).status_code == 404
+    assert len(asked) == before                 # Prometheus was not asked at all
+    assert c.get("/api/metrics/route?namespace=team-a&name=web-a", headers=h).status_code == 200
+    assert c.get("/api/metrics/check", headers=h).status_code == 403
+    c = vis_client(make, rsa_signer, two_tenants(), sar=allow_cluster_wide)
+    assert c.get("/api/metrics/check", headers=h).status_code == 200
+    assert len(c.get("/api/metrics/routes", headers=h).json()["items"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# the per-user view of the client
+# ---------------------------------------------------------------------------
+
+def test_every_client_method_is_filtered_or_named_as_harmless():
+    """A method added to KubeClient later must not reach a limited user unfiltered."""
+    from k8s import KubeClient
+    from visibility import ScopedKube
+    public = {n for n in vars(KubeClient) if not n.startswith("_")}
+    unknown = public - set(vars(ScopedKube)) - ScopedKube.PASS_THROUGH
+    # called on the raw client only
+    assert unknown <= {"create_subject_access_review", "probe_access", "probe_version"}, unknown
+    scoped = ScopedKube(FakeKube(), None)
+    for name in unknown | {"custom", "core", "_cached"}:
+        with pytest.raises(AttributeError):
+            getattr(scoped, name)
 
 
 # ---------------------------------------------------------------------------
@@ -407,7 +531,7 @@ def test_write_review_refusal_is_audited_not_answered(make, rsa_signer, caplog):
     assert "team-b" not in r.text          # the reason is not disclosed to the caller
     lines = [json.loads(x.message.removeprefix("audit ")) for x in caplog.records
              if x.name == "gateway-api-ui.audit"]
-    assert any(x.get("result") == "denied:not_visible" and x.get("namespace") == "team-b"
+    assert any(x.get("result") == "denied:access_review" and x.get("namespace") == "team-b"
                for x in lines)
 
 

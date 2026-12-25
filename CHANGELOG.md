@@ -23,8 +23,9 @@ All notable changes to this project are documented here. The format follows
 - Per-user namespace visibility (`AUTH_VISIBILITY`, issue #23). `access-review` asks the apiserver with
   SubjectAccessReviews which namespaces the signed-in user may list; `static` follows a fixed group map.
   Both need `AUTH_ENABLED=true` and `AUTH_MODE=jwt`. Limited users see only their namespaces: other
-  objects answer `404`, conflict findings name only the visible side, visible routes that attach to a
-  hidden Gateway show that Gateway reduced (its used listeners only), and writes into hidden namespaces
+  objects answer `404`, conflict findings name only the visible side, a hidden Gateway that a visible
+  route attaches to appears reduced in the topology, Prometheus panels and the request tester cover only
+  the user's namespaces (the tester says so), and writes into hidden namespaces
   are refused with `403` before the cluster is touched (fresh review of the real verb per request).
   `/api/me` reports `visibilityMode` and `visibleNamespaces`, and the account menu shows them. `/metrics`
   still counts the whole cluster. The chart value `auth.visibility` renders the needed
