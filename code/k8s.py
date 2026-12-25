@@ -37,6 +37,26 @@ EXACT_READS_AFTER_INVALIDATE = 10.0
 # per-key singleflight queues every caller for that kind behind one hung call.
 READ_TIMEOUT = 30.0
 
+# Writes are bounded tighter than reads. A write that outlives this timeout is NOT reported
+# as failed: the apiserver may still have applied the change, so the result on the cluster
+# is unknown until the object is read back.
+WRITE_TIMEOUT = 15.0
+
+
+class WriteTimeout(Exception):
+    """An apply or delete did not answer within WRITE_TIMEOUT.
+
+    The request may still have taken effect on the apiserver; whether the object was
+    written is unknown until it is read back."""
+
+
+def _bounded(op, *args, **kwargs):
+    """One apiserver call of the write path, with the timeout; a timeout becomes WriteTimeout."""
+    try:
+        return op(*args, _request_timeout=WRITE_TIMEOUT, **kwargs)
+    except (urllib3.exceptions.TimeoutError, TimeoutError) as exc:
+        raise WriteTimeout(f"the apiserver did not answer the write within {WRITE_TIMEOUT:.0f}s") from exc
+
 GROUP = "gateway.networking.k8s.io"
 AI_GROUP = "aigateway.envoyproxy.io"
 ENVOY_GW_GROUP = "gateway.envoyproxy.io"
@@ -665,10 +685,11 @@ class KubeClient:
 
         try:
             if namespaced:
-                created = self.custom.create_namespaced_custom_object(
-                    group, version, namespace, plural, obj, **dr)
+                created = _bounded(self.custom.create_namespaced_custom_object,
+                                   group, version, namespace, plural, obj, **dr)
             else:
-                created = self.custom.create_cluster_custom_object(group, version, plural, obj, **dr)
+                created = _bounded(self.custom.create_cluster_custom_object,
+                                   group, version, plural, obj, **dr)
             if not dry_run:
                 self.invalidate()
             return {"action": "created", "object": created}
@@ -677,16 +698,19 @@ class KubeClient:
                 raise
         # exists -> replace, carrying the current resourceVersion
         if namespaced:
-            current = self.custom.get_namespaced_custom_object(group, version, namespace, plural, name)
+            current = _bounded(self.custom.get_namespaced_custom_object,
+                               group, version, namespace, plural, name)
         else:
-            current = self.custom.get_cluster_custom_object(group, version, plural, name)
+            current = _bounded(self.custom.get_cluster_custom_object,
+                               group, version, plural, name)
         obj.setdefault("metadata", {})["resourceVersion"] = \
             current.get("metadata", {}).get("resourceVersion")
         if namespaced:
-            updated = self.custom.replace_namespaced_custom_object(
-                group, version, namespace, plural, name, obj, **dr)
+            updated = _bounded(self.custom.replace_namespaced_custom_object,
+                               group, version, namespace, plural, name, obj, **dr)
         else:
-            updated = self.custom.replace_cluster_custom_object(group, version, plural, name, obj, **dr)
+            updated = _bounded(self.custom.replace_cluster_custom_object,
+                               group, version, plural, name, obj, **dr)
         if not dry_run:
             self.invalidate()
         return {"action": "updated", "object": updated}
@@ -696,9 +720,10 @@ class KubeClient:
         if namespaced:
             if not namespace:
                 raise ValueError(f"{kind} is namespaced — namespace is required")
-            self.custom.delete_namespaced_custom_object(group, version, namespace, plural, name)
+            _bounded(self.custom.delete_namespaced_custom_object,
+                     group, version, namespace, plural, name)
         else:
-            self.custom.delete_cluster_custom_object(group, version, plural, name)
+            _bounded(self.custom.delete_cluster_custom_object, group, version, plural, name)
         self.invalidate()
 
     # ----- core resources -------------------------------------------------

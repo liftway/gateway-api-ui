@@ -13,6 +13,13 @@ All notable changes to this project are documented here. The format follows
   Credentials are always removed; hostnames, addresses and namespaces are redacted unless you turn
   that off. The API is `GET /api/diagnostics?namespace=…` or `?gateway=namespace/name`.
 
+### Changed
+
+- Applies and deletes give up on the apiserver after 15 seconds. Because the change may still
+  have taken effect, the answer then says the result is unknown and to check the object,
+  instead of reporting a failure; the audit line records `unknown:timeout`. A dry run that
+  times out keeps a plain failure answer, since it cannot change anything.
+
 ## 2.4.1 - 2026-12-25
 
 Fixes found by a check of 2.4.0. The API is the same.

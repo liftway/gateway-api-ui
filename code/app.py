@@ -35,7 +35,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from k8s import GROUP, KIND_REGISTRY, POLICY_KINDS, KubeClient, resource_id
+from k8s import GROUP, KIND_REGISTRY, POLICY_KINDS, WRITE_TIMEOUT, KubeClient, WriteTimeout, resource_id
 from model import ROUTE_KINDS
 from settings import Settings
 from starlette.datastructures import Headers
@@ -904,6 +904,21 @@ def create_app(settings: Settings | None = None,
             except ValueError as exc:
                 audit(request, "apply" + suffix, kind, ns, name, "error:invalid")
                 raise ApiError(400, str(exc), "invalid_manifest", applied=results) from exc
+            except WriteTimeout as exc:
+                if dry_run:
+                    # a dry run cannot change the cluster, so the result is never unknown
+                    audit(request, "apply" + suffix, kind, ns, name, "error:timeout")
+                    raise ApiError(422, f"apply (dry-run) failed: the apiserver did not answer "
+                                        f"within {WRITE_TIMEOUT:.0f}s; nothing was written",
+                                   "apply_failed", applied=results) from exc
+                audit(request, "apply" + suffix, kind, ns, name, "unknown:timeout")
+                log.warning("apply of %s %s/%s timed out; whether it was written is unknown "
+                            "(request id %s)", kind, ns, name,
+                            security.request_id_of(request.scope))
+                raise ApiError(504, "the apiserver did not answer the apply in time; whether the "
+                                    "object was written is unknown — check the object",
+                               "result_unknown", applied=results,
+                               kind=kind, name=name, namespace=ns) from exc
             except Exception as exc:
                 raise _apply_error(request, "apply" + suffix, kind, ns, name, exc, "apply",
                                    applied=results) from exc
@@ -928,6 +943,14 @@ def create_app(settings: Settings | None = None,
         except ValueError as exc:
             audit(request, "delete", kind, namespace, name, "error:invalid")
             raise ApiError(400, str(exc), "invalid_request") from exc
+        except WriteTimeout as exc:
+            audit(request, "delete", kind, namespace, name, "unknown:timeout")
+            log.warning("delete of %s %s/%s timed out; whether it was removed is unknown "
+                        "(request id %s)", kind, namespace, name,
+                        security.request_id_of(request.scope))
+            raise ApiError(504, "the apiserver did not answer the delete in time; whether the "
+                                "object was removed is unknown — check the object",
+                           "result_unknown", kind=kind, name=name, namespace=namespace) from exc
         except Exception as exc:
             raise _apply_error(request, "delete", kind, namespace, name, exc, "delete") from exc
         audit(request, "delete", kind, namespace, name, "ok")
