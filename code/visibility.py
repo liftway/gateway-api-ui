@@ -30,7 +30,8 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
-from auth import MAX_IDENTITY_LEN, MODE_JWT, AuthConfig, ConfigError, norm_group
+from auth import MAX_IDENTITY_LEN, MODE_JWT, AuthConfig, ConfigError
+from groupnames import fold_group
 
 log = logging.getLogger("gateway-api-ui")
 
@@ -155,12 +156,12 @@ def _parse_static_groups(raw: str | None) -> dict[str, tuple]:
             "a list of namespaces or selectors")
     out: dict[str, tuple] = {}
     for group, entries in data.items():
-        name = norm_group(group)
+        name = fold_group(group)
         if not name:
             raise ConfigError("AUTH_VISIBILITY_STATIC_GROUPS: group names must be non-empty strings")
         if name in out:
             raise ConfigError(f"AUTH_VISIBILITY_STATIC_GROUPS: group {name!r} is listed twice "
-                              "(a leading / and upper or lower case make no difference)")
+                              "(a leading / and ASCII upper or lower case make no difference)")
         if not isinstance(entries, list) or not entries:
             raise ConfigError(
                 f"AUTH_VISIBILITY_STATIC_GROUPS[{name!r}] must map to a non-empty JSON "
@@ -524,7 +525,9 @@ class Resolver:
     # -- static mode -----------------------------------------------------------
 
     def _static(self, identity: Identity) -> Decision:
-        groups = {norm_group(g) for g in identity.groups}
+        # fold_group, not auth.norm_group: a token group that only a Unicode fold
+        # (Kelvin sign for k and friends) maps onto a configured name must not match it.
+        groups = {fold_group(g) for g in identity.groups}
         names: set[str] = set()
         selectors: list[Selector] = []
         matched = False
