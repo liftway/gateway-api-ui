@@ -463,7 +463,8 @@ class KubeClient:
                 raise
             self._resolved_version[plural] = version
             self.access.ok(rid, scope, version)
-            return resp.get("items", [])
+            # a malformed response may carry null for the list: treat it like "empty"
+            return resp.get("items") or []
         self._resolved_version[plural] = None
         self.access.absent(rid, scope)
         return []
@@ -734,9 +735,13 @@ class KubeClient:
             resp = self._read_core(resource_id("", "services"), namespace or CLUSTER_WIDE, call)
             if resp is None:
                 return out
-            for svc in json.loads(resp.data).get("items", []):
-                md = svc.get("metadata", {})
-                spec = svc.get("spec", {})
+            # parsed from raw JSON because the typed client rejects legitimate nulls;
+            # entries without identity cannot be a backend
+            for svc in json.loads(resp.data).get("items") or []:
+                md = svc.get("metadata") or {}
+                if not (md.get("name") and md.get("namespace")):
+                    continue
+                spec = svc.get("spec") or {}
                 ports = [
                     {"name": p.get("name"), "port": p.get("port"),
                      "protocol": p.get("protocol"), "targetPort": str(p.get("targetPort"))}
@@ -768,8 +773,8 @@ class KubeClient:
                                    namespace or CLUSTER_WIDE, call)
             if resp is None:
                 return counts
-            for sl in json.loads(resp.data).get("items", []):
-                md = sl.get("metadata", {})
+            for sl in json.loads(resp.data).get("items") or []:
+                md = sl.get("metadata") or {}
                 svc = (md.get("labels") or {}).get("kubernetes.io/service-name")
                 if not svc:
                     continue

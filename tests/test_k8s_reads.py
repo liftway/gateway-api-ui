@@ -172,3 +172,23 @@ def test_a_write_makes_the_following_reads_exact():
                     "metadata": {"name": "gw", "namespace": "n"}})
     k.list_gateway("gateways")
     assert k.custom.kwargs_of("list_cluster_custom_object") == [{}]
+
+
+def test_list_custom_items_null_is_empty():
+    class NullItems:
+        @staticmethod
+        def list_cluster_custom_object(*args, **kwargs):
+            return {"items": None}
+
+    k = make_client(custom=NullItems())
+    assert k.list_gateway("gateways") == []
+
+
+def test_raw_json_lists_tolerate_null_fields(monkeypatch):
+    # Services and EndpointSlices are parsed from raw JSON; nulls there must degrade
+    # to "nothing found" instead of raising out of the read.
+    k = make_client(core=Recorder(items=[{"metadata": None, "spec": None}]))
+    assert k.list_services() == {}
+    disc = Recorder(items=[{"metadata": None, "endpoints": None}])
+    monkeypatch.setattr(k8s.client, "DiscoveryV1Api", lambda: disc)
+    assert k.endpoint_counts() == {}
