@@ -158,8 +158,8 @@
         </div>
       </div>
 
-      <div class="menu-anchor" @click.outside="openMenu==='refresh' && (openMenu=null)" @keydown.escape.stop="openMenu==='refresh' && (openMenu=null)">
-        <button class="ctl ctl-quiet" type="button" @click="toggleMenu('refresh')" :aria-expanded="openMenu==='refresh'" aria-haspopup="menu" :aria-label="'Auto-refresh: ' + (refreshSecs ? refreshSecs + 's' : 'Off')" :class="refreshSecs && 'ctl-on'">
+      <div class="menu-anchor" @click.outside="openMenu==='refresh' && (openMenu=null)" @keydown.escape.stop="closeMenu('refresh')">
+        <button class="ctl ctl-quiet" type="button" x-ref="refreshBtn" @click="toggleMenu('refresh')" :aria-expanded="openMenu==='refresh'" aria-haspopup="menu" :aria-label="'Auto-refresh: ' + (refreshSecs ? refreshSecs + 's' : 'Off')" :class="refreshSecs && 'ctl-on'">
           <span class="icon" style="--icon:url(/icons/timer.svg)" aria-hidden="true"></span>
           <span class="ctl-text" x-text="refreshSecs ? refreshSecs + 's' : 'Off'"></span>
         </button>
@@ -180,8 +180,8 @@
         <span x-show="!dark"><span class="icon" style="--icon:url(/icons/moon.svg)" aria-hidden="true"></span></span><span x-show="dark" x-cloak><span class="icon" style="--icon:url(/icons/sun.svg)" aria-hidden="true"></span></span>
       </button>
 
-      <div class="menu-anchor" x-show="me.authEnabled" x-cloak @click.outside="openMenu==='account' && (openMenu=null)" @keydown.escape.stop="openMenu==='account' && (openMenu=null)">
-        <button class="account" type="button" @click="toggleMenu('account')" :aria-expanded="openMenu==='account'" aria-haspopup="menu" aria-label="Account menu">
+      <div class="menu-anchor" x-show="me.authEnabled" x-cloak @click.outside="openMenu==='account' && (openMenu=null)" @keydown.escape.stop="closeMenu('account')">
+        <button class="account" type="button" x-ref="accountBtn" @click="toggleMenu('account')" :aria-expanded="openMenu==='account'" aria-haspopup="menu" aria-label="Account menu">
           <span class="avatar" x-text="userInitials()" aria-hidden="true"></span>
           <span class="account-name hide-sm" x-text="me.name || me.username || 'Account'"></span>
           <span class="icon icon-sm" style="--icon:url(/icons/chevron-down.svg)" aria-hidden="true"></span>

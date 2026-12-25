@@ -183,6 +183,18 @@ function gatewayUI() {
     viewReady() { return this.loaded && !!this.viewLoaded[this.view]; },
     isListView() { return ['gatewayclasses', 'gateways', 'routes', 'policies', 'ai'].includes(this.view); },
     toggleMenu(name) { this.openMenu = this.openMenu === name ? null : name; },
+    closeMenu(name) {
+      if (this.openMenu !== name) return;
+      this.openMenu = null;
+      // a dismissed pop-up returns the focus to its trigger, never to the body
+      this.$nextTick(() => {
+        const a = document.activeElement;
+        if (!a || a === document.body || a.closest('.menu-pop')) {
+          const b = this.$refs[name + 'Btn'];
+          b && b.focus();
+        }
+      });
+    },
     countText(k) { return this.countsReady ? (this.counts[k] ?? 0) : ''; },
 
     // ---- hash routing: #/<view>[/<namespace>/<name>][?kind=&tab=&status=&q=&sort=&type=] ----

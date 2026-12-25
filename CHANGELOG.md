@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
   have taken effect, the answer then says the result is unknown and to check the object,
   instead of reporting a failure; the audit line records `unknown:timeout`. A dry run that
   times out keeps a plain failure answer, since it cannot change anything.
+- Escape in the auto-refresh and the account menu now returns the focus to the menu button
+  instead of dropping it on the page body.
 
 ## 2.4.1 - 2026-12-25
 
