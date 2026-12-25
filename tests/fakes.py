@@ -63,6 +63,7 @@ class FakeKube:
         self.cert_reads: list[str | None] = []      # namespace of every certificates() call
         self.sar_calls: list[dict] = []             # every SubjectAccessReview spec asked
         self.sar_decide = None                      # spec -> bool; None (or falsy answer) denies
+        self.refreshed: list[str] = []              # kinds passed to refresh_kind()
 
     def incomplete(self, resources, namespace=None):
         return [g for g in self.gaps if g["resource"] in resources]
@@ -146,6 +147,17 @@ class FakeKube:
         if self.apply_error:
             raise self.apply_error
         self.deleted.append((kind, name, namespace))
+
+    def refresh_kind(self, kind):
+        """KubeClient asks for a fresh answer about one kind after an uncertain
+        write (timed-out apply/delete). Mirrors the real client's no-informers
+        path (invalidate) so tests that count freshen-ups keep working, and
+        records the kind."""
+        self.invalidations += 1
+        self.refreshed.append(kind)
+
+    def stop_informers(self):
+        """The app's shutdown path calls this in watch mode; the fake has none."""
 
 
 def api_exception(status=403, reason="Forbidden", message="gateways is forbidden") -> ApiException:
