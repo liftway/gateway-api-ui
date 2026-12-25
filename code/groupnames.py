@@ -1,10 +1,11 @@
-"""Group-name folding for the static visibility map (AUTH_VISIBILITY_STATIC_GROUPS).
+"""Group-name folding for every group match: the auth gates and the static map.
 
-Configured group names and token group names match case-insensitively, but only
-over ASCII: str.lower() also folds Unicode look-alikes onto ordinary letters (the
+AUTH_ALLOWED_GROUPS, AUTH_WRITE_GROUPS and AUTH_VISIBILITY_STATIC_GROUPS all match
+configured group names and token group names case-insensitively, but only over
+ASCII: str.lower() also folds Unicode look-alikes onto ordinary letters (the
 Kelvin sign K onto k, for example), and a token group spelled with one of those
-would receive the namespaces of a configured group it was never meant to name.
-A leading "/" is ignored, as it always was.
+would pass a gate or receive the namespaces of a configured group it was never
+meant to name. A leading "/" is ignored, as it always was.
 """
 
 

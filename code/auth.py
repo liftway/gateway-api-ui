@@ -39,6 +39,7 @@ from urllib.parse import urlsplit
 import certifi
 import jwt
 import urllib3
+from groupnames import fold_group
 
 log = logging.getLogger("gateway-api-ui.auth")
 
@@ -123,8 +124,12 @@ def parse_groups(raw: str | None) -> list[str]:
 
 
 def norm_group(group: str) -> str:
-    # Keycloak group claims may be "/gateway-admins" or "gateway-admins".
-    return group.strip().lstrip("/").lower()
+    # Keycloak group claims may be "/gateway-admins" or "gateway-admins". The fold
+    # stops at ASCII on purpose: str.lower() also folds Unicode look-alikes onto
+    # letters (the Kelvin sign K onto k, for example), and a token group spelled with
+    # one would pass the allow-list or the write gate of a group it was never meant
+    # to name.
+    return fold_group(group)
 
 
 def _clean(value: Any) -> str | None:
