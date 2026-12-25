@@ -48,6 +48,25 @@ In scope: the code in this repository, the published container image and the Hel
 authentication and authorization (`AUTH_MODE=jwt` and `headers`), write-mode authorization, request
 validation, cross-site request protection and information disclosure through the API.
 
+### Diagnostics bundles
+
+The diagnostics bundle (`GET /api/diagnostics?namespace=…` or `?gateway=namespace/name`) is made to
+leave the cluster, so it discloses information by design. Anyone who may read the dashboard may
+export one; it holds nothing the dashboard does not show them already.
+
+- Always removed: `managedFields`, the last-applied annotation, labels and annotations outside the
+  allow-list, Secret payloads, environment variables, and values that are credentials by their name
+  or shape. The manifest counts every removal.
+- Redacted by default: hostnames, IP addresses, mail addresses and namespaces. The mapping is not
+  part of the archive and is not kept on the server.
+- Not redacted: names of objects, services and Secrets, and free text. Redaction finds patterns and
+  is not a guarantee: read a bundle before you send it.
+- Exports are in the audit log (who, scope, redacted or not, size), and so are refusals because of
+  the size.
+
+A hostname, an address or a credential that a redacted bundle still carries is a vulnerability: please
+report it.
+
 Out of scope:
 
 - vulnerabilities in third-party software that are not caused by how this project uses it (report

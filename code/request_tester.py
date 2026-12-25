@@ -51,6 +51,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import parse_qsl
 
+from model import gateway_parent_refs
+
 SPEC_VERSION = "v1.7.0"
 
 # ---------------------------------------------------------------------------
@@ -891,9 +893,7 @@ def trace(req: Request, gateways: list[dict], routes: list[dict], *,
     orphans: list[dict] = []
     per_gw_routes: dict[str, list[tuple[dict, _Attach | None, dict]]] = {k: [] for k in gw_by}
     for route in sorted(http_routes, key=lambda r: (r.get("namespace") or "", r.get("name") or "")):
-        refs = [p for p in route.get("parentRefs") or []
-                if (p.get("kind") or "Gateway") == "Gateway"
-                and (p.get("group") or "gateway.networking.k8s.io") == "gateway.networking.k8s.io"]
+        refs = gateway_parent_refs(route.get("parentRefs"))
         if not refs:
             orphans.append({**_summ(route), "verdict": "rejected", "code": "no_gateway_parent",
                             "reason": "route has no Gateway parentRef"})

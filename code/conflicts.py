@@ -52,6 +52,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 import request_tester as rt
+from model import gateway_parent_refs
 
 # ---------------------------------------------------------------------------
 # Limits (documented in the README)
@@ -212,11 +213,7 @@ def _buckets(gateways: list[dict], routes: list[dict],
     for route in routes:
         if route.get("routeType") not in ("http", "grpc"):
             continue
-        for pref in route.get("parentRefs") or []:
-            if (pref.get("kind") or "Gateway") != "Gateway":
-                continue
-            if (pref.get("group") or "gateway.networking.k8s.io") != "gateway.networking.k8s.io":
-                continue
+        for pref in gateway_parent_refs(route.get("parentRefs")):
             g = gw_by.get(f"{pref.get('namespace')}/{pref.get('name')}")
             if g is None:
                 continue

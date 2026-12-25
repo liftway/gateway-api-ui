@@ -4,6 +4,40 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Diagnostics bundles: **Download diagnostics** on the Gateways view (one namespace) and in the
+  details of a Gateway saves the objects in scope as one ZIP, for someone who cannot see the cluster.
+  Credentials are always removed; hostnames, addresses and namespaces are redacted unless you turn
+  that off. The API is `GET /api/diagnostics?namespace=…` or `?gateway=namespace/name`.
+
+### Changed
+
+- Applies and deletes give up on the apiserver after 15 seconds. Because the change may still
+  have taken effect, the answer then says the result is unknown and to check the object,
+  instead of reporting a failure; the audit line records `unknown:timeout`. A dry run that
+  times out keeps a plain failure answer, since it cannot change anything.
+- Escape in the auto-refresh and the account menu now returns the focus to the menu button
+  instead of dropping it on the page body.
+- The Helm chart has a values schema: `helm install`, `upgrade` and `lint` refuse unknown keys and
+  wrong types and name the key. **Before you upgrade**, run `helm template` with your values: a key
+  that did nothing until now is an error.
+
+### Changed
+
+- An apply or a delete ends after 15 seconds without an answer of the Kubernetes API. The dashboard
+  then says that the object may have been changed and that you should look at it; the audit log says
+  `unknown:timeout`.
+
+### Fixed
+
+- A read of the Kubernetes API really ends after 30 seconds: it was repeated up to three times.
+- Related objects and the topology do not take a parent of another API group for a Gateway, as the
+  request tester and the conflict finder already did.
+- Escape in the refresh and account menus returns the focus to the button.
+
 ## 2.4.1 - 2026-12-25
 
 Fixes found by a check of 2.4.0. The API is the same.

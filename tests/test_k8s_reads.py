@@ -150,7 +150,8 @@ def test_read_before_replace_is_exact(obj, get):
     })
     k = make_client(custom=custom)
     assert k.apply_object(obj)["action"] == "updated"
-    assert custom.kwargs_of(get) == [{}]
+    # no resource_version: the read must be exact; it is still bounded by the write timeout
+    assert custom.kwargs_of(get) == [{"_request_timeout": k8s.WRITE_TIMEOUT}]
     assert not any("resource_version" in kw for _, _, kw in custom.calls)
 
 

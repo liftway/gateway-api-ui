@@ -62,6 +62,16 @@ def test_namespace_picker_returns_focus_to_its_trigger():
     assert 'x-ref="nsBtn"' in html
 
 
+def test_menu_escape_returns_focus_to_its_trigger():
+    html, js, _css = _ui()
+    # Reproduced in Firefox: Escape in the auto-refresh or the account menu closed the
+    # menu and dropped the focus on BODY, stranding keyboard users at the document top.
+    assert "closeMenu(name) {" in js and "this.$refs[name + 'Btn']" in js
+    assert "@keydown.escape.stop=\"closeMenu('refresh')\"" in html      # Escape in the menu
+    assert "@keydown.escape.stop=\"closeMenu('account')\"" in html
+    assert 'x-ref="refreshBtn"' in html and 'x-ref="accountBtn"' in html
+
+
 def _tag(html: str, marker: str) -> str:
     """Return the whole element tag that contains `marker`."""
     i = html.index(marker)

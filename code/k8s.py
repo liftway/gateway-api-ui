@@ -37,6 +37,36 @@ EXACT_READS_AFTER_INVALIDATE = 10.0
 # per-key singleflight queues every caller for that kind behind one hung call.
 READ_TIMEOUT = 30.0
 
+# Writes are bounded tighter than reads. A write that outlives this timeout is NOT reported
+# as failed: the apiserver may still have applied the change, so the result on the cluster
+# is unknown until the object is read back.
+WRITE_TIMEOUT = 15.0
+
+
+class WriteTimeout(Exception):
+    """The apiserver did not answer an apply or delete within WRITE_TIMEOUT. The change may
+    still have taken effect: only reading the object tells."""
+
+
+class _Retry(urllib3.Retry):
+    """The retries of the Kubernetes client, except after a read timeout. urllib3 repeats GET,
+    PUT and DELETE three times, which makes four times the timeout and repeats a write that
+    may have been done."""
+
+    def increment(self, method=None, url=None, response=None, error=None, _pool=None, _stacktrace=None):
+        if isinstance(error, urllib3.exceptions.ReadTimeoutError):
+            raise error
+        return super().increment(method, url, response, error, _pool, _stacktrace)
+
+
+def _bounded(op, *args, **kwargs):
+    """One write to the apiserver, with the timeout; no answer in time becomes WriteTimeout."""
+    try:
+        return op(*args, _request_timeout=WRITE_TIMEOUT, **kwargs)
+    except urllib3.exceptions.ReadTimeoutError as exc:
+        raise WriteTimeout(f"no answer within {WRITE_TIMEOUT:.0f}s") from exc
+
+
 GROUP = "gateway.networking.k8s.io"
 AI_GROUP = "aigateway.envoyproxy.io"
 ENVOY_GW_GROUP = "gateway.envoyproxy.io"
@@ -372,6 +402,9 @@ class KubeClient:
         self.in_cluster = False
         self.context_name: str | None = None
         self._load_config()
+        configuration = client.Configuration.get_default_copy()
+        configuration.retries = _Retry(3)
+        client.Configuration.set_default(configuration)
 
         self.core = client.CoreV1Api()
         self.custom = client.CustomObjectsApi()
@@ -665,10 +698,11 @@ class KubeClient:
 
         try:
             if namespaced:
-                created = self.custom.create_namespaced_custom_object(
-                    group, version, namespace, plural, obj, **dr)
+                created = _bounded(self.custom.create_namespaced_custom_object,
+                                   group, version, namespace, plural, obj, **dr)
             else:
-                created = self.custom.create_cluster_custom_object(group, version, plural, obj, **dr)
+                created = _bounded(self.custom.create_cluster_custom_object,
+                                   group, version, plural, obj, **dr)
             if not dry_run:
                 self.invalidate()
             return {"action": "created", "object": created}
@@ -677,16 +711,19 @@ class KubeClient:
                 raise
         # exists -> replace, carrying the current resourceVersion
         if namespaced:
-            current = self.custom.get_namespaced_custom_object(group, version, namespace, plural, name)
+            current = self.custom.get_namespaced_custom_object(
+                group, version, namespace, plural, name, _request_timeout=WRITE_TIMEOUT)
         else:
-            current = self.custom.get_cluster_custom_object(group, version, plural, name)
+            current = self.custom.get_cluster_custom_object(
+                group, version, plural, name, _request_timeout=WRITE_TIMEOUT)
         obj.setdefault("metadata", {})["resourceVersion"] = \
             current.get("metadata", {}).get("resourceVersion")
         if namespaced:
-            updated = self.custom.replace_namespaced_custom_object(
-                group, version, namespace, plural, name, obj, **dr)
+            updated = _bounded(self.custom.replace_namespaced_custom_object,
+                               group, version, namespace, plural, name, obj, **dr)
         else:
-            updated = self.custom.replace_cluster_custom_object(group, version, plural, name, obj, **dr)
+            updated = _bounded(self.custom.replace_cluster_custom_object,
+                               group, version, plural, name, obj, **dr)
         if not dry_run:
             self.invalidate()
         return {"action": "updated", "object": updated}
@@ -696,9 +733,10 @@ class KubeClient:
         if namespaced:
             if not namespace:
                 raise ValueError(f"{kind} is namespaced — namespace is required")
-            self.custom.delete_namespaced_custom_object(group, version, namespace, plural, name)
+            _bounded(self.custom.delete_namespaced_custom_object,
+                     group, version, namespace, plural, name)
         else:
-            self.custom.delete_cluster_custom_object(group, version, plural, name)
+            _bounded(self.custom.delete_cluster_custom_object, group, version, plural, name)
         self.invalidate()
 
     # ----- core resources -------------------------------------------------

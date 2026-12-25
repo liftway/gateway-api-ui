@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import auth
+import bundle
 import certs
 import conflicts
 import metrics
@@ -34,7 +35,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from k8s import GROUP, KIND_REGISTRY, POLICY_KINDS, KubeClient, resource_id
+from k8s import GROUP, KIND_REGISTRY, POLICY_KINDS, WRITE_TIMEOUT, KubeClient, WriteTimeout, resource_id
 from model import ROUTE_KINDS
 from settings import Settings
 from starlette.datastructures import Headers
@@ -903,6 +904,22 @@ def create_app(settings: Settings | None = None,
             except ValueError as exc:
                 audit(request, "apply" + suffix, kind, ns, name, "error:invalid")
                 raise ApiError(400, str(exc), "invalid_manifest", applied=results) from exc
+            except WriteTimeout as exc:
+                kube().invalidate()  # "check the object" must not show the state of before
+                if dry_run:
+                    # a dry run cannot change the cluster, so the result is never unknown
+                    audit(request, "apply" + suffix, kind, ns, name, "error:timeout")
+                    raise ApiError(422, f"apply (dry-run) failed: the apiserver did not answer "
+                                        f"within {WRITE_TIMEOUT:.0f}s; nothing was written",
+                                   "apply_failed", applied=results) from exc
+                audit(request, "apply" + suffix, kind, ns, name, "unknown:timeout")
+                log.warning("apply of %s %s/%s timed out; whether it was written is unknown "
+                            "(request id %s)", kind, ns, name,
+                            security.request_id_of(request.scope))
+                raise ApiError(504, "The Kubernetes API did not answer in time. The object may have "
+                                    "been written: look at it before you try again.",
+                               "result_unknown", applied=results,
+                               kind=kind, name=name, namespace=ns) from exc
             except Exception as exc:
                 raise _apply_error(request, "apply" + suffix, kind, ns, name, exc, "apply",
                                    applied=results) from exc
@@ -927,6 +944,15 @@ def create_app(settings: Settings | None = None,
         except ValueError as exc:
             audit(request, "delete", kind, namespace, name, "error:invalid")
             raise ApiError(400, str(exc), "invalid_request") from exc
+        except WriteTimeout as exc:
+            kube().invalidate()
+            audit(request, "delete", kind, namespace, name, "unknown:timeout")
+            log.warning("delete of %s %s/%s timed out; whether it was removed is unknown "
+                        "(request id %s)", kind, namespace, name,
+                        security.request_id_of(request.scope))
+            raise ApiError(504, "The Kubernetes API did not answer in time. The object may have been "
+                                "deleted: look for it before you try again.",
+                           "result_unknown", kind=kind, name=name, namespace=namespace) from exc
         except Exception as exc:
             raise _apply_error(request, "delete", kind, namespace, name, exc, "delete") from exc
         audit(request, "delete", kind, namespace, name, "ok")
@@ -1013,7 +1039,7 @@ def create_app(settings: Settings | None = None,
                 add("GatewayClass", g["gatewayClassName"], None,
                     cls["health"] if cls else "unknown", "class")
             for r in routes:
-                for p in r["parentRefs"]:
+                for p in model.gateway_parent_refs(r["parentRefs"]):
                     if p["name"] == name and p["namespace"] == namespace:
                         add(r["kind"], r["name"], r["namespace"], r["health"], "route")
             policies_targeting("Gateway", name, namespace)
@@ -1022,7 +1048,7 @@ def create_app(settings: Settings | None = None,
             r = next((x for x in routes if x["kind"] == kind and x["name"] == name
                       and x["namespace"] == namespace), None)
             if r:
-                for p in r["parentRefs"]:
+                for p in model.gateway_parent_refs(r["parentRefs"]):
                     g = gw_by.get((p["namespace"], p["name"]))
                     add("Gateway", p["name"], p["namespace"],
                         g["health"] if g else "unknown", "parent")
@@ -1174,12 +1200,52 @@ def create_app(settings: Settings | None = None,
     # ---------------------------------------------------------------------
 
     @app.get("/api/diagnostics")
-    def diagnostics():
+    def diagnostics(request: Request,
+                    namespace: str | None = Query(default=None),
+                    gateway: str | None = Query(default=None),
+                    redact: bool = Query(default=True)):
         """Per resource the dashboard reads: served version, whether LIST is allowed, the
         last success and the last error class, plus the ClusterRole rule that is missing for
         a forbidden one. No error bodies. Same access as every other read endpoint: anyone
-        allowed to use the dashboard may see it (it names permissions, not cluster data)."""
-        return kube().diagnostics()
+        allowed to use the dashboard may see it (it names permissions, not cluster data).
+
+        With exactly one of `namespace` or `gateway` the same path returns a diagnostics
+        bundle instead: one ZIP with every object in scope (see bundle.py). It carries
+        cluster data, so an export is audited like a write.
+        """
+        if namespace is None and gateway is None:
+            return kube().diagnostics()
+        if namespace is not None and gateway is not None:
+            raise ApiError(400, "pass namespace or gateway, not both", "ambiguous_scope")
+        gw_name = None
+        if gateway is not None:
+            gw_ns, _, gw_name = gateway.partition("/")
+            valid_name(gw_ns, "namespace", 63)
+            valid_name(gw_name, "name")
+        else:
+            gw_ns = valid_name(namespace, "namespace", 63)
+            if gw_ns == "all":  # what the console calls "every namespace"
+                raise ApiError(400, "name one namespace or one gateway", "scope_required")
+        switches = {"writeMode": settings.write_enabled,
+                    "authentication": settings.auth.enabled,
+                    "authMode": settings.auth.mode,
+                    "prometheus": prom.enabled(),
+                    "metricsEndpoint": settings.metrics_port != 0,
+                    "apiDocs": settings.api_docs_enabled}
+        try:
+            data, count, stem = bundle.build(kube(), namespace=gw_ns, gateway=gw_name,
+                                             redact=redact, switches=switches)
+        except bundle.GatewayNotFound as exc:
+            raise ApiError(404, str(exc), "not_found") from None
+        except bundle.BundleTooLarge as exc:
+            audit(request, "export", "diagnostics", gw_ns, gw_name, "denied:too_large")
+            raise ApiError(413, str(exc), "bundle_too_large") from None
+        audit(request, "export", "diagnostics", gw_ns, gw_name,
+              f"ok objects={count} bytes={len(data)} redacted={'true' if redact else 'false'}")
+        # the file name goes with the file: `stem` is redacted like the content
+        return Response(content=data, media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="gateway-diagnostics-{stem}.zip"',
+            "Cache-Control": "no-store"})
 
     # ---------------------------------------------------------------------
     # cache refresh (rate limited: one effective invalidation per interval)

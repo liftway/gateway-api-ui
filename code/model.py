@@ -363,6 +363,19 @@ def _http_filters(rule: dict) -> list[str]:
     return out
 
 
+def gateway_parent_refs(refs: list[dict] | None) -> list[dict]:
+    """The parentRefs that name a Gateway of this API group.
+
+    ParentRef.group and ParentRef.kind default to gateway.networking.k8s.io and Gateway, so
+    an explicit other group or kind names a "Gateway" of a different resource type, which is
+    not this Gateway. Works on raw refs and on the stamped refs of `route_view`, where the
+    defaults are already applied.
+    """
+    return [p for p in refs or []
+            if (p.get("kind") or "Gateway") == "Gateway"
+            and (p.get("group") or "gateway.networking.k8s.io") == "gateway.networking.k8s.io"]
+
+
 def _parent_refs(spec: dict, route_ns: str) -> list[dict]:
     out = []
     for p in (spec.get("parentRefs") or []):
@@ -649,7 +662,7 @@ def build_graph(gatewayclasses: list[dict], gateways: list[dict],
                   "ref": {"kind": rt["kind"], "name": rt["name"],
                           "namespace": rt["namespace"], "routeType": rt["routeType"]}})
         # attach to gateways via parentRefs
-        for p in rt["parentRefs"]:
+        for p in gateway_parent_refs(rt["parentRefs"]):
             target = f"gateway/{p['namespace']}/{p['name']}"
             if target in seen:
                 edges.append({"source": target, "target": rid,

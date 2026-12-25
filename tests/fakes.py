@@ -57,6 +57,7 @@ class FakeKube:
         self.gaps: list[dict] = []          # what incomplete() reports, set by a test
         self.diag: dict = {"items": [], "summary": {}, "missingRulesYaml": None}
         self.gateways: list[dict] | None = None     # replaces the default Gateway list when set
+        self.routes: list[dict] | None = None       # replaces the default HTTPRoute list when set
         self.certs: list[dict] = []                 # cert-manager Certificates
         self.cert_state = "absent"                  # how reading them went: ok/absent/forbidden/error
         self.cert_reads: list[str | None] = []      # namespace of every certificates() call
@@ -90,7 +91,8 @@ class FakeKube:
 
     def list_gateway(self, plural, namespace=None):
         gws = [GW] if self.gateways is None else self.gateways
-        data = {"gateways": gws, "httproutes": [ROUTE], "gatewayclasses": [CLASS]}.get(plural, [])
+        routes = [ROUTE] if self.routes is None else self.routes
+        data = {"gateways": gws, "httproutes": routes, "gatewayclasses": [CLASS]}.get(plural, [])
         return [o for o in data if namespace in (None, o["metadata"].get("namespace"))]
 
     def list_ai(self, plural, namespace=None):
@@ -98,7 +100,9 @@ class FakeKube:
 
     def list_kind(self, kind, namespace=None):
         data = {"Gateway": [GW] if self.gateways is None else self.gateways,
-                "HTTPRoute": [ROUTE]}.get(kind, [])
+                "HTTPRoute": [ROUTE] if self.routes is None else self.routes}.get(kind, [])
+        if kind == "GatewayClass":  # cluster-scoped: a namespace filter does not apply
+            return [CLASS]
         return [o for o in data if namespace in (None, o["metadata"].get("namespace"))]
 
     def policy_available(self, kind):

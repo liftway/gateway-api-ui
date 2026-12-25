@@ -158,8 +158,8 @@
         </div>
       </div>
 
-      <div class="menu-anchor" @click.outside="openMenu==='refresh' && (openMenu=null)" @keydown.escape.stop="openMenu==='refresh' && (openMenu=null)">
-        <button class="ctl ctl-quiet" type="button" @click="toggleMenu('refresh')" :aria-expanded="openMenu==='refresh'" aria-haspopup="menu" :aria-label="'Auto-refresh: ' + (refreshSecs ? refreshSecs + 's' : 'Off')" :class="refreshSecs && 'ctl-on'">
+      <div class="menu-anchor" @click.outside="openMenu==='refresh' && (openMenu=null)" @keydown.escape.stop="closeMenu('refresh')">
+        <button class="ctl ctl-quiet" type="button" x-ref="refreshBtn" @click="toggleMenu('refresh')" :aria-expanded="openMenu==='refresh'" aria-haspopup="menu" :aria-label="'Auto-refresh: ' + (refreshSecs ? refreshSecs + 's' : 'Off')" :class="refreshSecs && 'ctl-on'">
           <span class="icon" style="--icon:url(/icons/timer.svg)" aria-hidden="true"></span>
           <span class="ctl-text" x-text="refreshSecs ? refreshSecs + 's' : 'Off'"></span>
         </button>
@@ -180,8 +180,8 @@
         <span x-show="!dark"><span class="icon" style="--icon:url(/icons/moon.svg)" aria-hidden="true"></span></span><span x-show="dark" x-cloak><span class="icon" style="--icon:url(/icons/sun.svg)" aria-hidden="true"></span></span>
       </button>
 
-      <div class="menu-anchor" x-show="me.authEnabled" x-cloak @click.outside="openMenu==='account' && (openMenu=null)" @keydown.escape.stop="openMenu==='account' && (openMenu=null)">
-        <button class="account" type="button" @click="toggleMenu('account')" :aria-expanded="openMenu==='account'" aria-haspopup="menu" aria-label="Account menu">
+      <div class="menu-anchor" x-show="me.authEnabled" x-cloak @click.outside="openMenu==='account' && (openMenu=null)" @keydown.escape.stop="closeMenu('account')">
+        <button class="account" type="button" x-ref="accountBtn" @click="toggleMenu('account')" :aria-expanded="openMenu==='account'" aria-haspopup="menu" aria-label="Account menu">
           <span class="avatar" x-text="userInitials()" aria-hidden="true"></span>
           <span class="account-name hide-sm" x-text="me.name || me.username || 'Account'"></span>
           <span class="icon icon-sm" style="--icon:url(/icons/chevron-down.svg)" aria-hidden="true"></span>
@@ -206,6 +206,7 @@
         <p x-text="meta().desc"></p>
       </div>
       <div class="page-actions">
+        <button class="btn btn-secondary" type="button" x-show="view==='gateways' && namespace!=='all'" @click="openDiagExport('namespace')" title="Export this namespace as a diagnostics bundle"><span class="icon" style="--icon:url(/icons/activity.svg)" aria-hidden="true"></span>Download diagnostics</button>
         <button class="btn btn-primary" type="button" x-show="canWrite() && view==='routes'" @click="openCreate()"><span class="icon" style="--icon:url(/icons/plus.svg)" aria-hidden="true"></span>New route</button>
         <button class="btn btn-primary" type="button" x-show="canWrite() && view==='policies'" @click="openCreateYaml('New SecurityPolicy', securityPolicyTemplate())"><span class="icon" style="--icon:url(/icons/plus.svg)" aria-hidden="true"></span>Add policy</button>
       </div>
@@ -934,6 +935,7 @@
         <span class="badge accent plain" x-text="drawer.kind"></span>
         <span class="badge" x-show="drawer.health" :class="drawer.health"><span class="hs" :data-h="drawer.health" aria-hidden="true"></span><span x-text="healthLabel(drawer.health)"></span></span>
         <div class="drawer-actions">
+          <button class="btn btn-secondary btn-sm" type="button" x-show="drawer.kind==='Gateway' && !drawer.loading" @click="openDiagExport('gateway')" title="Export this gateway and its routes as a diagnostics bundle"><span class="icon" style="--icon:url(/icons/activity.svg)" aria-hidden="true"></span>Download diagnostics</button>
           <button class="btn btn-secondary btn-sm" type="button" x-show="canWrite() && !drawer.loading && drawer.raw" @click="openEdit()"><span class="icon" style="--icon:url(/icons/pencil.svg)" aria-hidden="true"></span>Edit</button>
           <button class="btn btn-danger btn-sm" type="button" x-show="canWrite() && !drawer.loading && drawer.raw" @click="deleteObj({kind:drawer.kind,name:drawer.name,namespace:drawer.namespace})"><span class="icon" style="--icon:url(/icons/trash-2.svg)" aria-hidden="true"></span>Delete</button>
           <button class="ctl ctl-icon" type="button" x-ref="drawerClose" @click="closeDrawer()" aria-label="Close details" title="Close details (Esc)"><span class="icon" style="--icon:url(/icons/x.svg)" aria-hidden="true"></span></button>
@@ -1500,6 +1502,30 @@
           </dl>
         </section>
       </template>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== Diagnostics export ===================== -->
+<div class="dialog-scrim center" style="z-index:76" x-show="diagExport.open" x-cloak @click="closeDiagExport()">
+  <div class="dialog" style="width:min(26rem,100%)" @click.stop role="dialog" aria-modal="true" aria-labelledby="dx-h" @keydown.tab="trapTab($event)">
+    <div class="dialog-head">
+      <span class="icon" style="--icon:url(/icons/activity.svg)" aria-hidden="true"></span><h3 id="dx-h">Download diagnostics</h3>
+      <button class="ctl ctl-icon grow" type="button" x-ref="diagExportClose" @click="closeDiagExport()" aria-label="Close" title="Close"><span class="icon" style="--icon:url(/icons/x.svg)" aria-hidden="true"></span></button>
+    </div>
+    <div class="dialog-body">
+      <p style="margin-top:0">One ZIP with <span x-text="diagExport.scope==='gateway' ? 'the gateway' : 'every object in'"></span> <strong class="mono" x-text="diagExportScope()"></strong><span x-text="diagExport.scope==='gateway' ? ', its routes and policies, their health and endpoints.' : ', their health and endpoints.'"></span> Credentials are always removed.</p>
+      <label class="switch"><input type="checkbox" x-model="diagExport.redact" :disabled="diagExport.busy" /><span>Redact hostnames, addresses and namespaces</span></label>
+      <p class="muted" style="margin:12px 0 0">Names of objects and free text stay readable. Read the bundle before you send it to anyone.</p>
+      <p class="err-detail" style="font-family:inherit;margin:12px 0 0" x-show="diagExport.error" x-text="diagExport.error" role="alert"></p>
+    </div>
+    <div class="dialog-foot" style="justify-content:flex-end">
+      <button class="btn btn-secondary" type="button" x-ref="diagExportCancel" :disabled="diagExport.busy" @click="closeDiagExport()">Cancel</button>
+      <button class="btn btn-primary" type="button" x-ref="diagExportGo" :class="diagExport.busy && 'busy'" :disabled="diagExport.busy" @click="runDiagExport()">
+        <span x-show="diagExport.busy"><span class="icon" style="--icon:url(/icons/loader-circle.svg)" aria-hidden="true"></span></span>
+        <span x-show="!diagExport.busy"><span class="icon" style="--icon:url(/icons/activity.svg)" aria-hidden="true"></span></span>
+        <span x-text="diagExport.busy ? 'Collecting…' : 'Download ZIP'"></span>
+      </button>
     </div>
   </div>
 </div>
