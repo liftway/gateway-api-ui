@@ -325,6 +325,16 @@ def test_every_surviving_marker_is_named_by_the_docs():
         assert gone not in bodies, gone
 
 
+def test_the_standard_namespace_label_survives_redaction():
+    """F2: `kubernetes.io/metadata.name` is a field name, not a host. The redactor
+    keeps the domain kubernetes.io but then went on to mangle the name behind the
+    slash into a host placeholder, in the key and in the expression value."""
+    zf = export_zip(AttackKube(), redact=True)
+    body = zf.read("objects/gateways/namespace-1/attack-gw.yaml").decode()
+    assert body.count("kubernetes.io/metadata.name") == 2   # matchLabels key + expression key
+    assert "kubernetes.io/host-" not in body, body
+
+
 def test_the_unredacted_export_carries_every_marker():
     """The same cluster, `redact=false`: every marker is there except the ones the
     export always scrubs, so the redacted assertions cannot pass for an empty check."""
