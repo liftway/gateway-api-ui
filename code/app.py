@@ -1356,7 +1356,7 @@ def create_app(settings: Settings | None = None,
             out.append({"kind": "Gateway", "name": v["name"], "namespace": v["namespace"], "health": v["health"]})
         for t in ROUTE_KINDS:
             for o in k.list_gateway(ROUTE_KINDS[t], ns):
-                v = model.route_view(o, t)
+                v = model.route_summary(o, t)   # slim view: the index wants 4 fields per route
                 out.append({"kind": v["kind"], "name": v["name"], "namespace": v["namespace"], "health": v["health"]})
         for pk in POLICY_KINDS:
             for o in k.list_kind(pk, ns):
