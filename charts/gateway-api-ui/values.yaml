@@ -32,7 +32,17 @@ rbac:
 
 # Application configuration (rendered as env vars).
 config:
+  # How the dashboard's read cache works:
+  #   "watch" - one informer per resource (a paged LIST, then a WATCH stream with
+  #     bookmarks). Reads are answered from an in-process store; the apiserver
+  #     sees one open watch per resource instead of a LIST per page load. List
+  #     and watch rights must match the ClusterRole (they already do).
+  #   "ttl"   - the previous behaviour: plain LISTs, cached for cacheTtlSeconds.
+  # Any other value makes the app refuse to start.
+  cacheMode: watch
   # Server-side cache TTL (seconds) to spare the apiserver on auto-refresh.
+  # Used by the "ttl" cache mode only; in "watch" mode the store is kept fresh
+  # by the watch streams and this value is not consulted.
   cacheTtlSeconds: 5
   # Warn about a listener certificate that expires within this many days (cert-manager
   # Certificate status; Secrets are never read). Whole days, 1 to 3650. The app refuses to
@@ -310,7 +320,7 @@ livenessProbe:
   initialDelaySeconds: 10
 readinessProbe:
   httpGet:
-    path: /healthz
+    path: /readyz
     port: http
   initialDelaySeconds: 3
 
