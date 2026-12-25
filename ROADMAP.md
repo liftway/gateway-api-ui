@@ -66,6 +66,15 @@ a statement of intent, not a promise of dates.
   namespaces and overlapping listeners, with both objects linked in Problems, the Routes list and the detail
   panel (cross-checked with the controller's `Conflicted` condition).
 
+### 2.5 (diagnostics bundles)
+
+- Export a namespace or one Gateway with its routes, policies and certificates as a single ZIP, from
+  the dashboard (`Download diagnostics`), always without credentials and redacted by default
+  (released in 2.5.0).
+- Open a bundle without a cluster: start the dashboard with `BUNDLE_FILE=bundle.zip` and it serves the
+  views of the export moment — with a hardened reader (size, entry count and zip-bomb limits applied
+  before unpacking) and honest "not in this bundle" answers where the export holds no data.
+
 ## Next
 
 - **Debugging depth**: cross-namespace
