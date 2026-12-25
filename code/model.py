@@ -290,6 +290,10 @@ def gateway_view(obj: dict) -> dict:
         **fresh,
         "health": _view_health(conds + lconds, ("Accepted", "Programmed"), fresh["stale"]),
         "attachedRoutes": sum(ls["attachedRoutes"] for ls in listeners),
+        # additive: the raw object was served by the visibility wrapper in reduced form
+        # (a Gateway in a namespace the user cannot read, kept only so graphs and
+        # topology stay connected); absent for ordinary, fully visible Gateways
+        **({"reduced": True} if obj.get("_reduced") else {}),
     }
 
 

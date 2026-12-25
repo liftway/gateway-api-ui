@@ -410,6 +410,7 @@ class KubeClient:
         self.custom = client.CustomObjectsApi()
         self.version_api = client.VersionApi()
         self.apiext = client.ApiextensionsV1Api()
+        self.authz = client.AuthorizationV1Api()
 
     # ----- config loading -------------------------------------------------
 
@@ -575,6 +576,21 @@ class KubeClient:
         ns = namespace if namespaced else None
         key = f"kind:{kind}:{ns or '*'}"
         return self._cached(key, lambda: self._list_custom(group, versions, plural, ns))
+
+    def conflicts_seed(self) -> tuple:
+        """(gateways, HTTPRoutes, GRPCRoutes, namespace labels) for the conflict analysis.
+
+        The tuple is cached, so its members keep their identities across calls until the
+        cache is invalidated; app._conflicts memoizes on exactly those identities. The
+        visibility wrapper overrides this to hand out the same full lists, and filters
+        the resulting findings per user instead of the inputs.
+        """
+        return self._cached("conflicts:seed", lambda: (
+            self.list_gateway("gateways"),
+            self.list_gateway("httproutes"),
+            self.list_gateway("grpcroutes"),
+            self.namespace_labels(),
+        ))
 
     def certificates(self, namespace: str | None = None) -> tuple[list[dict], str]:
         """cert-manager Certificates (read-only, optional CRD) and how the read went:
@@ -843,3 +859,15 @@ class KubeClient:
             except Exception:
                 return "unknown"
         return self._cached("version", _do)
+
+    # ----- authorization (SubjectAccessReview) ----------------------------
+
+    def create_subject_access_review(self, spec: dict) -> bool:
+        """Run one SubjectAccessReview and answer whether it was allowed.
+
+        Any transport or authority error raises, so callers can fail closed; the answer
+        itself is never cached, because a permission change must show up on the next
+        check. Used by the per-user visibility decision (see visibility.Resolver)."""
+        resp = self.authz.create_subject_access_review(body=spec, _request_timeout=READ_TIMEOUT)
+        status = getattr(resp, "status", None)
+        return bool(status is not None and status.allowed)

@@ -32,6 +32,7 @@ import model
 import prom
 import request_tester
 import security
+import visibility
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -308,7 +309,7 @@ def create_app(settings: Settings | None = None,
     factory = (lambda: bundle_source.BundleKube(bundle_data)) if bundle_data is not None else (
         kube_factory or (lambda: KubeClient(cache_ttl=settings.cache_ttl)))
 
-    def kube() -> KubeClient:
+    def raw_kube() -> KubeClient:
         if holder["kube"] is None:
             try:
                 holder["kube"] = factory()
@@ -318,8 +319,44 @@ def create_app(settings: Settings | None = None,
                                "kube_unavailable") from exc
         return holder["kube"]
 
+    # Per-user namespace visibility (issue #23). The decision per principal is computed
+    # from the RAW client (its listings must stay unfiltered); endpoints get the wrapper
+    # from kube() instead. /metrics and the metrics-server thread keep the raw client.
+    resolver = None
+    if settings.visibility.per_user:
+        def _candidates() -> tuple[str, ...] | None:
+            """Namespaces that hold dashboard objects: the set access-review mode reviews
+            one by one. None when the underlying lists fail, so the decision fails closed."""
+            try:
+                k = raw_kube()
+                lists = [k.list_gateway(p) for p in ("gateways", *ROUTE_KINDS.values())]
+            except Exception:
+                return None
+            return tuple(sorted({ns for lst in lists for o in lst
+                                 if (ns := (o.get("metadata") or {}).get("namespace"))}))
+
+        sources = visibility.Sources(
+            candidates=_candidates,
+            namespace_labels=lambda: raw_kube().namespace_labels(),
+            namespace_names=lambda: tuple(raw_kube().list_namespaces()))
+        reviewer = None
+        if settings.visibility.mode == visibility.VISIBILITY_ACCESS_REVIEW:
+            def reviewer(spec: dict) -> bool:
+                return raw_kube().create_subject_access_review(spec)
+        resolver = visibility.Resolver(settings.visibility, sources, reviewer)
+
+    scoped: dict = {"client": None}
+
+    def kube() -> KubeClient:
+        base = raw_kube()
+        if resolver is None:
+            return base
+        if scoped["client"] is None:
+            scoped["client"] = visibility.ScopedKube(base, resolver)
+        return scoped["client"]
+
     # Expose live Gateway API state as Prometheus gauges (read at scrape time).
-    metrics.register(kube)
+    metrics.register(raw_kube)
 
     def principal_of(request: Request) -> auth.Principal:
         return getattr(request.state, "principal", None) or auth.Principal()
@@ -486,24 +523,34 @@ def create_app(settings: Settings | None = None,
 
 
     # Conflict findings span the whole cluster (a namespace filter only narrows what is shown).
-    # The analysis is memoised on the identity of the cached lists, which the kube client
+    # The analysis is memoised on the identity of the seed lists, which the kube client
     # replaces when its cache expires; holding the lists keeps their ids from being reused.
     cx: dict = {"key": None, "refs": None, "value": None}
 
     def _conflicts(k: KubeClient) -> dict:
-        gws_raw = k.list_gateway("gateways")
-        raw = [k.list_gateway(ROUTE_KINDS[t]) for t in ("http", "grpc")]
-        labels = k.namespace_labels()
-        key = (id(gws_raw), id(raw[0]), id(raw[1]), id(labels))
-        if cx["key"] == key:
-            return cx["value"]
-        gws = [model.gateway_view(o) for o in gws_raw]
-        rts = [model.route_view(o, t) for t, items in zip(("http", "grpc"), raw, strict=True) for o in items]
-        value = conflicts.analyze(gws, rts, labels)
-        value["byObject"] = conflicts.by_object(conflicts.problems_only(value["findings"]))  # badges, Problems
-        value["byObjectAll"] = conflicts.by_object(value["findings"])                         # detail panel
-        cx.update(key=key, refs=(gws_raw, raw, labels), value=value)
-        return value
+        gws_raw, http_raw, grpc_raw, labels = k.conflicts_seed()
+        key = (id(gws_raw), id(http_raw), id(grpc_raw), id(labels))
+        if cx["key"] != key:
+            gws = [model.gateway_view(o) for o in gws_raw]
+            rts = [model.route_view(o, t) for t, items in
+                   zip(("http", "grpc"), (http_raw, grpc_raw), strict=True) for o in items]
+            value = conflicts.analyze(gws, rts, labels)
+            value["byObject"] = conflicts.by_object(conflicts.problems_only(value["findings"]))  # badges, Problems
+            value["byObjectAll"] = conflicts.by_object(value["findings"])                         # detail panel
+            cx.update(key=key, refs=(gws_raw, http_raw, grpc_raw, labels), value=value)
+        value = cx["value"]
+        # The memoised analysis is cluster-wide and shared between users: a limited user
+        # gets a sanitized copy (hidden routes and namespaces never named), computed fresh
+        # from their own decision on every call.
+        p = visibility.current_principal()
+        decision = resolver.visible(p) if (resolver is not None and p is not None) else None
+        if decision is None or not decision.limited:
+            return value
+        out = visibility.sanitize_findings(value, decision)
+        out["counts"] = conflicts.summarize(out["findings"])
+        out["byObject"] = conflicts.by_object(conflicts.problems_only(out["findings"]))
+        out["byObjectAll"] = conflicts.by_object(out["findings"])
+        return out
 
 
     def _route_matches(r: dict, ql: str) -> bool:
@@ -946,6 +993,11 @@ def create_app(settings: Settings | None = None,
                                     "been written: look at it before you try again.",
                                "result_unknown", applied=results,
                                kind=kind, name=name, namespace=ns) from exc
+            except visibility.WriteNotAllowed as exc:
+                # refusal of the visibility wrapper (defence in depth behind the fresh
+                # reviews); the reason lives in the audit trail, not in the answer
+                audit(request, "apply" + suffix, kind, ns, name, "denied:not_visible")
+                raise ApiError(403, "not authorized to modify objects", "write_forbidden") from exc
             except Exception as exc:
                 raise _apply_error(request, "apply" + suffix, kind, ns, name, exc, "apply",
                                    applied=results) from exc
@@ -979,6 +1031,10 @@ def create_app(settings: Settings | None = None,
             raise ApiError(504, "The Kubernetes API did not answer in time. The object may have been "
                                 "deleted: look for it before you try again.",
                            "result_unknown", kind=kind, name=name, namespace=namespace) from exc
+        except visibility.WriteNotAllowed as exc:
+            # refusal of the visibility wrapper; the reason lives in the audit trail only
+            audit(request, "delete", kind, namespace, name, "denied:not_visible")
+            raise ApiError(403, "not authorized to modify objects", "write_forbidden") from exc
         except Exception as exc:
             raise _apply_error(request, "delete", kind, namespace, name, exc, "delete") from exc
         audit(request, "delete", kind, namespace, name, "ok")
@@ -1282,9 +1338,14 @@ def create_app(settings: Settings | None = None,
 
     refresh_state = {"last": float("-inf")}
     refresh_lock = threading.Lock()
+    # How often ONE user may drop their own visibility decision (a fresh re-ask costs one
+    # SubjectAccessReview per candidate namespace, so it must not be spammable).
+    REFRESH_DECISION_INTERVAL = 5.0
+    MAX_REFRESH_KEYS = 512
+    refresh_seen: dict[str, float] = {}
 
     @app.post("/api/refresh")
-    def refresh():
+    def refresh(request: Request):
         now = time.monotonic()
         with refresh_lock:
             due = now - refresh_state["last"] >= settings.refresh_min_interval
@@ -1292,6 +1353,17 @@ def create_app(settings: Settings | None = None,
                 refresh_state["last"] = now
         if due:
             kube().invalidate()
+        p = principal_of(request)
+        if resolver is not None and p.authenticated:
+            with refresh_lock:
+                last = refresh_seen.get(p.username or "", float("-inf"))
+                decision_due = now - last >= REFRESH_DECISION_INTERVAL
+                if decision_due:
+                    if len(refresh_seen) >= MAX_REFRESH_KEYS:
+                        refresh_seen.pop(next(iter(refresh_seen)))   # drop the oldest
+                    refresh_seen[p.username or ""] = now
+            if decision_due:
+                resolver.refresh(p)
         return {"status": "ok", "invalidated": due}
 
 
@@ -1342,18 +1414,23 @@ class GuardMiddleware:
 
         principal = await run_in_threadpool(self.authn.authenticate, headers)
         scope.setdefault("state", {})["principal"] = principal
-
-        if s.auth.enabled and path != "/api/me":
-            if not principal.authenticated:
-                err = principal.error or auth.AuthError(401, "not_authenticated", "not authenticated")
-                hdrs = {"WWW-Authenticate": "Bearer"} if s.auth.mode == auth.MODE_JWT else None
-                await self._reject(scope, receive, send, err.status, err.message, err.code, hdrs)
-                return
-            if not auth.is_allowed(s.auth, principal):
-                # Deliberately no echo of the caller's groups.
-                await self._reject(scope, receive, send, 403, "not authorized", "forbidden")
-                return
-        await self.app(scope, receive, send)
+        # ScopedKube resolves the per-user visibility decision from this principal; reset
+        # in a finally so it cannot leak into the next request on the same worker thread.
+        token = visibility.set_principal(principal)
+        try:
+            if s.auth.enabled and path != "/api/me":
+                if not principal.authenticated:
+                    err = principal.error or auth.AuthError(401, "not_authenticated", "not authenticated")
+                    hdrs = {"WWW-Authenticate": "Bearer"} if s.auth.mode == auth.MODE_JWT else None
+                    await self._reject(scope, receive, send, err.status, err.message, err.code, hdrs)
+                    return
+                if not auth.is_allowed(s.auth, principal):
+                    # Deliberately no echo of the caller's groups.
+                    await self._reject(scope, receive, send, 403, "not authorized", "forbidden")
+                    return
+            await self.app(scope, receive, send)
+        finally:
+            visibility.reset_principal(token)
 
 
 def _app_or_exit():

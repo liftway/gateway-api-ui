@@ -18,6 +18,7 @@ front of KubeClient for every /api/* request.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -593,3 +594,301 @@ class Resolver:
         except Exception as exc:
             log.info("review for namespace %s failed: %s: %s", ns, type(exc).__name__, exc)
             return False, f"{type(exc).__name__}: {exc}"
+
+
+# ---------------------------------------------------------------------------
+# the principal of the running request
+# ---------------------------------------------------------------------------
+
+_principal: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "visibility_principal", default=None)
+
+
+def set_principal(principal) -> contextvars.Token:
+    """Make `principal` visible to ScopedKube for the rest of this execution context.
+
+    GuardMiddleware sets it for /api/* only and resets it in a finally, so /metrics,
+    the metrics-server thread and any background work never see a principal."""
+    return _principal.set(principal)
+
+
+def reset_principal(token: contextvars.Token) -> None:
+    _principal.reset(token)
+
+
+def current_principal():
+    """The principal of the running request, or None outside one (threads, tests)."""
+    return _principal.get()
+
+
+class WriteNotAllowed(Exception):
+    """A write the caller's (cached) visibility decision does not allow.
+
+    Raised by ScopedKube as the second line of defence behind the fresh reviews in
+    app.py; the endpoints translate it into the same 403 as any other write refusal."""
+
+
+# ---------------------------------------------------------------------------
+# conflict findings as seen by a limited user
+# ---------------------------------------------------------------------------
+
+HIDDEN_NS_TEXT = "a namespace you cannot see"
+HIDDEN_ROUTE_TEXT = "a route in a namespace you cannot see"
+# Characters that continue a namespace or object name ("ns/name", hyphenated names):
+# a token only counts when it stands alone, so "team-b" never matches inside "team-b-web".
+_NAME_CHARS = "A-Za-z0-9_./-"
+
+
+def _token_pattern(name: str) -> str:
+    return rf"(?<![{_NAME_CHARS}]){re.escape(name)}(?![{_NAME_CHARS}])"
+
+
+def _rewrite(text: str | None, tokens: list[tuple[str, str]]) -> str | None:
+    """Replace every standalone occurrence of the given names in free text.
+
+    Longer tokens first, so "team-b/web" is rewritten before its "team-b" prefix.
+    """
+    if not text or not tokens:
+        return text
+    for token, replacement in sorted(tokens, key=lambda pair: len(pair[0]), reverse=True):
+        text = re.sub(_token_pattern(token), replacement.replace("\\", "\\\\"), text)
+    return text
+
+
+def sanitize_findings(value: dict, decision: Decision) -> dict:
+    """The conflict analysis as seen by a user with a limited decision.
+
+    Findings that name no visible object are dropped; in the rest, hidden object
+    references are removed and every mention of a hidden route or namespace in the free
+    text becomes "a route in a namespace you cannot see", so mixed findings (a visible
+    and a hidden route in conflict) are still reported without naming the hidden side.
+    Copies everything it touches: the memoized raw analysis stays intact for other users.
+
+    The result carries no counts/byObject/byObjectAll — the caller recomputes them from
+    `findings` (they belong to the conflicts module, which this module does not import).
+    """
+    def visible(ns: str | None) -> bool:
+        return ns is None or decision.allows(ns)
+
+    kept: list[dict] = []
+    for f in value.get("findings") or []:
+        objs = f.get("objects") or []
+        if not any(visible(o.get("namespace")) for o in objs):
+            continue
+        gns = (f.get("gateway") or "").split("/", 1)[0] or None
+        tokens: list[tuple[str, str]] = []
+        for o in objs:
+            if not visible(o.get("namespace")):
+                tokens.append((f"{o.get('namespace')}/{o.get('name')}", HIDDEN_ROUTE_TEXT))
+        if not visible(gns):
+            tokens.append((gns, HIDDEN_NS_TEXT))
+        for ns in f.get("namespaces") or []:
+            if not visible(ns):
+                tokens.append((ns, HIDDEN_NS_TEXT))
+        out = {**f, "objects": [o for o in objs if visible(o.get("namespace"))]}
+        for text_field in ("message", "title", "tieBreak"):
+            out[text_field] = _rewrite(out.get(text_field), tokens)
+        # any namespace list (e.g. cross-namespace hostname claims) shows only the visible ones
+        if f.get("namespaces"):
+            out["namespaces"] = [ns for ns in f["namespaces"] if visible(ns)]
+        if not visible(gns):
+            # the tester link carries the hidden gateway's listener hostname and port
+            out["tester"] = None
+        kept.append(out)
+    return {**value, "findings": kept,
+            "skippedListeners": [s for s in value.get("skippedListeners") or []
+                                 if visible((s.get("gateway") or "").split("/", 1)[0] or None)]}
+
+
+# ---------------------------------------------------------------------------
+# the per-user client wrapper
+# ---------------------------------------------------------------------------
+
+# Plurals of the route kinds: visible routes can reference a hidden Gateway, and those
+# references are what the reduced Gateway view is built from.
+_ROUTE_PLURALS = ("httproutes", "grpcroutes", "tlsroutes", "tcproutes", "udproutes")
+
+
+def _reduced_gateway(g: dict, used: set[tuple]) -> dict:
+    """A Gateway cut down to what a visible route reveals about it.
+
+    Kept: name, class and the listeners the route uses (name, port, protocol). Cut: every
+    listener hostname, TLS material, allowedRoutes, addresses, conditions (so no controller
+    messages) and attached-route counts. `_reduced` marks it; model.gateway_view surfaces
+    that as `reduced: true`.
+    """
+    md = g.get("metadata") or {}
+    listeners = [
+        {"name": ls.get("name"), "port": ls.get("port"), "protocol": ls.get("protocol")}
+        for ls in (g.get("spec") or {}).get("listeners") or []
+        if any((sec is None or sec == ls.get("name")) and (port is None or port == ls.get("port"))
+               for sec, port in used)
+    ]
+    return {
+        "apiVersion": g.get("apiVersion"),
+        "kind": g.get("kind") or "Gateway",
+        "metadata": {"name": md.get("name"), "namespace": md.get("namespace"),
+                     "uid": md.get("uid"), "creationTimestamp": md.get("creationTimestamp"),
+                     "resourceVersion": md.get("resourceVersion")},
+        "spec": {"gatewayClassName": (g.get("spec") or {}).get("gatewayClassName"),
+                 "listeners": listeners},
+        "status": {"conditions": []},
+        "_reduced": True,
+    }
+
+
+class ScopedKube:
+    """The KubeClient a request sees: every listing filtered to the caller's decision.
+
+    Wraps the shared KubeClient and offers the same surface, so app.py needs no per-call
+    checks. Objects in namespaces the principal cannot read are not listed at all;
+    cluster-scoped kinds (GatewayClass) are visible to everyone. A Gateway in a hidden
+    namespace that a VISIBLE route attaches to is listed in reduced form (see
+    `_reduced_gateway`) by cluster-wide `list_gateway("gateways")` only, so graphs and
+    topology stay connected without leaking its details; `list_kind("Gateway")` never
+    serves reduced objects, so /api/object answers 404 for them.
+
+    Fail-closed everywhere: with no principal in the context (a background thread, a
+    wiring mistake) nothing is visible.
+    """
+
+    def __init__(self, inner, resolver: Resolver) -> None:
+        self._inner = inner
+        self._resolver = resolver
+
+    # -- decision ------------------------------------------------------------
+
+    def _decision(self) -> Decision:
+        p = current_principal()
+        if p is None:
+            return HIDDEN
+        return self._resolver.visible(p)
+
+    @staticmethod
+    def _ns_of(o: dict) -> str | None:
+        return (o.get("metadata") or {}).get("namespace")
+
+    def _check_write(self, obj: dict) -> None:
+        """Second line of defence behind the fresh reviews in app.py: even a stale cached
+        decision must allow the namespace, or the write is refused here."""
+        d = self._decision()
+        if d.namespaces is not None and not d.allows((obj.get("metadata") or {}).get("namespace")):
+            raise WriteNotAllowed("namespace not visible to this user")
+
+    # -- listings ------------------------------------------------------------
+
+    def list_gateway(self, plural: str, namespace: str | None = None) -> list[dict]:
+        d = self._decision()
+        if d.namespaces is None or plural == "gatewayclasses":
+            return self._inner.list_gateway(plural, namespace)
+        if namespace is not None:
+            return self._inner.list_gateway(plural, namespace) if d.allows(namespace) else []
+        items = [o for o in self._inner.list_gateway(plural) if d.allows(self._ns_of(o))]
+        if plural == "gateways":
+            items.extend(self._referenced_reduced(d))
+        return items
+
+    def list_kind(self, kind: str, namespace: str | None = None) -> list[dict]:
+        d = self._decision()
+        if d.namespaces is None or kind == "GatewayClass":
+            return self._inner.list_kind(kind, namespace)
+        if namespace is not None:
+            return self._inner.list_kind(kind, namespace) if d.allows(namespace) else []
+        return [o for o in self._inner.list_kind(kind) if d.allows(self._ns_of(o))]
+
+    def list_ai(self, plural: str, namespace: str | None = None) -> list[dict]:
+        d = self._decision()
+        if d.namespaces is None:
+            return self._inner.list_ai(plural, namespace)
+        if namespace is not None:
+            return self._inner.list_ai(plural, namespace) if d.allows(namespace) else []
+        return [o for o in self._inner.list_ai(plural) if d.allows(self._ns_of(o))]
+
+    def list_namespaces(self) -> list[str]:
+        d = self._decision()
+        if d.namespaces is None:
+            return self._inner.list_namespaces()
+        return [ns for ns in self._inner.list_namespaces() if ns in d.namespaces]
+
+    def namespace_labels(self) -> dict[str, dict[str, str]] | None:
+        """Labels of the visible namespaces only (selector checks on hidden ones must
+        not match); None stays None (unreadable)."""
+        d = self._decision()
+        raw = self._inner.namespace_labels()
+        if d.namespaces is None or raw is None:
+            return raw
+        return {ns: labels for ns, labels in raw.items() if ns in d.namespaces}
+
+    def certificates(self, namespace: str | None = None) -> tuple[list[dict], str]:
+        d = self._decision()
+        if d.namespaces is None:
+            return self._inner.certificates(namespace)
+        if namespace is not None:
+            return ([], "ok") if not d.allows(namespace) else self._inner.certificates(namespace)
+        items, state = self._inner.certificates()
+        return ([c for c in items if d.allows(self._ns_of(c))], state)
+
+    def list_services(self, namespace: str | None = None) -> dict[str, dict]:
+        return self._visible_map(self._inner.list_services(namespace), namespace)
+
+    def endpoint_counts(self, namespace: str | None = None) -> dict[str, int]:
+        return self._visible_map(self._inner.endpoint_counts(namespace), namespace)
+
+    def conflicts_seed(self) -> tuple:
+        """The FULL lists for the conflict analysis — no filtering here. Findings are
+        computed cluster-wide and sanitized per user afterwards (app._conflicts), so a
+        conflict between a visible and a hidden route is still reported to the user who
+        may see one of the two."""
+        return self._inner.conflicts_seed()
+
+    def _referenced_reduced(self, d: Decision) -> list[dict]:
+        """Reduced raw objects for hidden Gateways that visible routes attach to."""
+        used: dict[tuple[str, str], set[tuple]] = {}
+        for plural in _ROUTE_PLURALS:
+            for r in self._inner.list_gateway(plural):
+                rns = self._ns_of(r)
+                if not d.allows(rns):
+                    continue
+                for p in (r.get("spec") or {}).get("parentRefs") or []:
+                    if (p.get("kind") or "Gateway") != "Gateway" or \
+                            (p.get("group") or "gateway.networking.k8s.io") != "gateway.networking.k8s.io":
+                        continue          # a parentRef of another group/kind is not this Gateway
+                    gns = p.get("namespace") or rns
+                    gname = p.get("name")
+                    if not gname or d.allows(gns):
+                        continue          # visible gateways are listed in full anyway
+                    used.setdefault((gns, gname), set()).add((p.get("sectionName"), p.get("port")))
+        if not used:
+            return []
+        by_key = {(self._ns_of(g), (g.get("metadata") or {}).get("name")): g
+                  for g in self._inner.list_gateway("gateways")}
+        return [_reduced_gateway(g, used[key]) for key, g in by_key.items() if key in used]
+
+    def _visible_map(self, mapping: dict, namespace: str | None) -> dict:
+        """{ns/name: value} mappings (services, endpoint counts) filtered like listings."""
+        d = self._decision()
+        if d.namespaces is None:
+            return mapping
+        if namespace is not None:
+            return mapping if d.allows(namespace) else {}
+        return {k: v for k, v in mapping.items() if d.allows(k.split("/", 1)[0])}
+
+    # -- writes (double-checked; the fresh reviews live in app.py) ------------
+
+    def apply_object(self, obj: dict, dry_run: bool = False) -> dict:
+        self._check_write(obj)
+        return self._inner.apply_object(obj, dry_run)
+
+    def delete_object(self, kind: str, name: str, namespace: str | None) -> None:
+        self._check_write({"kind": kind, "metadata": {"name": name, "namespace": namespace}})
+        self._inner.delete_object(kind, name, namespace)
+
+    # -- everything else -------------------------------------------------------
+
+    def __getattr__(self, name: str):
+        """Attributes and methods without object data (in_cluster, invalidate,
+        incomplete, private client state such as _resolved_version) go straight to
+        the wrapped client; protocol dunders are not forwarded."""
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        return getattr(self._inner, name)
