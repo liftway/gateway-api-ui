@@ -104,8 +104,8 @@
 
     <div class="header-tools">
       <div class="system-status">
-        <span class="status-dot" :class="!loaded ? '' : (ctx.connected ? 'ok' : 'bad')" aria-hidden="true"></span>
-        <strong role="status" x-text="!loaded ? 'Connecting…' : (ctx.connected ? 'Cluster connected' : 'Cluster unreachable')"></strong>
+        <span class="status-dot" :class="!loaded || bundleMode() ? '' : (ctx.connected ? 'ok' : 'bad')" aria-hidden="true"></span>
+        <strong role="status" x-text="!loaded ? 'Connecting…' : (bundleMode() ? 'Bundle, no cluster' : ctx.connected ? 'Cluster connected' : 'Cluster unreachable')"></strong>
         <span class="status-badges pop-anchor" x-show="ctx.connected" @click.outside="openMenu==='access' && (openMenu=null)" @keydown.escape.stop="openMenu==='access' && (openMenu=null)">
           <button type="button" class="badge plain badge-btn" :class="canWrite() && 'write'" @click="toggleMenu('access')" :aria-expanded="openMenu==='access'" aria-haspopup="dialog"
                   :title="canWrite() ? 'Write mode: you can change resources. Click for details.' : 'Read-only: you cannot change resources. Click to see why.'">
@@ -200,8 +200,8 @@
   <main class="content" id="content" tabindex="-1">
 
     <!-- diagnostics bundle: a fixed picture of one exported moment, opened with BUNDLE_FILE -->
-    <section class="banner ok" x-show="bundleMode()" role="status">
-      <span class="hs" data-h="ok" aria-hidden="true"></span>
+    <section class="banner plain" x-show="bundleMode()" role="status">
+      <span class="icon" style="--icon:url(/icons/info.svg)" aria-hidden="true"></span>
       <span x-text="bundleBanner()"></span>
     </section>
 
@@ -645,13 +645,12 @@
         <div class="banner" :class="diagProblems() ? '' : 'ok'" role="status">
           <span class="hs" :data-h="diagProblems() ? 'error' : 'ok'" aria-hidden="true"></span>
           <span x-show="diagProblems()"><strong x-text="diagProblems() + (diagProblems() === 1 ? ' resource cannot' : ' resources cannot') + ' be read.'"></strong> A resource that cannot be read looks the same as one with nothing in it, so views that depend on it can be incomplete.</span>
-          <span x-show="!diagProblems()"><strong>Everything the dashboard lists can be read.</strong> A resource marked Not installed is an optional CRD that this cluster does not have.</span>
-          <span x-show="bundleMode()">These read results are as they were when the bundle was exported; a bundle cannot re-check them.</span>
+          <span x-show="!diagProblems()"><strong x-text="bundleMode() ? 'Everything the bundle recorded could be read.' : 'Everything the dashboard lists can be read.'"></strong> A resource marked Not installed is an optional CRD that this cluster does not have.</span>
         </div>
 
         <section class="panel diag-flat" aria-labelledby="diag-h">
           <div class="panel-head"><h2 id="diag-h">Resources</h2>
-            <span class="hint grow">Checked by listing one item of each resource, cluster-wide.</span>
+            <span class="hint grow" x-text="bundleMode() ? 'As it was when the bundle was exported.' : 'Checked by listing one item of each resource, cluster-wide.'"></span>
           </div>
           <table class="data-table" aria-label="Resources the dashboard reads">
               <thead><tr><th scope="col">Resource</th><th scope="col">State</th><th scope="col">Version</th><th scope="col" class="hide-md">Last success</th><th scope="col">Last error</th></tr></thead>
@@ -664,7 +663,7 @@
                       <span class="cell-sub" x-show="i.failingScopes.length > 1 || (i.failingScopes.length === 1 && i.failingScopes[0] !== '*')" x-text="'failing in: ' + i.failingScopes.map(s => s === '*' ? 'cluster-wide' : s).join(', ')"></span>
                     </td>
                     <td class="cell-mono nowrap" x-text="i.version || '—'"></td>
-                    <td class="hide-md nowrap cell-mono"><span :title="fullDate(i.lastSuccess)" x-text="i.lastSuccess ? timeAgo(i.lastSuccess) : 'never'"></span></td>
+                    <td class="hide-md nowrap cell-mono"><span :title="fullDate(i.lastSuccess)" x-text="i.lastSuccess ? (bundleMode() ? 'at the export' : timeAgo(i.lastSuccess)) : (bundleMode() ? '—' : 'never')"></span></td>
                     <td>
                       <span x-show="!i.lastError" class="dash">—</span>
                       <span x-show="i.lastError"><span x-text="i.lastError ? errorClass(i.lastError.class) : ''"></span><span class="cell-mono" x-show="i.lastError && i.lastError.status" x-text="i.lastError && i.lastError.status ? ' · HTTP ' + i.lastError.status : ''"></span>
@@ -698,7 +697,7 @@
         <form class="panel form-flat" @submit.prevent="testerSubmit()" aria-labelledby="tester-h" novalidate>
           <div class="panel-head">
             <h2 id="tester-h">Request</h2>
-            <span class="hint">Judged against the cached Gateways and routes of the whole cluster. No traffic is sent.</span>
+            <span class="hint" x-text="'Judged against the ' + (bundleMode() ? 'Gateways and routes in this bundle' : 'cached Gateways and routes of the whole cluster') + '. No traffic is sent.'"></span>
           </div>
           <div class="tester-body">
             <div class="tester-grid">

@@ -189,7 +189,7 @@ function gatewayUI() {
                                                       : `namespace ${s.namespace}`;
       let text = `Diagnostics bundle of ${scope}, exported ${this.fullDate(b.exportedAt)}`
         + ` by version ${b.dashboardVersion || 'unknown'}`
-        + (b.redacted ? ', redacted' : ', not redacted') + '.';
+        + (b.redacted ? ', redacted' : ', not redacted') + '. Objects outside it are not shown.';
       if (b.skipped) {
         text += ` ${b.skipped} ${b.skipped === 1 ? 'object' : 'objects'} in the bundle could not be shown.`;
       }

@@ -331,6 +331,59 @@ def test_a_broken_json_file_is_one_sentence(tmp_path, name):
         load(tmp_path, as_zip(base_entries(**{name: b"{oops"})))
 
 
+OBJECT = f"objects/gateways/{NS}/gw.yaml"
+HEAD = b"apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata: {name: gw, namespace: team-a}\n"
+
+
+@pytest.mark.parametrize("overrides", [
+    {OBJECT: HEAD + b"spec: " + b"[" * 20000 + b"]" * 20000},
+    {OBJECT: HEAD + b"spec: {port: " + b"9" * 6000 + b"}"},
+    {OBJECT: HEAD + b"spec: {? [a] : b}"},
+    {OBJECT: HEAD + b"spec: !!python/object/apply:os.system [id]"},
+    {"manifest.json": b"[" * 200000},
+    {"services.json": b"[" * 200000 + b"]" * 200000},
+], ids=["deep-yaml", "endless-number", "list-as-key", "python-tag", "deep-manifest", "deep-services"])
+def test_hostile_content_is_one_sentence_too(tmp_path, overrides):
+    with pytest.raises(BundleError) as err:
+        load(tmp_path, as_zip(base_entries(**overrides)))
+    assert "\n" not in str(err.value)
+
+
+def test_a_name_with_a_line_break_at_its_end_is_refused(tmp_path):
+    with pytest.raises(BundleError, match="not part of a diagnostics bundle"):
+        load(tmp_path, as_zip(base_entries(**{"health.json\n": b"[]"})))
+
+
+def test_a_packing_method_the_export_never_uses_is_refused(tmp_path):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_LZMA) as zf:
+        for name, data in base_entries().items():
+            zf.writestr(name, data)
+    with pytest.raises(BundleError, match="never uses"):
+        load(tmp_path, buf.getvalue())
+
+
+def test_a_date_in_an_object_stays_text(tmp_path):
+    data = as_zip(base_entries(**{OBJECT: HEAD + b"spec: {gatewayClassName: 2025-01-02}"}))
+    (gateway,) = BundleKube(load(tmp_path, data)).list_gateway("gateways")
+    assert gateway["spec"]["gatewayClassName"] == "2025-01-02"
+
+
+@pytest.mark.parametrize("name,value", [
+    ("manifest.json", {"generatedAt": 5, "scope": "x", "unreadable": [1, {"resource": []}]}),
+    ("manifest.json", {"generatedAt": ["a"], "scope": [], "unreadable": "abc", "certificatesRead": {}}),
+    ("capabilities.json", {"resources": ["a", {"kind": []}, None], "bundle": 3}),
+    ("capabilities.json", {"resources": 7}),
+    ("services.json", [1, None, {"namespace": [], "name": {}}, {"namespace": NS, "name": "s", "readyEndpoints": "many"}]),
+])
+def test_json_of_another_shape_does_not_break_the_start(tmp_path, name, value):
+    path = tmp_path / "bundle.zip"
+    path.write_bytes(as_zip(base_entries(**{name: json.dumps(value).encode()})))
+    client = TestClient(create_app(Settings.from_env({**ENV, "BUNDLE_FILE": str(path)})))
+    for route in ("/api/context", "/api/diagnostics", "/api/gateways", "/api/routes", "/api/capabilities", "/api/services?namespace=" + NS):
+        assert client.get(route, headers=READER).status_code == 200, route
+
+
 def test_every_refusal_is_one_sentence(tmp_path):
     bad = [b"", b"garbage", as_zip({"x.txt": b"y"})]
     bad += [as_zip(base_entries(**{n: b"{oops"}))

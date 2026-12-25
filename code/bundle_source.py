@@ -58,7 +58,21 @@ _OBJECT_NAME = r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?"
 _NAMESPACE = r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"
 _ENTRY_RE = re.compile(
     rf"^(?P<json>(?:{'|'.join(re.escape(n) for n in _JSON_ENTRIES)}))$"
-    rf"|^objects/(?P<plural>[a-z][a-z-]*)/(?:(?P<ns>{_NAMESPACE})/)?(?P<name>{_OBJECT_NAME})\.yaml$")
+    rf"|^objects/(?P<plural>[a-z][a-z-]*)/(?:(?P<ns>{_NAMESPACE})/)?(?P<name>{_OBJECT_NAME})\.yaml$", re.ASCII)
+
+
+class _Loader(yaml.SafeLoader):
+    """Kubernetes objects are JSON: a date stays the text it is and never becomes a Python object. The parser is the
+    Python one on purpose: endless nesting ends in an exception there, not in a crash of the C library."""
+
+
+_Loader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+
+
+def _dicts(value) -> list[dict]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
 class BundleError(Exception):
@@ -102,7 +116,7 @@ def _read_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo, total: int) -> bytes
                 if info.compress_size and len(data) > max(info.compress_size, 4096) * MAX_COMPRESSION_RATIO:
                     raise _fail(f"The bundle entry {info.filename!r} expands far beyond its compressed "
                                 "size; the bundle looks like a zip bomb.")
-    except (zipfile.BadZipFile, zlib.error) as exc:
+    except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
         raise _fail(f"The bundle is damaged: {info.filename!r} does not match its checksum.") from exc
     return bytes(data)
 
@@ -124,11 +138,11 @@ def _load_yaml_object(name: str, raw: bytes, skipped: list[str]) -> tuple[str, d
                 docs += 1
                 if docs > 1:
                     raise _fail(f"The bundle object {name!r} holds more than one YAML document.")
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):
         raise _fail(f"The bundle object {name!r} is not valid YAML.") from None
     try:
-        obj = yaml.safe_load(text)
-    except yaml.YAMLError:
+        obj = yaml.load(text, _Loader)  # noqa: S506 - a subclass of the safe loader
+    except (yaml.YAMLError, ValueError, RecursionError):  # also a number no program can hold, or endless nesting
         raise _fail(f"The bundle object {name!r} is not valid YAML.") from None
     plural_m = _ENTRY_RE.match(name)
     plural = plural_m["plural"] if plural_m else ""
@@ -178,7 +192,9 @@ def load_bundle(path: str) -> Bundle:
                 if info.is_dir() or name.endswith("/") or (info.external_attr >> 16) & 0o170000 == 0o120000:
                     raise _fail(f"The bundle entry {name!r} is a folder or a link; "
                                 "bundles hold regular files only.")
-                if not _ENTRY_RE.match(name):
+                if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise _fail(f"The bundle entry {name!r} is packed with a method the export never uses.")
+                if not _ENTRY_RE.fullmatch(name):
                     raise _fail(f"The bundle entry {name!r} is not part of a diagnostics bundle.")
                 data = _read_entry(zf, info, total)
                 total += len(data)
@@ -192,7 +208,7 @@ def load_bundle(path: str) -> Bundle:
         raise _fail("The bundle holds no manifest.json; it is not a diagnostics bundle.")
     try:
         manifest = json.loads(entries["manifest.json"])
-    except ValueError:
+    except (ValueError, RecursionError):
         raise _fail("The bundle manifest is not valid JSON.") from None
     if not isinstance(manifest, dict):
         raise _fail("The bundle manifest is not a JSON object.")
@@ -212,14 +228,14 @@ def load_bundle(path: str) -> Bundle:
     def _json_list(name: str) -> list:
         try:
             parsed = json.loads(entries[name]) if name in entries else []
-        except ValueError:
+        except (ValueError, RecursionError):
             raise _fail(f"The bundle file {name!r} is not valid JSON.") from None
         return parsed if isinstance(parsed, list) else []
 
     def _json_dict(name: str) -> dict:
         try:
             parsed = json.loads(entries[name]) if name in entries else {}
-        except ValueError:
+        except (ValueError, RecursionError):
             raise _fail(f"The bundle file {name!r} is not valid JSON.") from None
         return parsed if isinstance(parsed, dict) else {}
 
@@ -250,18 +266,20 @@ class BundleKube:
         m = data.manifest
         self.manifest = m
         # the moment the bundle was exported stands in for "now" everywhere
-        self.export_time = certs.parse_time(m.get("generatedAt") or "")
-        self._unreadable = [g for g in m.get("unreadable") or [] if isinstance(g, dict)]
-        self._scope_ns = (m.get("scope") or {}).get("namespace")
+        when, scope = m.get("generatedAt"), m.get("scope")
+        self.export_time = certs.parse_time(when) if isinstance(when, str) else None
+        self._unreadable = [g for g in _dicts(m.get("unreadable")) if isinstance(g.get("resource"), str)]
+        self._scope_ns = scope.get("namespace") if isinstance(scope, dict) else None
         self._by_plural: dict[str, list[dict]] = {}
         for plural, obj in data.objects:
             self._by_plural.setdefault(plural, []).append(obj)
         cap = data.capabilities if isinstance(data.capabilities, dict) else {}
         self._capabilities = {k: v for k, v in cap.items() if k != "classes"}
+        self._capabilities["resources"] = [r for r in _dicts(cap.get("resources")) if isinstance(r.get("kind"), str)]
         # /api/ai/routes reads the resolved CRD versions; the bundle knows them as of
         # the export, from the capability report.
         self._resolved_version: dict[str, str | None] = {}
-        for r in cap.get("resources") or []:
+        for r in self._capabilities["resources"]:
             plural = KIND_REGISTRY.get(r.get("kind"), (None, None, None, None))[2]
             if plural:
                 self._resolved_version[plural] = r.get("version")
@@ -309,7 +327,7 @@ class BundleKube:
         """
         unread = {g.get("resource"): g for g in self._unreadable}
         cap_by_rid: dict[str, dict] = {}
-        for r in self._capabilities.get("resources") or []:
+        for r in self._capabilities["resources"]:
             reg = KIND_REGISTRY.get(r.get("kind"))
             if reg:
                 cap_by_rid[resource_id(reg[0], reg[2])] = r
@@ -382,7 +400,7 @@ class BundleKube:
         """
         if kind not in POLICY_KINDS:
             return False
-        for r in self._capabilities.get("resources") or []:
+        for r in self._capabilities["resources"]:
             if r.get("kind") == kind:
                 return r.get("version") is not None or bool(r.get("servedVersions"))
         return False

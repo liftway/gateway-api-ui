@@ -1076,8 +1076,8 @@ def trace(req: Request, gateways: list[dict], routes: list[dict], *,
     if skipped:
         notes.append("Not evaluated (not HTTP): " + ", ".join(f"{n} {k}" for k, n in sorted(skipped.items())) + ".")
     if namespace_labels is None:
-        notes.append("Namespace labels are not readable (they were not exported into the bundle, "
-                     "or listing namespaces is not permitted): allowedRoutes selectors "
+        why = "no permission to list namespaces" if ports_known else "a bundle does not hold them"
+        notes.append(f"Namespace labels are not readable ({why}): allowedRoutes selectors "
                      "were evaluated with kubernetes.io/metadata.name only.")
     notes.append("The port is the Gateway listener port; load balancer or NodePort mappings are not applied. "
                  "ReferenceGrants, filters and policy merging are not evaluated.")

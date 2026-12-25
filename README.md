@@ -841,7 +841,7 @@ from the archive and shows a banner with scope, export time, dashboard version a
   the export time, and what was not exported (Services' specs, namespace labels, live metrics) says
   so instead of showing an empty cluster.
 - The bundle mode never builds a Kubernetes client, so opening a file cannot reach a cluster; write
-  endpoints answer `400` and `BUNDLE_FILE` together with `WRITE_ENABLED` refuses to start.
+  endpoints refuse every request and `BUNDLE_FILE` together with `WRITE_ENABLED` refuses to start.
 
 ## Troubleshooting
 
