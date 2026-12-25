@@ -318,11 +318,12 @@ def test_kube_client_dry_run_passes_dry_run_all_on_both_paths(exists, expected):
     k._cache["x"] = "keep"
     k.apply_object(dict(obj), dry_run=True)
     assert [c for c, _ in api.calls] == expected
-    assert all(kw == {"dry_run": "All"} for _, kw in api.calls)
+    assert all(kw == {"dry_run": "All", "_request_timeout": k8s.WRITE_TIMEOUT}
+               for _, kw in api.calls)
     assert "x" in k._cache                                  # cache untouched by a dry run
     api.calls.clear()
     k.apply_object(dict(obj))
-    assert all(kw == {} for _, kw in api.calls)
+    assert all(kw == {"_request_timeout": k8s.WRITE_TIMEOUT} for _, kw in api.calls)
     assert "x" not in k._cache                              # a real apply invalidates
 
 
