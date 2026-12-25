@@ -330,8 +330,8 @@ as values (right-hand column of each table).
 |---|---|---|---|
 | `AUTH_ENABLED` | `false` | `auth.enabled` | turn authentication and group authorization on |
 | `AUTH_MODE` | `headers` | `auth.mode` | `headers` or `jwt` (only used when auth is enabled). `jwt` requires `AUTH_ENABLED=true`, otherwise the app refuses to start |
-| `AUTH_ALLOWED_GROUPS` | empty | `auth.allowedGroups` | groups allowed to use the dashboard; empty means any authenticated user |
-| `AUTH_WRITE_GROUPS` | empty | `auth.writeGroups` | groups allowed to modify objects; **empty means nobody** |
+| `AUTH_ALLOWED_GROUPS` | empty | `auth.allowedGroups` | groups allowed to use the dashboard; empty means any authenticated user; names match case-insensitively (ASCII only) and ignore a leading `/` |
+| `AUTH_WRITE_GROUPS` | empty | `auth.writeGroups` | groups allowed to modify objects; **empty means nobody**; names match like `AUTH_ALLOWED_GROUPS` |
 | `AUTH_LOGOUT_PATH` | `/logout` | `auth.logoutPath` | path the gateway intercepts to end the session (used for the logout link) |
 | `AUTH_VISIBILITY` | `all` | `auth.visibility` | `all`, `access-review` or `static`; the per-user modes need `AUTH_ENABLED=true` + `AUTH_MODE=jwt`, otherwise the app refuses to start. See [Per-user namespace visibility](#per-user-namespace-visibility) |
 | `AUTH_VISIBILITY_USERNAME_CLAIM` | `sub` | `auth.visibilityUsernameClaim` | per-user modes: token claim with the user name the apiserver review asks about (mirrors `--oidc-username-claim`) |
@@ -444,9 +444,10 @@ it only when `auth.visibility=access-review`.
 **`static`: you decide.** `AUTH_VISIBILITY_STATIC_GROUPS` maps a group name to the namespaces its
 members see, as namespace names and label selector objects (for example
 `{"/platform-team": ["team-a", "team-b"], "/tenant-support": [{"matchLabels": {"tenant": "support"}}]}`).
-A user in several groups sees the union. Groups are matched like the allow-list: leading `/` and
-case are ignored — ASCII letters only, so a group spelled with a Unicode look-alike character (the
-Kelvin sign `K` for a plain `k`, for example) does not match. Label values are strings (`"true"`, not
+A user in several groups sees the union. Groups are matched the same way everywhere — the
+allow-list, the write groups and this map: leading `/` and case are ignored, ASCII letters only, so
+a group spelled with a Unicode look-alike character (the Kelvin sign `K` for a plain `k`, for
+example) does not match. Label values are strings (`"true"`, not
 `true`), and an empty selector is refused: it would open every namespace.
 
 What a limited user gets: lists, counts, the topology graph and the request tester show only their

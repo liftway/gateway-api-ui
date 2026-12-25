@@ -100,7 +100,8 @@ auth:
   enabled: false
   mode: headers
   # Groups allowed to use the dashboard. Empty list = any authenticated user.
-  # Leading "/" and case are ignored.
+  # Leading "/" and ASCII case are ignored; a look-alike Unicode character does not
+  # match.
   allowedGroups: []
     # - gateway-viewers
   # Groups allowed to create / replace / delete objects (only used with

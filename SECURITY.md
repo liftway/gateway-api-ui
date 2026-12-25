@@ -98,8 +98,9 @@ or contents of objects in namespaces outside their answer. The guarantees behind
   see; the whole-cluster number would report activity in hidden namespaces.
 - A diagnostics bundle for a namespace the user cannot see is identical to one for a namespace that
   does not exist, so exports are no existence oracle.
-- Group names in the static map match ASCII case-insensitively and ignore a leading `/`; a token
-  group spelled with a Unicode look-alike character does not match a configured name.
+- Group names — in the allow-list, the write groups and the static map — match ASCII
+  case-insensitively and ignore a leading `/`; a token group spelled with a Unicode look-alike
+  character does not match a configured name, so it cannot pass a gate or receive namespaces.
 
 Two coarse side channels are inherent to the design and accepted, not hidden: the response time of
 the whole-cluster conflict analysis grows with the cluster, not only with what the user can see, and

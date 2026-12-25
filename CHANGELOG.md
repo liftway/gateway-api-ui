@@ -40,6 +40,10 @@ All notable changes to this project are documented here. The format follows
 - In `static` visibility mode, group names matched with a full Unicode case fold: a token group
   spelled with a look-alike character (the Kelvin sign `K` for a plain `k`) received the namespaces
   of the configured group it resembled. Names now match ASCII case-insensitively, as documented.
+- The allow-list and the write groups folded group names the same Unicode way, so a token group
+  spelled with a look-alike character passed `AUTH_ALLOWED_GROUPS` and `AUTH_WRITE_GROUPS` (a write
+  with the dashboard's rights included). They now match ASCII case-insensitively, like the static
+  map, through the same `fold_group` helper.
 
 ## 2.5.0 - 2026-12-25
 

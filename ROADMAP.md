@@ -82,7 +82,8 @@ a statement of intent, not a promise of dates.
   (`static`). Objects elsewhere answer `404`, conflict findings name only the visible side (their
   truncation count covers only Gateways the user can see), writes are
   refused before the cluster is touched, and the account menu shows the user their namespace list.
-  Audited against cross-tenant disclosure; the proofs live in `tests/test_visibility_leaks.py`.
+  Audited against cross-tenant disclosure; the proofs live in `tests/test_visibility_leaks.py`,
+  `tests/test_visibility_groups.py` and `tests/test_group_lookalike.py`.
 
 ## Next
 
