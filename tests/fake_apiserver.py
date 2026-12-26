@@ -12,6 +12,8 @@ at it and run the real KubeClient against it — no mocks of the client itself.
 Behaviour switches (per (group, plural) resource):
   watch_allowed      False -> the watch request is refused with 403
   list_status        this status is answered for LISTs (e.g. 500)
+  page_status        this status is answered for PAGED list reads (limit > 1) while
+                     small reads (the discovery probe, limit=1) still work
   watch_status       this status is answered for watch requests (e.g. 410)
   stream_mode        "events" | "garbage" | "silence" | "cut"
   served             the versions served for a CRD (others answer 404)
@@ -97,6 +99,7 @@ class FakeApiServer:
         # behaviour switches, all read by the handler under `lock`
         self.watch_allowed: dict[tuple[str, str], bool] = {}
         self.list_status: dict[tuple[str, str], int] = {}
+        self.page_status: dict[tuple[str, str], int] = {}
         self.watch_status: dict[tuple[str, str], int] = {}
         self.stream_mode: dict[tuple[str, str], str] = {}
         # exact read (no limit) after a write: answered like any other list
@@ -399,6 +402,16 @@ class _Handler(BaseHTTPRequestHandler):
             status = fake.list_status.get(rid)
             if status is not None:
                 self._send_json(status, _status_body(status, "Failure", "injected"))
+                return
+            # page_status models an apiserver that fails big paged reads while small
+            # ones (the informer's discovery probe, limit=1) still succeed
+            try:
+                asked_limit = int(query.get("limit", ["0"])[0])
+            except ValueError:
+                asked_limit = 0
+            page_status = fake.page_status.get(rid)
+            if page_status is not None and asked_limit > 1:
+                self._send_json(page_status, _status_body(page_status, "Failure", "injected page"))
                 return
             if parts[0] == "apis" and version not in fake.served.get(rid, set()):
                 self._send_json(404, _status_body(404, "NotFound", "not served"))

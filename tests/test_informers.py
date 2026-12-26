@@ -740,3 +740,76 @@ def test_app_refresh_in_watch_mode_wakes_only_backoff(make_client, kubeconfig):
             assert lists_of(fake, RID_GW) == lists_gw
     finally:
         k.stop_informers()
+
+
+def test_write_410_and_broken_stream_keep_serving_the_last_answer(make_client, kubeconfig):
+    """A cycle that re-lists must not unready the app: only a resource that was ABSENT
+    before may lose `synced`. With a write, a 410 and a broken stream each followed by
+    a failing list, the data routes keep answering 200 with the last good content and
+    /readyz stays 200 until the list lands. The failing list is a paged read: the
+    discovery probe still works, so every cycle reaches the list."""
+    fake = kubeconfig
+    for plural in ("gatewayclasses", "gateways", "httproutes"):
+        fake.serve(GROUP, plural, "v1")
+    fake.serve("discovery.k8s.io", "endpointslices", "v1")
+    fake.put(GROUP, "gateways", gateway("gw0"))
+    fake.put(GROUP, "httproutes", {"kind": "HTTPRoute",
+                                   "metadata": {"name": "web0", "namespace": "apps"}})
+    k = make_client()
+    try:
+        app = create_app(Settings.from_env({"CACHE_MODE": "watch", "AUTH_ENABLED": "false"}),
+                         kube_factory=lambda: k)
+        with TestClient(app) as client:
+            wait_for(lambda: client.get("/readyz").status_code == 200, what="warm")
+            assert client.get("/api/context").json()["warming"] is None
+
+            def stays_served(seconds: float) -> None:
+                """For a while: every probe 200 and the last good content in the answers."""
+                deadline = time.monotonic() + seconds
+                while time.monotonic() < deadline:
+                    assert client.get("/readyz").status_code == 200, "readyz flipped"
+                    r = client.get("/api/gateways")
+                    assert r.status_code == 200 and "gw0" in [i["name"] for i in r.json()["items"]]
+                    assert client.get("/api/routes").status_code == 200
+                    time.sleep(0.05)
+
+            def rows() -> dict:
+                return {r["resource"]: r
+                        for r in client.get("/api/context").json()["informers"]}
+
+            # a write: the exact re-list it asks for fails, the store keeps the answer
+            fake.page_status[(GROUP, "gateways")] = 500
+            k.apply_object(gateway("gw-new"))
+            wait_for(lambda: lists_of(fake, RID_GW) > 1, what="the failed re-list ran")
+            stays_served(1.0)
+            fake.page_status.pop((GROUP, "gateways"))
+            wait_for(lambda: client.get("/readyz").status_code == 200, what="healthy again")
+
+            # a 410 on the watch, then the recovery lists fail
+            opens0 = fake.watch_opens_rid.get((GROUP, "gateways"), 0)
+            fake.watch_status[(GROUP, "gateways")] = 410
+            k.apply_object(gateway("gw-new2"))     # kick ends the healthy watch
+            wait_for(lambda: fake.watch_opens_rid.get((GROUP, "gateways"), 0) > opens0,
+                     what="the 410 was seen")
+            fake.page_status[(GROUP, "gateways")] = 500
+            k.informers.wake_backoff()             # a recovery cycle starts at once
+            stays_served(2.0)
+            fake.page_status.pop((GROUP, "gateways"))
+            fake.watch_status.pop((GROUP, "gateways"))
+
+            # a stream that breaks at once, then the lists fail too
+            wait_for(lambda: client.get("/readyz").status_code == 200, what="healthy again")
+            fake.stream_mode[(GROUP, "gateways")] = "cut"
+            k.apply_object(gateway("gw-new3"))     # kick: the next stream is cut at once
+            wait_for(lambda: rows()[RID_GW]["restarts"] > 0, what="the stream broke")
+            fake.page_status[(GROUP, "gateways")] = 500
+            k.informers.wake_backoff()
+            stays_served(2.0)
+            fake.page_status.pop((GROUP, "gateways"))
+            fake.stream_mode.pop((GROUP, "gateways"))
+            k.informers.wake_backoff()
+            wait_for(lambda: client.get("/readyz").status_code == 200
+                     and client.get("/api/context").json()["warming"] is None,
+                     what="recovered")
+    finally:
+        k.stop_informers()

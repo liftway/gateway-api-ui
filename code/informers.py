@@ -758,16 +758,18 @@ class InformerManager:
             return "v1"
         version = self._discover(res)
         if version is not None:
-            # record the discovery NOW, not after the list, and un-sync the
-            # resource until the recovery list has landed: the absent phase left
-            # `synced` set, so without this `state()` would say "ok" while the
-            # store still holds the empty absent answer — for the whole duration
-            # of a slow list. `replace()` sets `synced` again when the answer is
-            # in the store, and version_of never lags behind the visible state.
             self._discovered[res.spec.plural] = version
             with res.lock:
+                was_absent = res.absent
                 res.absent = False
-                res.synced = False
+                if was_absent and res.synced:
+                    # Back from absent: the store holds the empty absent answer and
+                    # must not read as "ok" while the recovery list is on its way.
+                    # This is the only case that loses `synced`: every other cycle
+                    # (write, 410, broken stream) re-lists over last good content,
+                    # and un-syncing it would 503 the whole app until the list lands
+                    # (issue #20) — with a failing list, for ever.
+                    res.synced = False
         return version
 
     def _watch_loop(self, res: _Resource, version: str | None) -> None:
