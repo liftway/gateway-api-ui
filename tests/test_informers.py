@@ -220,7 +220,9 @@ def test_http_410_relists_and_store_survives_bounded(make_client, kubeconfig):
     fake.watch_status[(GROUP, "gateways")] = 410
     k = make_client(start_informers=False)
     k.informers.start()
-    wait_for(lambda: k.informers.state_of(RID_GW) == "ok", what="sync")
+    # not the state: on a fast machine it is "ok" only for milliseconds between the
+    # list and the refused watch, and after the third cycle it says "error"
+    wait_for(lambda: k.informers.resources[RID_GW].synced, what="sync")
     time.sleep(4.0)
     # the store keeps its last good content the whole time
     assert names(k.list_gateway("gateways")) == ["gw0"]
@@ -422,6 +424,33 @@ def test_poll_mode_reads_exactly_after_a_write(make_client, kubeconfig):
         # with the freeze lifted, the following TTL cycles keep the write too
         fake.frozen_rv0.pop((GROUP, "gateways"))
         time.sleep(2.5)
+        assert names(k.list_gateway("gateways")) == ["gw0", "gw1"]
+    finally:
+        k.stop_informers()
+
+
+@pytest.mark.parametrize("watch", [True, False], ids=["watch", "poll"])
+def test_a_failed_exact_read_after_a_write_is_repeated_as_an_exact_read(make_client, kubeconfig, watch):
+    """The API server fails while the read after a write is on its way. The retry must
+    be exact again: an rv=0 answer from the lagging watch cache would lose the write."""
+    fake = kubeconfig
+    fake.serve(GROUP, "gateways", "v1")
+    fake.watch_allowed[(GROUP, "gateways")] = watch
+    fake.put(GROUP, "gateways", gateway("gw0"))
+    k = make_client()
+    try:
+        wait_for(lambda: names(k.list_gateway("gateways")) == ["gw0"], what="first list")
+        wait_for(lambda: {r["resource"]: r for r in k.informers.state_rows()}
+                 [RID_GW]["watch"] == ("active" if watch else "forbidden"), what="the mode")
+        fake.freeze_watch_cache(GROUP, "gateways")
+        fake.page_status[(GROUP, "gateways")] = 500  # the discovery probe still answers
+        failures = k.informers.resources[RID_GW].failures
+        k.apply_object(gateway("gw1"))
+        wait_for(lambda: k.informers.resources[RID_GW].failures > failures, what="the failed read")
+        before_exact = fake.counts.get(f"list exact {GROUP}/gateways", 0)
+        fake.page_status.pop((GROUP, "gateways"))
+        wait_for(lambda: k.informers.resources[RID_GW].failures == 0, what="the recovery")
+        assert fake.counts.get(f"list exact {GROUP}/gateways", 0) > before_exact
         assert names(k.list_gateway("gateways")) == ["gw0", "gw1"]
     finally:
         k.stop_informers()

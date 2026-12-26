@@ -740,19 +740,28 @@ class InformerManager:
     def _wait_fixed(self, res: _Resource, base: float) -> None:
         self._sleep(res, base * random.uniform(0.9, 1.1))  # noqa: S311 - retry jitter
 
+    def _list_cycle(self, res: _Resource, version: str | None):
+        """The LIST of one cycle. After a write it is an exact read: the watch cache
+        (rv=0) can lag behind etcd and would take the freshly injected write back out
+        of the store. The kick is taken before the read, so a write that lands during
+        it asks for another one; when the read fails the kick is put back, or the
+        retry would be answered from the lagging cache."""
+        if not res.relist.is_set():
+            return self._list_pages(res, version, self._read_opts())
+        res.relist.clear()
+        try:
+            return self._list_pages(res, version, {"_request_timeout": READ_TIMEOUT})
+        except BaseException:
+            res.relist.set()
+            raise
+
     def _sync_watch(self, res: _Resource) -> None:
         """One cycle: (re)discover, LIST, replace the store, watch from its RV."""
         version = self._version_for(res)
         if version is None:
             self._wait_fixed(res, ABSENT_RETRY)   # late CRD install: check again later
             return
-        if res.relist.is_set():
-            res.relist.clear()
-            # exact read: the write must be in the answer (see module docstring)
-            opts = {"_request_timeout": READ_TIMEOUT}
-        else:
-            opts = self._read_opts()
-        items, rv = self._list_pages(res, version, opts)
+        items, rv = self._list_cycle(res, version)
         res.replace(items, rv)
         if self.ledger is not None:
             self.ledger.ok(res.spec.rid, CLUSTER_WIDE, version)
@@ -766,16 +775,7 @@ class InformerManager:
         if version is None and res.spec.shape == "object" and res.absent:
             self._wait_fixed(res, ABSENT_RETRY)
             return
-        if res.relist.is_set():
-            res.relist.clear()
-            # exact read: the write must be in the answer (see module docstring).
-            # The watch cache (rv=0) can lag behind etcd — a watch-cache read here
-            # would take the freshly injected write back out of the store for one
-            # TTL, exactly like in watch mode.
-            opts = {"_request_timeout": READ_TIMEOUT}
-        else:
-            opts = self._read_opts()
-        items, rv = self._list_pages(res, version, opts)
+        items, rv = self._list_cycle(res, version)
         res.replace(items, rv)
         if self.ledger is not None:
             self.ledger.ok(res.spec.rid, CLUSTER_WIDE, version)
