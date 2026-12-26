@@ -733,7 +733,7 @@ class ScopedKube:
     # Client attributes that carry no object data and are the same for every user.
     PASS_THROUGH = frozenset({
         "in_cluster", "context_name", "server_version", "capabilities", "policy_available",
-        "incomplete", "diagnostics", "invalidate", "_resolved_version"})
+        "incomplete", "diagnostics", "invalidate", "_resolved_version", "cache_mode"})
 
     def __init__(self, inner, resolver: Resolver) -> None:
         self._inner = inner
@@ -858,6 +858,24 @@ class ScopedKube:
     def delete_object(self, kind: str, name: str, namespace: str | None) -> None:
         self._check_write({"kind": kind, "metadata": {"name": name, "namespace": namespace}})
         self._inner.delete_object(kind, name, namespace)
+
+    # -- informer machinery (not data, but not for a request either) ----------
+
+    def refresh_kind(self, kind: str) -> None:
+        """The write routes ask for a fresh answer about one kind after an UNCERTAIN
+        write by the very principal of this request: the refresh serves their own
+        write's exact data, so it delegates like the write itself."""
+        self._inner.refresh_kind(kind)
+
+    def stop_informers(self) -> None:
+        """A request handler must never stop the informers shared by everyone: this
+        is app shutdown work on the raw client (app.py calls it there)."""
+
+    @property
+    def informers(self):
+        """Never handed out through the per-user view: the informer store lists the
+        WHOLE cluster, so anything that reaches it from here would bypass the filter."""
+        raise AttributeError("informers is not available through the per-user view")
 
     # -- everything else -------------------------------------------------------
 

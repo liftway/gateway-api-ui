@@ -46,6 +46,7 @@ class FakeKube:
 
     in_cluster = False
     context_name = "fake"
+    cache_mode = "ttl"   # watch-mode tests use the real KubeClient, not this fake
 
     def __init__(self) -> None:
         self.applied: list[dict] = []

@@ -477,6 +477,9 @@ def create_app(settings: Settings | None = None,
             "inCluster": k.in_cluster,
             "context": k.context_name,
             "serverVersion": k.server_version(),
+            # how listings are served ("ttl", "watch", "bundle"): the SPA shows it
+            # and the warm-up behaviour follows from it
+            "cacheMode": k.cache_mode,
             # Effective write state (WRITE_ENABLED and its authentication gate),
             # not merely what the environment asked for.
             "readOnly": not settings.write_effective,
