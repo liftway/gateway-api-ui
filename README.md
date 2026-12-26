@@ -421,8 +421,9 @@ In the default `watch` cache mode every resource is kept fresh by one informer: 
 then a WATCH stream from that list's position. Reads are answered from an in-process store, so the
 apiserver sees one open watch per resource instead of a LIST per page load, and what is shown trails
 the cluster by at most the stream (usually well under a second). A watch that falls behind (HTTP 410)
-is repaired with a fresh LIST; other failures retry with a back-off that grows to at most a minute,
-and the store keeps its last good content while the informer recovers. Optional CRDs that the cluster
+is repaired with a fresh LIST; other failures retry with a back-off that grows to about half a
+minute, and the store keeps its last good content while the informer recovers. The page then says since
+when it shows the last known state, and `incomplete` in the API answers carries it as `staleSince`. Optional CRDs that the cluster
 does not have (or that are installed later) are detected by version discovery and never block the app.
 Writes, and the read made before a replace, go to the apiserver directly and are exact.
 

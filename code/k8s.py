@@ -566,8 +566,10 @@ class KubeClient:
         if self.informers is not None:
             # the informers are the readers now; one cluster-wide informer serves every
             # namespace, so a failed list marks the gap in every scope at once
-            return [{"resource": rid, "label": resource_label(rid), "class": cls, "status": status}
-                    for rid, cls, status in self.informers.gap_rows(resources, namespace)]
+            # `staleSince`: the last good answer is still shown, and since when it is old
+            return [{"resource": rid, "label": resource_label(rid), "class": cls, "status": status,
+                     **({"staleSince": since} if since else {})}
+                    for rid, cls, status, since in self.informers.gap_rows(resources, namespace)]
         return self.access.gaps(resources, namespace)
 
     def probe_access(self) -> None:

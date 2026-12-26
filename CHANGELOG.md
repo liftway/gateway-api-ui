@@ -38,6 +38,8 @@ All notable changes to this project are documented here. The format follows
   followed by a WATCH stream, and reads are answered from an in-process store. The apiserver sees
   one open watch per resource instead of a LIST per page load. Watches that fall behind are repaired
   with a fresh list; failures retry with a bounded back-off and the store keeps its last good content.
+  The page says since when it shows the last known state (`staleSince` in the API). When the cluster
+  takes a read right away, the objects of that kind disappear at once.
   Until the required resources have had their first answer, read endpoints answer `503 warming_up`
   with a `Retry-After` header, and `/readyz` gates the chart's readiness probe. `/api/context` shows
   the per-informer state and `gateway_api_ui_informer_*` metrics report synced state, object counts,

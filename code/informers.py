@@ -87,7 +87,7 @@ ABSENT_RETRY = 60.0
 FORBIDDEN_RETRY = 60.0
 # Back-off doubles from this value and is capped here; both with jitter.
 BACKOFF_BASE = 1.0
-BACKOFF_MAX = 60.0
+BACKOFF_MAX = 30.0
 # A 410 right after a 410 is still bounded: after this many consecutive Gone cycles the
 # normal back-off applies, so a broken server cannot cause a tight relist loop.
 GONE_STREAK_LIMIT = 3
@@ -229,6 +229,7 @@ class _Resource:
         self.failures = 0                      # consecutive failed attempts (drives back-off)
         self.last_event_ts: float | None = None
         self.last_sync_ts: float | None = None
+        self.stale_since: float | None = None  # first failure since the last good answer
         self.last_error_class: str | None = None
         self.last_error_status: int | None = None
         self.last_error_stream = False         # the last failure was the watch stream, not the list
@@ -296,6 +297,7 @@ class _Resource:
             self.rv = rv
             self.synced = True
             self.failures = 0
+            self.stale_since = None
             self.last_error_class = None
             self.last_error_stream = False
             self.last_sync_ts = time.time()
@@ -328,6 +330,9 @@ class _Resource:
                    stream: bool = False) -> None:
         with self.lock:
             self.failures += 1
+            if self.failures == 1:
+                # the store was right until now; a refusal has emptied it and is no old state
+                self.stale_since = time.time() if self.synced and cls != "forbidden" else None
             self.last_error_class = cls
             self.last_error_status = status
             self.last_error_stream = stream
@@ -573,9 +578,9 @@ class InformerManager:
         return res.state() if res is not None else "warming"
 
     def gap_rows(self, rids: list[str],
-                 namespace: str | None = None) -> list[tuple[str, str, int | None]]:
-        """(rid, error class, status) for the requested resources whose latest answer
-        failed. One cluster-wide informer serves every namespace, so a namespace filter
+                 namespace: str | None = None) -> list[tuple[str, str, int | None, str | None]]:
+        """(rid, error class, status, stale since) for the requested resources whose latest
+        answer failed. "Stale since" is set when the store still serves the last good answer. One cluster-wide informer serves every namespace, so a namespace filter
         cannot narrow a failure: a failed list fails everywhere. `namespace` is accepted
         for signature parity with the TTL reader's gap lookup."""
         rows = []
@@ -587,7 +592,8 @@ class InformerManager:
                 # same rule as _Resource.state(): a recorded failure that no successful
                 # answer has cleared yet; the class is what classify_error produces
                 if res.synced and res.failures > 0 and res.last_error_class:
-                    rows.append((rid, res.last_error_class, res.last_error_status))
+                    rows.append((rid, res.last_error_class, res.last_error_status,
+                                 _iso(res.stale_since)))
         return rows
 
     def label_map(self, rid: str) -> dict[str, dict[str, str]]:
@@ -955,8 +961,9 @@ class InformerManager:
                 if exc.status in (404, 405):
                     continue
                 if exc.status == 403:
-                    with res.lock:
-                        res.synced = True   # a refusal is a definitive answer
+                    # a refusal is a definitive answer: what was read while the right
+                    # existed must not be shown any longer (as in _list_pages)
+                    res.replace([], None)
                     raise _Retry("forbidden", 403) from exc
                 cls, _ = classify_error(exc)
                 raise _Retry(cls, exc.status) from exc

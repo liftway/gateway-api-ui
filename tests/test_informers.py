@@ -1178,3 +1178,34 @@ def test_write_410_and_broken_stream_keep_serving_the_last_answer(make_client, k
                      what="recovered")
     finally:
         k.stop_informers()
+
+
+def test_old_data_is_named_as_old_with_the_moment_it_stopped_being_fresh(make_client, kubeconfig):
+    """While the cluster does not answer, the store serves its last good content. The
+    gap must say since when, the moment must not move with every failed retry, and a
+    refusal (which empties the store) must not claim an old state."""
+    fake = kubeconfig
+    fake.serve(GROUP, "gateways", "v1")
+    fake.put(GROUP, "gateways", gateway("gw0"))
+    k = make_client()
+    try:
+        wait_for(lambda: k.informers.state_of(RID_GW) == "ok", what="sync")
+        assert k.incomplete([RID_GW]) == []
+        res = k.informers.resources[RID_GW]
+        fake.page_status[(GROUP, "gateways")] = 500
+        k.informers.kick(RID_GW)
+        wait_for(lambda: res.failures >= 1, what="the first failure")
+        (gap,) = k.incomplete([RID_GW])
+        assert gap["staleSince"].endswith("Z")
+        wait_for(lambda: res.failures >= 2, what="another failure")
+        assert k.incomplete([RID_GW])[0]["staleSince"] == gap["staleSince"]
+        assert names(k.list_gateway("gateways")) == ["gw0"]
+        fake.page_status.pop((GROUP, "gateways"))
+        wait_for(lambda: k.incomplete([RID_GW]) == [], what="the recovery")
+        fake.list_status[(GROUP, "gateways")] = 403
+        k.informers.kick(RID_GW)
+        wait_for(lambda: k.informers.state_of(RID_GW) == "forbidden", what="the refusal")
+        assert "staleSince" not in k.incomplete([RID_GW])[0]
+        assert names(k.list_gateway("gateways")) == []  # the right is gone, so is the data
+    finally:
+        k.stop_informers()
