@@ -420,7 +420,8 @@ class Sources:
     by one); None when the list itself cannot be read.
     namespace_labels: {namespace: labels} for static selectors; None when unreadable.
     namespace_names: all namespace names, for intersecting static name entries; None
-    when unreadable (the configured names are then used as-is).
+    when unreadable or still without a first answer (the configured names are then
+    used as-is, and the decision stays incomplete).
     """
 
     candidates: Callable[[], tuple[str, ...] | None] = lambda: ()
@@ -552,7 +553,11 @@ class Resolver:
                     if selector_matches(sel, ns_labels):
                         names.add(ns)
         known = self.sources.namespace_names()
-        if known:   # None (unreadable) or empty (listing refused) leaves the names as-is
+        if known is None:
+            # no first answer yet (or unreadable): the narrowing may still arrive,
+            # so the decision is cached as incomplete and retried within seconds
+            return Decision(frozenset(names), complete=False)
+        if known:
             names &= set(known)
         return Decision(frozenset(names), complete=True)
 

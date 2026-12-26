@@ -33,6 +33,7 @@ import threading
 import time
 import urllib.parse
 from collections import deque
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # How much event history a resource keeps for watch replay (a bound, not a
@@ -105,6 +106,8 @@ class FakeApiServer:
         # rv=0 lists answer this snapshot (taken at freeze time) instead of the
         # live store: the watch cache can lag behind etcd, see freeze_watch_cache
         self.frozen_rv0: dict[tuple[str, str], tuple[str, list[dict]]] = {}
+        # SubjectAccessReview answers: None refuses everything (fail closed)
+        self.sar_decide: Callable[[dict], bool] | None = None
         # exact read (no limit) after a write: answered like any other list
         self.counts: dict[str, int] = {}
         self.watch_opens = 0
@@ -357,7 +360,24 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json(404, _status_body(404, "NotFound", "not found"))
 
     def do_POST(self):
+        parts = [p for p in urllib.parse.urlparse(self.path).path.split("/") if p]
+        if parts[:4] == ["apis", "authorization.k8s.io", "v1", "subjectaccessreviews"]:
+            self._subject_access_review()
+            return
         self._write("create")
+
+    def _subject_access_review(self) -> None:
+        """One SubjectAccessReview: answered by fake.sar_decide (default: refused).
+        The request body is echoed back like the real apiserver does — the typed
+        client validates the answer into a full V1SubjectAccessReview."""
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        decide = self.fake.sar_decide
+        allowed = bool(decide(body)) if decide else False
+        body.setdefault("apiVersion", "authorization.k8s.io/v1")
+        body.setdefault("kind", "SubjectAccessReview")
+        body["status"] = {"allowed": allowed}
+        self._send_json(201, body)
 
     def do_PUT(self):
         self._write("replace")

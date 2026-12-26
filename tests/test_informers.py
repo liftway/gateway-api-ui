@@ -15,7 +15,9 @@ import time
 import informers as inf
 import pytest
 from app import create_app
+from conftest import JWT_ENV, bearer
 from fake_apiserver import FakeApiServer
+from fakes import FakeJwks
 from fastapi.testclient import TestClient
 from informers import _slim
 from k8s import GROUP, KubeClient
@@ -434,6 +436,46 @@ def test_list_forbidden_empty_answer_and_incomplete(make_client, kubeconfig, mon
     wait_for(lambda: names(k.list_gateway("gateways")) == ["gw0"], timeout=10.0,
              what="recovery after RBAC fix")
     assert k.incomplete([RID_GW]) == []
+
+
+def test_visibility_decision_during_warm_up_is_incomplete(make_client, kubeconfig,
+                                                          rsa_signer):
+    """A decision computed while an informed resource has no first answer must count
+    as incomplete (retried within seconds), never as a complete "no namespaces". On
+    the old code the empty candidate list read as definitive, was cached complete
+    for 60s, and a user who signed in during warm-up saw nothing for a minute
+    (issue #20). /api/me is not behind the warming gate, so the page asks at once."""
+    fake = kubeconfig
+    fake.serve(GROUP, "gateways", "v1")
+    fake.serve(GROUP, "httproutes", "v1")
+    fake.put(GROUP, "httproutes", {"kind": "HTTPRoute",
+                                   "metadata": {"name": "web0", "namespace": "apps"}})
+    fake.list_status[(GROUP, "gateways")] = 500   # gateways keep warming
+    # cluster-wide review refused, per-namespace review allowed for apps
+    fake.sar_decide = lambda spec: \
+        spec["spec"]["resourceAttributes"].get("namespace") == "apps"
+    k = make_client()
+    try:
+        app = create_app(Settings.from_env({**JWT_ENV, "AUTH_ALLOWED_GROUPS": "readers",
+                                            "AUTH_VISIBILITY": "access-review"}),
+                         kube_factory=lambda: k, jwks_fetcher=FakeJwks(rsa_signer))
+        with TestClient(app) as client:
+            h = bearer(rsa_signer.token({"sub": "alice", "groups": ["readers"]}))
+            wait_for(lambda: k.informers.state_of(RID_ROUTES) == "ok",
+                     what="routes synced")
+            r = client.get("/api/me", headers=h)
+            assert r.status_code == 200
+            # fail closed while warming: nothing visible, never the whole cluster
+            assert r.json()["visibleNamespaces"] == []
+            # the gateways answer lands: the incomplete decision must be recomputed
+            # within its short window (a complete one would sit for cache_seconds)
+            fake.list_status.pop((GROUP, "gateways"))
+            fake.put(GROUP, "gateways", gateway("gw0"))
+            wait_for(lambda: client.get("/api/me", headers=h).json()["visibleNamespaces"]
+                     == ["apps"], timeout=20.0,
+                     what="the decision recovered after warm-up")
+    finally:
+        k.stop_informers()
 
 
 def test_absent_crd_late_install_starts_informing(make_client, kubeconfig, monkeypatch):

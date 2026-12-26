@@ -344,12 +344,25 @@ def create_app(settings: Settings | None = None,
     resolver = None
     reviewer = None
     if settings.visibility.per_user:
+        def _warming(rids: list[str]) -> bool:
+            """True while any of these informed resources has no first answer. An empty
+            store then means "unknown", not "no objects" — a decision built from it
+            would be cached as a complete "nothing" for a whole cache window."""
+            k = raw_kube()
+            informers = getattr(k, "informers", None)
+            return (informers is not None
+                    and any(informers.state_of(rid) == "warming" for rid in rids))
+
         def _candidates() -> tuple[str, ...] | None:
             """Namespaces that hold dashboard objects: the set access-review mode reviews
-            one by one. None when the underlying lists fail, so the decision fails closed."""
+            one by one. None when the underlying lists fail or have no first answer yet,
+            so the decision fails closed."""
+            kinds = ("gateways", *ROUTE_KINDS.values())
             try:
+                if _warming([resource_id(GROUP, p) for p in kinds]):
+                    return None
                 k = raw_kube()
-                lists = [k.list_gateway(p) for p in ("gateways", *ROUTE_KINDS.values())]
+                lists = [k.list_gateway(p) for p in kinds]
             except Exception:
                 return None
             return tuple(sorted({ns for lst in lists for o in lst
@@ -358,7 +371,8 @@ def create_app(settings: Settings | None = None,
         sources = visibility.Sources(
             candidates=_candidates,
             namespace_labels=lambda: raw_kube().namespace_labels(),
-            namespace_names=lambda: tuple(raw_kube().list_namespaces()))
+            namespace_names=lambda: (None if _warming([resource_id("", "namespaces")])
+                                     else tuple(raw_kube().list_namespaces())))
         if settings.visibility.mode == visibility.VISIBILITY_ACCESS_REVIEW:
             def reviewer(spec: dict) -> bool:
                 return raw_kube().create_subject_access_review(spec)

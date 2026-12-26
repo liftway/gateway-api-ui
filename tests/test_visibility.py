@@ -235,6 +235,18 @@ def test_static_groups_ignore_case_and_a_leading_slash():
     assert r.visible(principal({"sub": "u", "groups": ["platform-team"]})).namespaces == {"ns1"}
 
 
+def test_static_decision_without_a_first_namespace_answer_is_incomplete():
+    """namespace_names None = the namespace list has no first answer yet (or is
+    unreadable): the configured names are used as-is, but the decision must not be
+    cached as complete — a warm-up start must not pin the narrowing away for 60s."""
+    env = {**JWT, "AUTH_VISIBILITY": "static",
+           "AUTH_VISIBILITY_STATIC_GROUPS": json.dumps({"/readers": ["ns1"]})}
+    r = Resolver(Settings.from_env(env).visibility,
+                 Sources(namespace_names=lambda: None), None)
+    d = r.visible(principal({"sub": "u", "groups": ["readers"]}))
+    assert d.namespaces == {"ns1"} and d.complete is False
+
+
 def test_the_claims_of_a_token_are_not_in_the_repr():
     assert "s3cret-claim" not in repr(principal({"sub": "u", "note": "s3cret-claim"}))
 
@@ -290,7 +302,9 @@ STATIC_CFG = VisibilityConfig(
 )
 
 
-def static_resolver(labels=None, names=None, cfg=STATIC_CFG):
+def static_resolver(labels=None, names=(), cfg=STATIC_CFG):
+    # names=None is the "no first answer" case (incomplete decision) and has its
+    # own test; the default here is the definitive empty list
     return Resolver(cfg, Sources(
         candidates=lambda: (),
         namespace_labels=lambda: labels,
