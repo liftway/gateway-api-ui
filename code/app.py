@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import auth
 import bundle
@@ -1549,11 +1550,23 @@ class WarmingGate:
 
     # The data routes that read the store (prefixes; /api/namespaces covers /all too).
     # Meta routes (/api/health, /api/me, /api/context, /api/diagnostics, /api/capabilities)
-    # answer from other sources and stay up during warm-up.
+    # answer from other sources and stay up during warm-up. /api/diagnostics is one of
+    # those meta routes, but its export form (?namespace=/?gateway=) builds a bundle
+    # from the store, so it warms with the data routes (see EXPORT_PARAMS).
     PATHS = ("/api/namespaces", "/api/services", "/api/gatewayclasses", "/api/gateways",
              "/api/routes", "/api/overview", "/api/graph", "/api/trace", "/api/conflicts",
              "/api/object", "/api/metrics/", "/api/policies", "/api/related",
              "/api/ai/routes", "/api/providers", "/api/index")
+
+    # The query parameters that turn GET /api/diagnostics into a store-reading export.
+    EXPORT_PARAMS = ("namespace", "gateway")
+
+    def _is_export(self, scope) -> bool:
+        """True for GET /api/diagnostics with an export scope in the query string."""
+        if scope.get("path") != "/api/diagnostics":
+            return False
+        query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+        return any(p in query for p in self.EXPORT_PARAMS)
 
     def __init__(self, app, holder: dict, retry_after: int = 2) -> None:
         self.app = app
@@ -1562,7 +1575,8 @@ class WarmingGate:
 
     async def __call__(self, scope, receive, send):
         if (scope["type"] == "http" and scope.get("method") == "GET"
-                and scope.get("path", "").startswith(self.PATHS)):
+                and (scope.get("path", "").startswith(self.PATHS)
+                     or self._is_export(scope))):
             k = self.holder.get("kube")
             informers = getattr(k, "informers", None) if k is not None else None
             body = informers.warming() if informers is not None else None

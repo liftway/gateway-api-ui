@@ -14,7 +14,7 @@ import time
 
 import informers as inf
 import pytest
-from app import create_app
+from app import WarmingGate, create_app
 from conftest import JWT_ENV, bearer
 from fake_apiserver import FakeApiServer
 from fakes import FakeJwks
@@ -834,6 +834,73 @@ def test_app_warming_gate_readyz_and_recovery(kubeconfig):
             assert ctx["warming"] is None
     finally:
         k.stop_informers()
+
+
+def test_diagnostics_export_503s_while_warming(make_client, kubeconfig):
+    """GET /api/diagnostics with a namespace or gateway exports a bundle built from
+    the store: while a required resource has no first answer it must answer 503
+    warming_up like the data routes, never a bundle that silently lacks objects.
+    The plain form (no export scope) reports the informers and stays up."""
+    fake = kubeconfig
+    for plural in ("gatewayclasses", "gateways", "httproutes"):
+        fake.serve(GROUP, plural, "v1")
+    fake.serve("discovery.k8s.io", "endpointslices", "v1")
+    fake.put(GROUP, "gatewayclasses", {"kind": "GatewayClass",
+                                       "metadata": {"name": "ci"}})
+    fake.put(GROUP, "gateways", gateway("gw0"))
+    fake.list_status[(GROUP, "gateways")] = 500   # one required resource keeps failing
+    k = make_client()
+    try:
+        app = create_app(Settings.from_env({"CACHE_MODE": "watch", "AUTH_ENABLED": "false"}),
+                         kube_factory=lambda: k)
+        with TestClient(app) as client:
+            wait_for(lambda: client.get("/api/context").json()["warming"] is not None,
+                     what="warm-up reached")
+            # the plain form stays up (it reports, it does not export)
+            assert client.get("/api/diagnostics").status_code == 200
+            # the export forms read the store: gated like the data routes
+            for query in ("?namespace=apps", "?gateway=apps/gw0"):
+                r = client.get(f"/api/diagnostics{query}")
+                assert r.status_code == 503, query
+                assert r.json()["code"] == "warming_up", query
+                assert r.headers.get("Retry-After") == "2", query
+            # the failing resource clears: the export opens
+            fake.list_status.pop((GROUP, "gateways"))
+            wait_for(lambda: client.get("/api/diagnostics?namespace=apps").status_code == 200,
+                     timeout=20.0, what="export after warm-up")
+    finally:
+        k.stop_informers()
+
+
+def test_every_get_route_has_a_warm_up_decision():
+    """Every GET route of the app needs an explicit warm-up decision: either the gate
+    covers it (it reads the store) or it is exempt here with its reason. A new GET
+    route fails this test until it is classified — during warm-up it would otherwise
+    answer from a half-empty store without saying so (issue #20)."""
+    def _boom():
+        raise AssertionError("the route walk must not touch the cluster")
+    app = create_app(Settings.from_env({}), kube_factory=_boom)
+    exempt = {
+        "/api/health": "process state, not the store",
+        "/api/me": "the SPA renders from it; the visibility decision fails closed",
+        "/api/context": "reports the informers themselves",
+        "/api/capabilities": "static capability list",
+        "/api/diagnostics": "plain form only reports; the export form is gated by "
+                            "WarmingGate.EXPORT_PARAMS",
+        "/readyz": "the probe that reports warm-up",
+        "/healthz": "liveness probe, no cluster access",
+        "/metrics": "Prometheus text from the raw client, by design",
+    }
+    unclassified = []
+    for route in app.routes:
+        methods = getattr(route, "methods", None) or set()
+        path = getattr(route, "path", "")
+        if "GET" not in methods:
+            continue
+        if path.startswith(WarmingGate.PATHS) or path in exempt:
+            continue
+        unclassified.append(path)
+    assert not unclassified, f"GET routes without a warm-up decision: {unclassified}"
 
 
 def test_app_refresh_in_watch_mode_wakes_only_backoff(make_client, kubeconfig):
