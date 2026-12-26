@@ -654,6 +654,11 @@ class InformerManager:
         with self._subs_lock:
             if len(self._subs) < Subscription.MAX_SUBSCRIPTIONS:
                 self._subs.append(sub)
+            else:
+                # over the cap nobody would ever signal this one, so it is handed
+                # out closed: pop() answers an empty signal at once and a consumer
+                # can drain once and stop, instead of blocking forever
+                sub.close()
         return sub
 
     def _notify(self, kinds: set[str]) -> None:

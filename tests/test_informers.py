@@ -19,7 +19,7 @@ from conftest import JWT_ENV, bearer
 from fake_apiserver import FakeApiServer
 from fakes import FakeJwks
 from fastapi.testclient import TestClient
-from informers import _slim
+from informers import Subscription, _slim
 from k8s import GROUP, KubeClient
 from settings import ConfigError, Settings
 
@@ -648,6 +648,22 @@ def test_subscribe_coalesces_and_is_bounded(make_client, kubeconfig):
     for _ in range(70):
         k.informers.subscribe()
     assert len(k.informers._subs) <= 64
+
+
+def test_subscribe_beyond_the_cap_returns_a_closed_subscription(make_client, kubeconfig):
+    """A subscription over MAX_SUBSCRIPTIONS is never registered, so nobody ever
+    signals it: handing out a live one would block a consumer in pop() forever.
+    It must come back closed, so pop() answers an empty signal at once and the
+    consumer can drain once and stop."""
+    fake = kubeconfig
+    fake.serve(GROUP, "gateways", "v1")
+    fake.serve("discovery.k8s.io", "endpointslices", "v1")
+    k = make_client(start_informers=False)
+    for _ in range(Subscription.MAX_SUBSCRIPTIONS):
+        k.informers.subscribe()
+    over = k.informers.subscribe()
+    assert over.pop(timeout=0.05) == (frozenset(), 0)
+    assert over not in k.informers._subs
 
 
 def test_race_store_equals_truth(make_client, kubeconfig):
