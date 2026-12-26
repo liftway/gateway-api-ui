@@ -114,6 +114,11 @@ or contents of objects in namespaces outside their answer. The guarantees behind
 - Group names — in the allow-list, the write groups and the static map — match ASCII
   case-insensitively and ignore a leading `/`; a token group spelled with a Unicode look-alike
   character does not match a configured name, so it cannot pass a gate or receive namespaces.
+- The per-informer state table in `/api/context` (object counts, error classes) is served only to a
+  user who sees the whole cluster; a limited user gets the connection facts and the warm-up flag.
+- The `503 warming_up` body that read endpoints answer while the cache warms up carries counts only
+  (how many of the resources have a first answer), never resource names or error classes, so it is
+  the same for every user.
 
 Two coarse side channels are inherent to the design and accepted, not hidden: the response time of
 the whole-cluster conflict analysis grows with the cluster, not only with what the user can see, and

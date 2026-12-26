@@ -89,7 +89,10 @@ a statement of intent, not a promise of dates.
   ServiceAccount (see *Per-namespace write scoping* below).
 - **Watch-based live updates**: one informer per resource (a paged LIST, then a WATCH stream) keeps an
   in-process store fresh; reads no longer poll with LISTs. Falls back to the previous TTL behaviour with
-  `CACHE_MODE=ttl`, and to timed lists per resource when the RBAC forbids watching.
+  `CACHE_MODE=ttl`, and to timed lists per resource when the RBAC forbids watching. While the cache
+  warms up, read endpoints and the diagnostics export answer `503 warming_up` instead of showing a
+  half-empty cluster, and per-user decisions made then fail closed and are retried within seconds;
+  a failing informer retries with a growing back-off and keeps serving its last good content.
 
 ## Next
 
