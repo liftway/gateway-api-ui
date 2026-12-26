@@ -404,11 +404,20 @@ def test_poll_mode_reads_exactly_after_a_write(make_client, kubeconfig):
                  [RID_GW]["watch"] == "forbidden", what="poll mode")
         # from now on the watch cache lags: its rv=0 answer stays at this moment
         fake.freeze_watch_cache(GROUP, "gateways")
+        before_exact = fake.counts.get(f"list exact {GROUP}/gateways", 0)
         k.apply_object(gateway("gw1"))
-        # the kicked cycle must run and consume the flag; the next TTL cycle is
-        # at least one cache_ttl away, so the store read below happens before it
-        wait_for(lambda: not k.informers.resources[RID_GW].relist.is_set(),
-                 what="the kicked cycle consumed the flag")
+        # The kicked cycle must re-list EXACTLY (no resourceVersion=0): a
+        # watch-cache read would answer the frozen pre-write snapshot. No single
+        # observation is enough: the write is also injected into the store at
+        # once (so store content can be seen before the cycle runs), and the
+        # exact request is counted at the fake before its answer replaces the
+        # store (and an in-flight rv=0 cycle can revert the injection). Wait for
+        # both together — that state is only reachable once the kicked cycle's
+        # exact answer has landed.
+        wait_for(lambda: fake.counts.get(f"list exact {GROUP}/gateways", 0) > before_exact
+                 and names(k.list_gateway("gateways")) == ["gw0", "gw1"],
+                 what="the kicked exact re-list to land")
+        assert not k.informers.resources[RID_GW].relist.is_set()
         assert names(k.list_gateway("gateways")) == ["gw0", "gw1"]
         # with the freeze lifted, the following TTL cycles keep the write too
         fake.frozen_rv0.pop((GROUP, "gateways"))

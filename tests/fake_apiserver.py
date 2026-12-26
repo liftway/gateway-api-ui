@@ -451,6 +451,16 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(404, _status_body(404, "NotFound", "not served"))
                 return
             items = list(fake.store.get(rid, {}).values())
+            # how the read was served, for tests that reason about exactness:
+            # resourceVersion=0 is a watch-cache read; a read without it is exact.
+            # The discovery probe (limit=1) is neither, and a paged read counts
+            # once per request, not once per logical read.
+            if query.get("resourceVersion", [None])[0] == "0":
+                fake.counts[f"list rv0 {rid[0]}/{rid[1]}"] = \
+                    fake.counts.get(f"list rv0 {rid[0]}/{rid[1]}", 0) + 1
+            elif asked_limit != 1:
+                fake.counts[f"list exact {rid[0]}/{rid[1]}"] = \
+                    fake.counts.get(f"list exact {rid[0]}/{rid[1]}", 0) + 1
             # a `continue` token reads a frozen snapshot, like the real apiserver
             token = query.get("continue", [None])[0]
             if token:
