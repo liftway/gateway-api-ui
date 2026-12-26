@@ -384,6 +384,37 @@ def test_watch_refused_falls_back_to_poll(make_client, kubeconfig):
     assert k.informers.state_of(RID_GW) == "ok"   # reads are healthy, only watch is not
 
 
+def test_poll_mode_reads_exactly_after_a_write(make_client, kubeconfig):
+    """Poll mode must honour the write kick like watch mode: the re-list after a
+    write is an exact read (no resourceVersion=0), because the apiserver's watch
+    cache can lag behind etcd — a watch-cache read would take the freshly written
+    object back out of the store for one TTL. The kick flag is consumed, not left
+    set for ever (issue #20)."""
+    fake = kubeconfig
+    fake.serve(GROUP, "gateways", "v1")
+    fake.watch_allowed[(GROUP, "gateways")] = False
+    fake.put(GROUP, "gateways", gateway("gw0"))
+    k = make_client()
+    try:
+        wait_for(lambda: names(k.list_gateway("gateways")) == ["gw0"], what="first list")
+        wait_for(lambda: {r["resource"]: r for r in k.informers.state_rows()}
+                 [RID_GW]["watch"] == "forbidden", what="poll mode")
+        # from now on the watch cache lags: its rv=0 answer stays at this moment
+        fake.freeze_watch_cache(GROUP, "gateways")
+        k.apply_object(gateway("gw1"))
+        # the kicked cycle must run and consume the flag; the next TTL cycle is
+        # at least one cache_ttl away, so the store read below happens before it
+        wait_for(lambda: not k.informers.resources[RID_GW].relist.is_set(),
+                 what="the kicked cycle consumed the flag")
+        assert names(k.list_gateway("gateways")) == ["gw0", "gw1"]
+        # with the freeze lifted, the following TTL cycles keep the write too
+        fake.frozen_rv0.pop((GROUP, "gateways"))
+        time.sleep(2.5)
+        assert names(k.list_gateway("gateways")) == ["gw0", "gw1"]
+    finally:
+        k.stop_informers()
+
+
 def test_list_forbidden_empty_answer_and_incomplete(make_client, kubeconfig, monkeypatch):
     fake = kubeconfig
     fake.serve(GROUP, "gateways", "v1")

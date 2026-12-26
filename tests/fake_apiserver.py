@@ -102,6 +102,9 @@ class FakeApiServer:
         self.page_status: dict[tuple[str, str], int] = {}
         self.watch_status: dict[tuple[str, str], int] = {}
         self.stream_mode: dict[tuple[str, str], str] = {}
+        # rv=0 lists answer this snapshot (taken at freeze time) instead of the
+        # live store: the watch cache can lag behind etcd, see freeze_watch_cache
+        self.frozen_rv0: dict[tuple[str, str], tuple[str, list[dict]]] = {}
         # exact read (no limit) after a write: answered like any other list
         self.counts: dict[str, int] = {}
         self.watch_opens = 0
@@ -250,6 +253,17 @@ class FakeApiServer:
         """One watch open attempt (called with the lock held)."""
         self.watch_opens += 1
         self.watch_opens_rid[rid] = self.watch_opens_rid.get(rid, 0) + 1
+
+    def freeze_watch_cache(self, group: str, plural: str) -> None:
+        """Serve this resource's resourceVersion=0 LISTs from a snapshot taken now.
+
+        The real apiserver serves rv=0 reads from its watch cache, which can lag
+        behind etcd: a read that goes to the watch cache may miss an object that
+        was just written. The freeze pins that lag deterministically."""
+        rid = (group, plural)
+        with self.lock:
+            self.frozen_rv0[rid] = (str(self.rv),
+                                    list(self.store.get(rid, {}).values()))
 
     def _subscribe(self, rid: tuple[str, str], from_rv: str) -> _Watcher:
         """Register a watcher and replay everything newer than from_rv.
@@ -428,7 +442,13 @@ class _Handler(BaseHTTPRequestHandler):
                     return
                 snap_rv, snap_items = snap
             else:
-                snap_rv, snap_items = str(fake.rv), items
+                frozen = fake.frozen_rv0.get(rid)
+                if frozen is not None and query.get("resourceVersion", [None])[0] == "0":
+                    # the resource's watch cache is frozen: rv=0 reads see the
+                    # state at freeze time, writes after it are not in the answer
+                    snap_rv, snap_items = frozen
+                else:
+                    snap_rv, snap_items = str(fake.rv), items
             try:
                 # no limit in the request: everything at once, like the real
                 # apiserver answers an unpaginated list

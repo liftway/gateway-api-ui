@@ -761,7 +761,16 @@ class InformerManager:
         if version is None and res.spec.shape == "object" and res.absent:
             self._wait_fixed(res, ABSENT_RETRY)
             return
-        items, rv = self._list_pages(res, version, self._read_opts())
+        if res.relist.is_set():
+            res.relist.clear()
+            # exact read: the write must be in the answer (see module docstring).
+            # The watch cache (rv=0) can lag behind etcd — a watch-cache read here
+            # would take the freshly injected write back out of the store for one
+            # TTL, exactly like in watch mode.
+            opts = {"_request_timeout": READ_TIMEOUT}
+        else:
+            opts = self._read_opts()
+        items, rv = self._list_pages(res, version, opts)
         res.replace(items, rv)
         if self.ledger is not None:
             self.ledger.ok(res.spec.rid, CLUSTER_WIDE, version)
