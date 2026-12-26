@@ -222,10 +222,53 @@ def test_http_410_relists_and_store_survives_bounded(make_client, kubeconfig):
     # the store keeps its last good content the whole time
     assert names(k.list_gateway("gateways")) == ["gw0"]
     # the informer re-lists (a 410 means the position is lost) but does not loop:
-    # a fresh list happens per cycle, bounded by the gone-streak back-off
+    # a fresh list happens per cycle, bounded by the failed-cycle streak back-off
     delta = lists_of(fake, RID_GW)
     assert 3 <= delta <= 12, f"re-list count {delta} outside the bounded band"
     assert fake.watch_opens_rid.get((GROUP, "gateways"), 0) >= 2
+
+
+def test_failed_cycle_streak_restarts_after_a_long_lived_cycle():
+    """The back-off counter grows per consecutive failed cycle and starts again when
+    the failing cycle itself lived longer than BACKOFF_MAX: a watch that ran a long
+    time before it broke is a fresh incident, so a third 410 in a month is not a
+    streak (issue #20)."""
+    assert inf.InformerManager._next_streak(0, 5.0) == 1
+    assert inf.InformerManager._next_streak(2, 5.0) == 3
+    assert inf.InformerManager._next_streak(2, inf.BACKOFF_MAX) == 3
+    assert inf.InformerManager._next_streak(2, inf.BACKOFF_MAX + 0.1) == 1
+
+
+def test_stream_breaks_at_once_lists_grow_a_back_off(make_client, kubeconfig):
+    """When the list works and the stream always breaks at once, the cycles must back
+    off progressively. `replace()` zeroes `res.failures` every cycle, so the back-off
+    may not read it: on the old code every cycle re-listed after ~2s, for ever."""
+    fake = kubeconfig
+    fake.serve(GROUP, "gateways", "v1")
+    fake.put(GROUP, "gateways", gateway("gw0"))
+    k = make_client()
+    try:
+        wait_for(lambda: k.informers.state_of(RID_GW) == "ok", what="sync")
+        wait_for(lambda: fake.watch_opens_rid.get((GROUP, "gateways"), 0) >= 1,
+                 what="first watch open")
+        # a write ends the healthy watch; every NEW stream is cut at once, while
+        # the lists keep working — the store keeps its content the whole time
+        fake.stream_mode[(GROUP, "gateways")] = "cut"
+        k.apply_object(gateway("gw1"))
+        # the kicked cycle (exact list + cut stream) and one full failed cycle
+        wait_for(lambda: lists_of(fake, RID_GW) >= 4, what="two broken cycles ran")
+        base = lists_of(fake, RID_GW)
+        # 9s: with a growing back-off exactly one more cycle fits (~4s sleep), the
+        # one after that starts at ~9.6s at the earliest; the ~2s-for-ever bug fits
+        # four
+        time.sleep(9.0)
+        delta = lists_of(fake, RID_GW) - base
+        # each cycle is a probe + a paged list: a healthy back-off fits the
+        # ~4s sleep (one cycle), the ~2s-for-ever bug fits four
+        assert 2 <= delta <= 5, f"list count {delta} in 9s: no growing back-off"
+        assert names(k.list_gateway("gateways")) == ["gw0", "gw1"]
+    finally:
+        k.stop_informers()
 
 
 def test_error_event_410_and_error_event_500(make_client, kubeconfig):

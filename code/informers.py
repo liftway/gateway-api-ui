@@ -667,39 +667,43 @@ class InformerManager:
 
     def _run(self, res: _Resource) -> None:
         mode = "watch"
-        gone_streak = 0
+        streak = 0   # consecutive failed cycles, see _next_streak
         while not self._stop.is_set():
             # A wake that arrived while the last cycle was running was meant for that
             # cycle's work (a kick, a refresh); clear it here so the sleep below only
             # waits for wakes that arrive from now on.
             self._wake[res.spec.rid].clear()
+            cycle_start = time.monotonic()
             delay = 0.0
             try:
                 if mode == "watch":
                     self._sync_watch(res)
                 else:
                     self._sync_poll(res)
-                gone_streak = 0
+                streak = 0
             except _Gone:
                 # normal watch life (compaction) or a vanished CRD: re-list now, but
                 # bound the streak so a broken server cannot cause a tight loop
-                gone_streak += 1
-                if gone_streak >= GONE_STREAK_LIMIT:
+                streak = self._next_streak(streak, time.monotonic() - cycle_start)
+                if streak >= GONE_STREAK_LIMIT:
                     res.note_error("gone")
-                    delay = self._backoff(res)
+                    delay = self._backoff(res, streak)
             except _Retry as exc:
                 res.note_error(exc.cls, exc.status, stream=exc.stream)
                 if self.ledger is not None:
                     self.ledger.fail(res.spec.rid, CLUSTER_WIDE, exc.cls, exc.status)
+                streak = self._next_streak(streak, time.monotonic() - cycle_start)
                 # a refusal gets the slow fixed cadence; everything else backs off
-                delay = (FORBIDDEN_RETRY if exc.cls == "forbidden" else self._backoff(res))
+                delay = (FORBIDDEN_RETRY if exc.cls == "forbidden"
+                         else self._backoff(res, streak))
                 log.warning("informer %s: %s (%s), retrying in %.1fs",
                             res.spec.rid, exc.cls, exc.__cause__ or exc, delay)
             except _WatchForbidden:
                 mode = "poll"   # watch refused but list allowed: today's TTL behaviour
             except Exception as exc:
                 res.note_error("other")
-                delay = self._backoff(res)
+                streak = self._next_streak(streak, time.monotonic() - cycle_start)
+                delay = self._backoff(res, streak)
                 log.warning("informer %s: unexpected %s: %s, retrying in %.1fs",
                             res.spec.rid, type(exc).__name__, exc, delay)
             if res.watch_state == "forbidden":
@@ -707,10 +711,22 @@ class InformerManager:
             if delay:
                 self._sleep(res, delay)
 
-    def _backoff(self, res: _Resource) -> float:
-        with res.lock:
-            n = min(res.failures, 7)
-        return min(BACKOFF_MAX, BACKOFF_BASE * (2 ** n)) * random.uniform(0.8, 1.2)  # noqa: S311 - reconnect jitter, not a secret
+    @staticmethod
+    def _next_streak(streak: int, lived: float) -> int:
+        """The failed-cycle counter that drives the back-off (issue #20). It grows
+        with each failed cycle and starts again when the failing cycle has lived
+        longer than BACKOFF_MAX: a watch that ran a long time before it broke is a
+        fresh incident, so a third 410 in a month does not count as a streak.
+        `res.failures` cannot drive the back-off — replace() zeroes it in every
+        cycle — it only keeps its display meaning in state() and the diagnostics."""
+        if lived > BACKOFF_MAX:
+            return 1
+        return streak + 1
+
+    def _backoff(self, res: _Resource, streak: int) -> float:
+        # the streak counts failed cycles in _run; res.failures is zeroed by every
+        # successful replace() and would hold the stream short all over again
+        return min(BACKOFF_MAX, BACKOFF_BASE * (2 ** min(streak, 7))) * random.uniform(0.8, 1.2)  # noqa: S311 - reconnect jitter, not a secret
 
     def _sleep(self, res: _Resource, delay: float) -> None:
         """A wait that stop(), a refresh, or a write can interrupt."""
@@ -775,7 +791,7 @@ class InformerManager:
     def _watch_loop(self, res: _Resource, version: str | None) -> None:
         """Watch from the store's RV; a clean end (timeoutSeconds) just re-watches.
         A 410 (or a vanished version) must re-list, so it propagates to the outer
-        cycle — where the gone-streak bound keeps a broken server from looping."""
+        cycle — where the failed-cycle streak bound keeps a broken server from looping."""
         while not self._stop.is_set() and not res.relist.is_set():
             timeout_s = self._watch_seconds * random.uniform(0.8, 1.2)  # noqa: S311 - jitter
             try:
