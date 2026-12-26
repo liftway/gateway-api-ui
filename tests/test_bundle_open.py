@@ -436,6 +436,17 @@ def test_bundle_kube_mirrors_the_kubeclient_read_surface():
         assert callable(getattr(BundleKube, name, None)), f"BundleKube lacks {name}"
 
 
+def test_bundle_app_runs_its_lifecycle_without_informers(tmp_path):
+    """A bundle dashboard runs the whole app lifecycle with no informer at all:
+    start-up, /api/context reporting the bundle mode, and the shutdown that asks
+    the client to stop informers it never ran."""
+    opened = open_app(tmp_path)
+    with opened as c:
+        ctx = c.get("/api/context", headers=READER).json()
+        assert ctx["connected"] and ctx["cacheMode"] == "bundle"
+        assert "warming" not in ctx          # no informers, nothing to warm
+
+
 def test_bundle_kube_refuses_writes(tmp_path):
     b = BundleKube(load(tmp_path, export_bytes()))
     with pytest.raises(ValueError, match="diagnostics bundle"):

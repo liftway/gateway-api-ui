@@ -8,6 +8,7 @@ multi-version CRDs — see tests/fake_apiserver.py.
 
 from __future__ import annotations
 
+import copy
 import json
 import threading
 import time
@@ -925,6 +926,125 @@ def test_every_get_route_has_a_warm_up_decision():
             continue
         unclassified.append(path)
     assert not unclassified, f"GET routes without a warm-up decision: {unclassified}"
+
+
+def test_get_routes_never_mutate_or_renew_the_store_handouts(make_client, kubeconfig):
+    """The store hands out its own list objects, and the views memoize work on their
+    identity. A caller that sorted or appended one in place would corrupt the store
+    for every other reader; a handout whose identity changed per request would break
+    every memo (conflicts analysis, topology). The whole GET surface runs here and
+    every handout must come out with the same identity and the same content."""
+    fake = kubeconfig
+    for plural in ("gatewayclasses", "gateways", "httproutes", "grpcroutes"):
+        fake.serve(GROUP, plural, "v1")
+    fake.serve("", "services", "v1")
+    fake.serve("discovery.k8s.io", "endpointslices", "v1")
+    fake.put(GROUP, "gatewayclasses", {"kind": "GatewayClass",
+                                       "metadata": {"name": "ci"}})
+    fake.put(GROUP, "gateways", gateway("gw0"))
+    fake.put(GROUP, "httproutes", {"kind": "HTTPRoute",
+                                   "metadata": {"name": "web0", "namespace": "apps"},
+                                   "spec": {"parentRefs": [{"name": "gw0"}],
+                                            "hostnames": ["a.example"]}})
+    fake.put("", "services", {"kind": "Service",
+                              "metadata": {"name": "svc", "namespace": "apps"}})
+    k = make_client()
+    try:
+        app = create_app(Settings.from_env({"CACHE_MODE": "watch", "AUTH_ENABLED": "false"}),
+                         kube_factory=lambda: k)
+        with TestClient(app) as client:
+            wait_for(lambda: k.informers.ready(), what="warm store")
+            # freeze every handout: a strong reference (an id alone could be reused
+            # by a replacement list) plus a deep copy of its content
+            frozen = {rid: k.informers.snapshot(rid) for rid in k.informers.resources}
+            copies = {rid: copy.deepcopy(lst) for rid, lst in frozen.items()}
+            labels = k.namespace_labels()
+            for path in ("/api/namespaces", "/api/namespaces/all", "/api/services",
+                         "/api/gatewayclasses", "/api/gateways", "/api/routes",
+                         "/api/routes?type=http", "/api/overview", "/api/graph",
+                         "/api/trace?gateway=apps/gw0", "/api/conflicts",
+                         "/api/object?kind=Gateway&namespace=apps&name=gw0",
+                         "/api/metrics/routes", "/api/policies",
+                         "/api/related?kind=Gateway&name=gw0&namespace=apps",
+                         "/api/ai/routes", "/api/providers", "/api/index",
+                         "/api/diagnostics?namespace=apps"):
+                r = client.get(path)
+                assert r.status_code < 500, (path, r.text[:200])
+            for rid, lst in frozen.items():
+                assert k.informers.snapshot(rid) is lst, f"{rid}: handout identity lost"
+                assert lst == copies[rid], f"{rid}: a route mutated the handout"
+            assert k.namespace_labels() is labels, "labels handout identity lost"
+    finally:
+        k.stop_informers()
+
+
+def test_conflicts_analysis_memo_hits_in_watch_mode(make_client, kubeconfig):
+    """The conflicts memo keys on the identity of the handed-out lists. Watch mode
+    hands out the same list per revision, so repeated requests with nothing changed
+    must hit the memo (one analyze), and a store change must be analysed again."""
+    fake = kubeconfig
+    fake.serve(GROUP, "gateways", "v1")
+    fake.serve(GROUP, "httproutes", "v1")
+    fake.serve("discovery.k8s.io", "endpointslices", "v1")
+    fake.put(GROUP, "gateways", gateway("gw0"))
+    fake.put(GROUP, "httproutes", {"kind": "HTTPRoute",
+                                   "metadata": {"name": "web0", "namespace": "apps"}})
+    k = make_client()
+    import conflicts as cf
+    real = cf.analyze
+    calls: list[int] = []
+    cf.analyze = lambda *a, **kw: (calls.append(1), real(*a, **kw))[1]
+    try:
+        app = create_app(Settings.from_env({"CACHE_MODE": "watch", "AUTH_ENABLED": "false"}),
+                         kube_factory=lambda: k)
+        with TestClient(app) as client:
+            wait_for(lambda: k.informers.ready(), what="warm store")
+            client.get("/api/conflicts")
+            client.get("/api/conflicts")
+            assert len(calls) == 1    # same handout identities: the memo hit
+            fake.put(GROUP, "httproutes", {"kind": "HTTPRoute",
+                                           "metadata": {"name": "web1", "namespace": "apps"}})
+            wait_for(lambda: len(k.list_gateway("httproutes")) == 2,
+                     what="the new route in the store")
+            client.get("/api/conflicts")
+            assert len(calls) == 2    # the lists changed identity: analysed again
+    finally:
+        cf.analyze = real
+        k.stop_informers()
+
+
+def test_a_limited_user_learns_no_informer_internals(make_client, kubeconfig, rsa_signer):
+    """A user who may see only some namespaces must not learn the cache's internals:
+    the 503 body carries counts only, /api/context hides the per-resource rows, and
+    /api/refresh works on the raw client without leaking any of it."""
+    fake = kubeconfig
+    for plural in ("gatewayclasses", "gateways", "httproutes"):
+        fake.serve(GROUP, plural, "v1")
+    fake.serve("discovery.k8s.io", "endpointslices", "v1")
+    fake.put(GROUP, "gatewayclasses", {"kind": "GatewayClass",
+                                       "metadata": {"name": "ci"}})
+    fake.put(GROUP, "gateways", gateway("gw0"))
+    fake.put(GROUP, "gateways", gateway("gw-b", ns="team-b"))
+    fake.list_status[(GROUP, "gatewayclasses")] = 500   # one required resource keeps warming
+    k = make_client()
+    try:
+        app = create_app(Settings.from_env(
+            {**JWT_ENV, "AUTH_ALLOWED_GROUPS": "readers", "AUTH_VISIBILITY": "static",
+             "AUTH_VISIBILITY_STATIC_GROUPS": json.dumps({"/readers": ["apps"]})}),
+            kube_factory=lambda: k, jwks_fetcher=FakeJwks(rsa_signer))
+        with TestClient(app) as client:
+            h = bearer(rsa_signer.token({"sub": "alice", "groups": ["readers"]}))
+            wait_for(lambda: client.get("/api/gateways", headers=h).status_code == 503,
+                     what="the warm-up gate for a limited user")
+            body = client.get("/api/gateways", headers=h).json()
+            assert set(body) <= {"detail", "code", "syncedResources", "totalResources"}
+            ctx = client.get("/api/context", headers=h).json()
+            assert "informers" not in ctx and ctx["cacheMode"] == "watch"
+            r = client.post("/api/refresh", headers=h)
+            assert r.status_code == 200
+            assert set(r.json()) <= {"status", "invalidated"}
+    finally:
+        k.stop_informers()
 
 
 def test_app_refresh_in_watch_mode_wakes_only_backoff(make_client, kubeconfig):
