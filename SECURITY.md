@@ -59,6 +59,11 @@ before it also did. It grants no new API access — the ClusterRole already allo
 `watch` — and it never reads Secrets. The metrics endpoint reads only this in-process state; a
 scrape does not call the Kubernetes API.
 
+Kubernetes does not end a watch that is already open when a role is taken away. When the dashboard's
+ServiceAccount loses a read, objects of that kind therefore stay visible until its watch is opened
+again, at most six minutes later; then they are removed. Restart the pod to make it effective at once.
+This concerns the ServiceAccount only: what a signed-in user may see is decided per user, as above.
+
 ### Diagnostics bundles
 
 The diagnostics bundle (`GET /api/diagnostics?namespace=…` or `?gateway=namespace/name`) is made to
