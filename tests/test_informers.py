@@ -626,8 +626,16 @@ def test_subscribe_coalesces_and_is_bounded(make_client, kubeconfig):
     k = make_client(start_informers=False)
     sub = k.informers.subscribe()
     k.informers.start()
-    # the first sync notifies the kinds that changed
+    # the first sync notifies the kinds that changed. Every resource notifies on
+    # its own first sync, not all in one instant, so keep draining until the
+    # gateway resource is among the kinds (a resource that never syncs still
+    # fails the assertion through the pop timeout).
     kinds, count = sub.pop(timeout=10.0)
+    while RID_GW not in kinds:
+        more = sub.pop(timeout=10.0)
+        if more is None:
+            break
+        kinds, count = kinds | more[0], count + more[1]
     assert RID_GW in kinds and count >= 1
     # three quick changes arrive as one signal, with the coalesced count.
     # Wait until every informer is past its first sync: a subscription created
