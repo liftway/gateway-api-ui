@@ -52,6 +52,8 @@ spec:
             - name: METRICS_PORT
               value: {{ .Values.metrics.port | quote }}
             {{- end }}
+            - name: CACHE_MODE
+              value: {{ .Values.config.cacheMode | default "watch" | quote }}
             - name: CACHE_TTL_SECONDS
               value: {{ .Values.config.cacheTtlSeconds | quote }}
             - name: CERT_EXPIRY_WARN_DAYS

@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import auth
 import bundle
@@ -266,6 +267,16 @@ def create_app(settings: Settings | None = None,
     docs = settings.api_docs_enabled
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        if settings.cache_mode == "watch":
+            # start the informers now, not on the first request: /readyz must be able to
+            # report the warm-up truthfully, and a pod with no traffic must still warm.
+            # A cluster that is not reachable yet does not stop the app: the informers
+            # keep retrying with back-off and connect when it appears.
+            try:
+                raw_kube()
+            except Exception:  # logged in raw_kube(); the app stays up
+                log.warning("starting without a reachable cluster; the cache will keep "
+                            "trying to connect in the background")
         server = None
         if settings.metrics_port:
             server = metrics_server.MetricsServer(settings.metrics_port)
@@ -275,6 +286,9 @@ def create_app(settings: Settings | None = None,
         try:
             yield
         finally:
+            # a bundle and a client in ttl mode run no informers
+            if getattr(holder["kube"], "informers", None) is not None:
+                holder["kube"].stop_informers()
             if server:
                 server.stop()
 
@@ -284,17 +298,24 @@ def create_app(settings: Settings | None = None,
                   openapi_url="/api/openapi.json" if docs else None)
     app.state.settings = settings
 
+    # ----- kube client (created lazily so the app starts without a cluster) -----
+    # Defined before the middleware block: the warming gate reads this holder.
+    holder: dict = {"kube": None}
+
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError):
         return JSONResponse(status_code=exc.status_code,
                             content={"detail": exc.detail, "code": exc.code, **exc.extra})
 
     # Middleware order: the LAST one added is the OUTERMOST.
-    # request -> request id -> security headers -> allowed hosts -> metrics -> guard -> router
+    # request -> request id -> security headers -> allowed hosts -> metrics -> guard -> warming -> router
     # The request id is outermost so that every response, including the guard's 403/401
     # and the 500 fallback of the security-headers layer, carries X-Request-Id.
     # Every decision below uses the ASGI scope path (never a URL rebuilt from the Host
     # or X-Forwarded-Host headers), so a forged Host cannot change what is authorized.
+    # The warming gate is the innermost layer: authentication and authorization are
+    # decided first, and only an authorized caller learns whether the cache is warm.
+    app.add_middleware(WarmingGate, holder=holder)
     app.add_middleware(GuardMiddleware, settings=settings, authenticator=authn)
     app.add_middleware(metrics.MetricsMiddleware)
     if settings.allowed_hosts:
@@ -302,13 +323,11 @@ def create_app(settings: Settings | None = None,
     app.add_middleware(security.SecurityHeadersMiddleware, csp=settings.csp)
     app.add_middleware(security.RequestIdMiddleware)
 
-    # ----- kube client (created lazily so the app starts without a cluster) -----
-    holder: dict = {"kube": None}
     # In bundle mode the bundle is the only source: the factory answers from the opened
     # file and KubeClient (kubeconfig or in-cluster load) is never constructed, even
     # when a caller passed a factory - a bundle is read with no cluster, ever.
     factory = (lambda: bundle_source.BundleKube(bundle_data)) if bundle_data is not None else (
-        kube_factory or (lambda: KubeClient(cache_ttl=settings.cache_ttl)))
+        kube_factory or (lambda: KubeClient(cache_ttl=settings.cache_ttl, cache_mode=settings.cache_mode)))
 
     def raw_kube() -> KubeClient:
         if holder["kube"] is None:
@@ -326,12 +345,25 @@ def create_app(settings: Settings | None = None,
     resolver = None
     reviewer = None
     if settings.visibility.per_user:
+        def _warming(rids: list[str]) -> bool:
+            """True while any of these informed resources has no first answer. An empty
+            store then means "unknown", not "no objects" — a decision built from it
+            would be cached as a complete "nothing" for a whole cache window."""
+            k = raw_kube()
+            informers = getattr(k, "informers", None)
+            return (informers is not None
+                    and any(informers.state_of(rid) == "warming" for rid in rids))
+
         def _candidates() -> tuple[str, ...] | None:
             """Namespaces that hold dashboard objects: the set access-review mode reviews
-            one by one. None when the underlying lists fail, so the decision fails closed."""
+            one by one. None when the underlying lists fail or have no first answer yet,
+            so the decision fails closed."""
+            kinds = ("gateways", *ROUTE_KINDS.values())
             try:
+                if _warming([resource_id(GROUP, p) for p in kinds]):
+                    return None
                 k = raw_kube()
-                lists = [k.list_gateway(p) for p in ("gateways", *ROUTE_KINDS.values())]
+                lists = [k.list_gateway(p) for p in kinds]
             except Exception:
                 return None
             return tuple(sorted({ns for lst in lists for o in lst
@@ -340,7 +372,8 @@ def create_app(settings: Settings | None = None,
         sources = visibility.Sources(
             candidates=_candidates,
             namespace_labels=lambda: raw_kube().namespace_labels(),
-            namespace_names=lambda: tuple(raw_kube().list_namespaces()))
+            namespace_names=lambda: (None if _warming([resource_id("", "namespaces")])
+                                     else tuple(raw_kube().list_namespaces())))
         if settings.visibility.mode == visibility.VISIBILITY_ACCESS_REVIEW:
             def reviewer(spec: dict) -> bool:
                 return raw_kube().create_subject_access_review(spec)
@@ -418,6 +451,18 @@ def create_app(settings: Settings | None = None,
                 view["visibleNamespaces"] = sorted(d.namespaces)
         return view
 
+    @app.get("/readyz", response_class=PlainTextResponse)
+    def readyz():
+        """Readiness for the chart's probe: 200 once every required resource has had a
+        first answer from the informers. No auth, no detail (probe endpoints answer
+        infrastructure, not people). ttl mode has no warm-up and is always ready."""
+        k = holder["kube"]   # never create the client from a probe
+        if k is None or getattr(k, "informers", None) is None:
+            return PlainTextResponse("ok")
+        if k.informers.ready():
+            return PlainTextResponse("ok")
+        return PlainTextResponse("warming", status_code=503)
+
     @app.get("/api/context")
     def context():
         try:
@@ -432,6 +477,9 @@ def create_app(settings: Settings | None = None,
             "inCluster": k.in_cluster,
             "context": k.context_name,
             "serverVersion": k.server_version(),
+            # how listings are served ("ttl", "watch", "bundle"): the SPA shows it
+            # and the warm-up behaviour follows from it
+            "cacheMode": k.cache_mode,
             # Effective write state (WRITE_ENABLED and its authentication gate),
             # not merely what the environment asked for.
             "readOnly": not settings.write_effective,
@@ -447,6 +495,12 @@ def create_app(settings: Settings | None = None,
                 "redacted": m.get("redacted"),
                 "skipped": len(bundle_data.skipped),
             }
+        informers = getattr(raw_kube(), "informers", None)
+        if informers is not None:
+            # warm-up state (None once warm) and the short per-informer state table
+            out["warming"] = informers.warming()
+            if not limited():     # the counts and times cover the whole cluster
+                out["informers"] = informers.state_rows()
         return out
 
     # ---------------------------------------------------------------------
@@ -1077,7 +1131,7 @@ def create_app(settings: Settings | None = None,
                 audit(request, "apply" + suffix, kind, ns, name, "error:invalid")
                 raise ApiError(400, str(exc), "invalid_manifest", applied=results) from exc
             except WriteTimeout as exc:
-                kube().invalidate()  # "check the object" must not show the state of before
+                kube().refresh_kind(kind)  # "check the object" must not show the state of before
                 if dry_run:
                     # a dry run cannot change the cluster, so the result is never unknown
                     audit(request, "apply" + suffix, kind, ns, name, "error:timeout")
@@ -1124,7 +1178,7 @@ def create_app(settings: Settings | None = None,
             audit(request, "delete", kind, namespace, name, "error:invalid")
             raise ApiError(400, str(exc), "invalid_request") from exc
         except WriteTimeout as exc:
-            kube().invalidate()
+            kube().refresh_kind(kind)
             audit(request, "delete", kind, namespace, name, "unknown:timeout")
             log.warning("delete of %s %s/%s timed out; whether it was removed is unknown "
                         "(request id %s)", kind, namespace, name,
@@ -1455,7 +1509,16 @@ def create_app(settings: Settings | None = None,
             if due:
                 refresh_state["last"] = now
         if due:
-            kube().invalidate()
+            # raw_kube: the scoped client of a limited user does not offer the informers
+            informers = getattr(raw_kube(), "informers", None)
+            if informers is not None:
+                # watch mode: nothing to invalidate — the watches already carry every
+                # change. A refresh only ends an ongoing back-off early, so a resource
+                # that failed (RBAC fixed, cluster back) recovers at once. Bounded by
+                # the same rate limit as the invalidation.
+                informers.wake_backoff()
+            else:
+                raw_kube().invalidate()
         p = principal_of(request)
         if resolver is not None and p.authenticated:
             with refresh_lock:
@@ -1477,6 +1540,56 @@ def create_app(settings: Settings | None = None,
 
     app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
     return app
+
+
+class WarmingGate:
+    """503 `warming_up` on the data routes until the informers know every required resource.
+
+    Watch cache mode only: ttl mode has no warm-up and passes everything through. The gate
+    sits INSIDE the guard (see the middleware order above), so an unauthorized caller gets
+    the guard's answer, never the cache's state. It answers from the live informer state,
+    with `Retry-After`, and does not create the kube client itself.
+    """
+
+    # The data routes that read the store (prefixes; /api/namespaces covers /all too).
+    # Meta routes (/api/health, /api/me, /api/context, /api/diagnostics, /api/capabilities)
+    # answer from other sources and stay up during warm-up. /api/diagnostics is one of
+    # those meta routes, but its export form (?namespace=/?gateway=) builds a bundle
+    # from the store, so it warms with the data routes (see EXPORT_PARAMS).
+    PATHS = ("/api/namespaces", "/api/services", "/api/gatewayclasses", "/api/gateways",
+             "/api/routes", "/api/overview", "/api/graph", "/api/trace", "/api/conflicts",
+             "/api/object", "/api/metrics/", "/api/policies", "/api/related",
+             "/api/ai/routes", "/api/providers", "/api/index")
+
+    # The query parameters that turn GET /api/diagnostics into a store-reading export.
+    EXPORT_PARAMS = ("namespace", "gateway")
+
+    def _is_export(self, scope) -> bool:
+        """True for GET /api/diagnostics with an export scope in the query string."""
+        if scope.get("path") != "/api/diagnostics":
+            return False
+        query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+        return any(p in query for p in self.EXPORT_PARAMS)
+
+    def __init__(self, app, holder: dict, retry_after: int = 2) -> None:
+        self.app = app
+        self.holder = holder
+        self.retry_after = retry_after
+
+    async def __call__(self, scope, receive, send):
+        if (scope["type"] == "http" and scope.get("method") == "GET"
+                and (scope.get("path", "").startswith(self.PATHS)
+                     or self._is_export(scope))):
+            k = self.holder.get("kube")
+            informers = getattr(k, "informers", None) if k is not None else None
+            body = informers.warming() if informers is not None else None
+            if body is not None:
+                resp = JSONResponse(status_code=503, content=body,
+                                    headers={"Retry-After": str(self.retry_after)})
+                await resp(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
 
 class GuardMiddleware:
     """Cross-site check, authentication and group authorization for /api/*.

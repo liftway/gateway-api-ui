@@ -34,9 +34,25 @@ All notable changes to this project are documented here. The format follows
   route against a cluster of 300 namespaces, 200 Gateways, 5,000 routes with 3 rules each, 5,000
   Services and 2,000 policies, first call and cached call, and with ten concurrent browsers rotating
   50 limited users in every visibility mode. Run it with `python benchmarks/bench_api.py`.
+- Watch-mode cache (default): one informer per resource keeps the objects fresh with a paged LIST
+  followed by a WATCH stream, and reads are answered from an in-process store. The apiserver sees
+  one open watch per resource instead of a LIST per page load. Watches that fall behind are repaired
+  with a fresh list; failures retry with a bounded back-off and the store keeps its last good content.
+  The page says since when it shows the last known state (`staleSince` in the API). When the cluster
+  takes a read right away, the objects of that kind disappear at once.
+  Until the required resources have had their first answer, read endpoints answer `503 warming_up`
+  with a `Retry-After` header, and `/readyz` gates the chart's readiness probe. `/api/context` shows
+  the per-informer state and `gateway_api_ui_informer_*` metrics report synced state, object counts,
+  watch restarts and the last sync.
+- `CACHE_MODE` (`config.cacheMode` in the chart): `watch` (default) or `ttl` — the previous
+  LIST-plus-TTL behaviour, unchanged. Any other value stops the app from starting.
+- `/api/context` names how listings are served as `cacheMode` (`watch`, `ttl`, or `bundle` when a
+  diagnostics bundle is open).
 
 ### Changed
 
+- The chart's readiness probe uses `/readyz` (503 while the cache is warming) instead of `/healthz`;
+  `/readyz` needs no authentication, like `/healthz`.
 - The per-user visibility decision is computed once per request instead of once per object ask. On a
   large cluster a single graph request asked for the same user's decision thousands of times (once
   per `backendRef`); every ask re-mapped the token claims and re-took the resolver lock.
@@ -51,6 +67,28 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A decision on which namespaces a user may see, made while the cache was still warming up, read the
+  empty store as a definitive answer and was cached as a complete "no namespaces" for a whole cache
+  window: whoever signed in during warm-up saw nothing for up to a minute even after the data
+  arrived. A decision without a first answer is now cached as incomplete and retried within seconds
+  (issue #20).
+- While an informer re-listed its resource (after a watch fell behind, or on its periodic repair),
+  reads answered `503 warming_up` although the store still held the resource's last good content.
+  A resource keeps its served state across a re-list; only a resource with no answer yet, or one
+  that is gone, reads as warming (issue #20).
+- A watch stream that kept breaking retried with the same short pause every time, because each new
+  stream reset the failure count. The back-off now grows per failed cycle up to its one-minute
+  ceiling and starts again only when a cycle has lived longer than that (issue #20).
+- In poll fallback a read made right after a write could return the state from before the write for
+  one cache TTL, because the list after a write was served from the apiserver's watch cache and the
+  "read exactly once" flag was never consumed. Poll reads now read exactly after a write, like the
+  other modes (issue #20).
+- `GET /api/diagnostics?namespace=…` or `?gateway=…` exported a bundle that silently lacked objects
+  while the cache was warming up. The export form now answers `503 warming_up` like the data routes;
+  the plain form, which only reports, stays up (issue #20).
+- A `Subscription` taken beyond the internal limit was returned live but was never told anything, so
+  a consumer would have waited forever; it now comes back closed, and `pop()` answers an empty
+  signal at once.
 - A redacted export keeps the label key `kubernetes.io/metadata.name` whole. The redactor kept the
   domain `kubernetes.io` but then replaced `metadata.name` behind the slash with a host placeholder,
   which broke label selectors and namespace allow-lists in the exported objects.

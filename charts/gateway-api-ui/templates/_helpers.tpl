@@ -120,6 +120,9 @@ Fail the render for unsafe or inconsistent combinations.
 {{- if or (not (regexMatch "^[0-9]+$" $days)) (lt (int $days) 1) (gt (int $days) 3650) -}}
 {{- fail (printf "config.certExpiryWarnDays must be a whole number of days from 1 to 3650, got %q" $days) -}}
 {{- end -}}
+{{- if not (has (.Values.config.cacheMode | default "watch") (list "watch" "ttl")) -}}
+{{- fail (printf "config.cacheMode must be 'watch' or 'ttl', got %q" (toString .Values.config.cacheMode)) -}}
+{{- end -}}
 {{- if and .Values.write.enabled (not .Values.auth.enabled) (not .Values.write.allowUnauthenticated) -}}
 {{- fail "write.enabled=true requires auth.enabled=true. Without authentication anyone who can reach the Service could modify Gateway API objects. Set write.allowUnauthenticated=true only for a throw-away cluster." -}}
 {{- end -}}

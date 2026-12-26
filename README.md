@@ -314,7 +314,8 @@ as values (right-hand column of each table).
 |---|---|---|---|
 | `KUBE_CONTEXT` | current context | | kubeconfig context (local mode only) |
 | `KUBECONFIG` | `~/.kube/config` | | kubeconfig path (local mode only) |
-| `CACHE_TTL_SECONDS` | `5` | `config.cacheTtlSeconds` | server-side cache TTL for apiserver reads (the LISTs are served from the apiserver watch cache, so data can trail the cluster by a moment on top of this) |
+| `CACHE_MODE` | `watch` | `config.cacheMode` | how reads are cached: `watch` keeps one informer (a paged LIST, then a WATCH stream) per resource and answers reads from an in-process store; `ttl` makes plain LISTs cached for `CACHE_TTL_SECONDS`, exactly the behaviour of earlier releases. Any other value stops the app from starting. See [Cache and freshness](#cache-and-freshness) |
+| `CACHE_TTL_SECONDS` | `5` | `config.cacheTtlSeconds` | server-side cache TTL for apiserver reads in `ttl` mode (the LISTs are served from the apiserver watch cache, so data can trail the cluster by a moment on top of this). Not used in `watch` mode |
 | `CERT_EXPIRY_WARN_DAYS` | `21` | `config.certExpiryWarnDays` | a listener certificate that expires within this many days is a warning in Problems. Whole days, 1 to 3650; any other value stops the app from starting, so a typo cannot turn the warning off. See [Listener certificates](#listener-certificates) |
 | `CLUSTER_NAME` | `in-cluster` | `config.clusterName` | label shown in the UI when running in a pod |
 | `LOG_LEVEL` | `INFO` | `config.logLevel` | log verbosity |
@@ -414,10 +415,30 @@ for your cluster, restrict who can reach the dashboard with `AUTH_ALLOWED_GROUPS
 user only their own namespaces with `AUTH_VISIBILITY` (see
 [Per-user namespace visibility](#per-user-namespace-visibility)).
 
-Reads are LISTs served from the apiserver's watch cache (`resourceVersion=0`), so what is shown can
-trail the cluster by a moment in addition to the cache TTL. Writes, and the read made before a
-replace, go to the apiserver directly and are exact. For 10 seconds after a write made through the
-dashboard, or after **Refresh**, reads skip the watch cache as well, so the change is visible at once.
+### Cache and freshness
+
+In the default `watch` cache mode every resource is kept fresh by one informer: a paged LIST once,
+then a WATCH stream from that list's position. Reads are answered from an in-process store, so the
+apiserver sees one open watch per resource instead of a LIST per page load, and what is shown trails
+the cluster by at most the stream (usually well under a second). A watch that falls behind (HTTP 410)
+is repaired with a fresh LIST; other failures retry with a back-off that grows to about half a
+minute, and the store keeps its last good content while the informer recovers. The page then says since
+when it shows the last known state, and `incomplete` in the API answers carries it as `staleSince`. Optional CRDs that the cluster
+does not have (or that are installed later) are detected by version discovery and never block the app.
+Writes, and the read made before a replace, go to the apiserver directly and are exact.
+
+In `ttl` mode there are no informers: reads are LISTs cached for `CACHE_TTL_SECONDS`, exactly the
+behaviour of earlier releases. For 10 seconds after a write made through the dashboard, or after
+**Refresh**, reads skip the watch cache as well, so the change is visible at once.
+
+Until every required resource has had its first answer, read endpoints answer `503` with
+`{"code": "warming_up"}` and a `Retry-After` header; `/readyz` answers `503` for the kubelet probe.
+The export form of `/api/diagnostics` (`?namespace=`/`?gateway=`) warms with the data routes, so a
+bundle exported during warm-up is refused instead of silently lacking objects; the plain form, which
+only reports, stays up. A per-user visibility decision made during warm-up counts as incomplete and
+is retried within seconds, so nobody who signs in during warm-up is pinned to "no namespaces" for a
+whole cache window. `/api/context` names the serving mode as `cacheMode` and shows the warm-up state
+and a per-informer state table (the table only to users who see the whole cluster).
 
 Diagnostics is read-only and follows the same rule as every other read: anyone who may use the dashboard
 may open it, including a user without write rights. It shows which API groups and resources the
@@ -683,7 +704,8 @@ deployment needs something different.
   is empty). A signed-in user who is not allowed still gets the list, so the UI can say which groups
   grant access.
 - `kind`, `name`, `namespace` and metrics `keys` parameters are validated against Kubernetes naming rules.
-- `/api/refresh` invalidates the cache at most once per second.
+- `/api/refresh` acts at most once per second: it invalidates the cache (`ttl` mode) or wakes a
+  failing informer's back-off (`watch` mode; a healthy informer is not interrupted).
 - The request tester validates every input (see its limits) and never sends traffic. Regular expressions
   from route objects are run in a short-lived child process with time, CPU and count limits, so a
   catastrophic pattern cannot stall the server.
@@ -741,6 +763,10 @@ read from the cached client at scrape time:
 | `gatewayapi_listener_certificate_expiry_seconds` | `namespace`, `gateway`, `listener`, `secret` | seconds until the cert-manager Certificate behind a listener's `certificateRef` expires (`notAfter`), negative once expired. Only for certificates that were found: a listener whose certificate is unknown has no series |
 | `gatewayapi_resource_readable` | `resource` | 1 if the latest LIST of the resource succeeded (or its CRD is absent), 0 if it failed. `resource` is `<api group>/<plural>`, with `core` for the core group |
 | `gatewayapi_list_failures_total` | `resource`, `class` | failed LISTs since the process started, by error class: `forbidden`, `unauthorized`, `server_error`, `timeout`, `rate_limited`, `connection`, `tls`, `client_error`, `other` |
+| `gateway_api_ui_informer_synced` | `resource` | watch mode only: 1 once the resource has a first definitive answer, 0 while it is still warming |
+| `gateway_api_ui_informer_objects` | `resource` | watch mode only: objects currently held in the store for the resource |
+| `gateway_api_ui_informer_restarts_total` | `resource` | watch mode only: watch streams re-opened after a failure (a silent or broken stream), not counting normal re-watches |
+| `gateway_api_ui_informer_last_sync_seconds` | `resource` | watch mode only: seconds since the store was last replaced from a full list. A scrape reads only in-process state and never calls the apiserver |
 | `gatewayapi_ui_http_requests_total` | `method`, `path`, `status` | requests; `path` is the route template or `other` |
 | `gatewayapi_ui_http_request_duration_seconds` | `method`, `path` | request latency |
 
@@ -775,7 +801,7 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 | Endpoint | Returns |
 |---|---|
 | `GET /api/me` | identity, `allowed`, `canWrite`, logout path; `allowedGroups` is empty for callers who are not signed in; with per-user visibility also `visibilityMode` and `visibleNamespaces` (null = whole cluster) |
-| `GET /api/context` | connection mode, context, Kubernetes version, effective write state; with `BUNDLE_FILE` set, `bundle` (scope, exportedAt, dashboardVersion, redacted, skipped count) and `metricsEnabled: false` |
+| `GET /api/context` | connection mode, context, Kubernetes version, effective write state, `cacheMode` (`watch`, `ttl` or `bundle`); in watch mode also `warming` (null once warm) and, for a user who sees the whole cluster, `informers`, the state of each resource (`resource`, `synced`, `objects`, `restarts`, `lastEvent`, `lastSync`, `lastError`, `watch`); with `BUNDLE_FILE` set, `bundle` (scope, exportedAt, dashboardVersion, redacted, skipped count) and `metricsEnabled: false` |
 | `GET /api/overview`, `/api/graph` | overview and topology (optional `namespace`) |
 | `GET /api/routes`, `/api/gateways`, `/api/gatewayclasses`, `/api/policies` | filterable, sortable lists, see below |
 | `GET /api/gateways` (certificates) | each listener that terminates TLS carries `certificates`, one entry per `certificateRef`: `state`, `health`, `issues`, `secret`, `certificate`, `names`, `issuer`, `notBefore`, `notAfter`, `secondsLeft`, `daysLeft`, `ready`, `covered` and a `message`. The Gateway carries `certHealth` and `certExpiry` (the nearest expiry, or why it is unknown). Additive: the Gateway's `health` is unchanged |
@@ -783,12 +809,12 @@ JSON endpoints under `/api/*`, used by the single-page app. They are not a stabl
 | `GET /api/capabilities` | what the cluster serves: `bundle` (installed Gateway API version and channel, read from the CRD annotations; `null` when the CRDs cannot be read), `upstreamRelease` (the release the `channel` field refers to, currently v1.7.0), and per kind `version` (first served version found by probing, `null` when the CRD is missing or unreadable), `servedVersions` and `installedChannel` (from the CRD; `null` when unreadable), `channel` (`standard` for Gateway API kinds in the upstream release, `implementation` for Envoy Gateway / AI Gateway kinds); plus each GatewayClass's `supportedFeatures` |
 | `GET /api/related?kind=&name=&namespace=` | neighbours with health. A backend carries a `note` when its state is "Service not found" (health `error`) or "Services could not be listed" (health `unknown`) |
 | `GET /api/diagnostics` | per resource the dashboard lists: `state` (`ok`, `absent`, `forbidden`, `error`, `unknown`), `version` (served version, `null` if absent), `listAllowed` (`true`, `false`, or `null` when unknown), `lastSuccess`, `lastError` (`class`, HTTP `status`, time), `failingScopes`, and for a forbidden resource `rule` / `ruleYaml`; plus `summary` and `missingRulesYaml`, the rules to add to the ClusterRole. Probes with a one-item read, cached for `CACHE_TTL_SECONDS`. Same access as the other read endpoints |
-| `GET /api/diagnostics?namespace=&redact=` | a diagnostics bundle for one namespace (or `?gateway=namespace/name` for one gateway) as one downloadable ZIP, see [Diagnostics bundles](#diagnostics-bundles). Exactly one of `namespace` and `gateway` is required; `redact` defaults to `true`. A scope that does not fit the limits is refused with `413` and a sentence that says how to narrow it. Exports are audit-logged like writes. Without `namespace` or `gateway` the endpoint returns the access ledger below. In bundle mode every export request is refused with `400` (`code: bundle_read_only`) and the ledger answers from the export moment |
+| `GET /api/diagnostics?namespace=&redact=` | a diagnostics bundle for one namespace (or `?gateway=namespace/name` for one gateway) as one downloadable ZIP, see [Diagnostics bundles](#diagnostics-bundles). Exactly one of `namespace` and `gateway` is required; `redact` defaults to `true`. A scope that does not fit the limits is refused with `413` and a sentence that says how to narrow it. Exports are audit-logged like writes. Without `namespace` or `gateway` the endpoint returns the access ledger below. In watch mode the export form answers `503 warming_up` like the data routes until the cache is warm. In bundle mode every export request is refused with `400` (`code: bundle_read_only`) and the ledger answers from the export moment |
 | `GET /api/trace?host=&path=&method=&scheme=&port=&header=Name:Value` | the request tester: every Gateway, listener and route considered with its verdict and reason, the winning rule, its backends (weight, share, ready endpoints) and the policies in effect, see below |
 | `GET /api/conflicts?namespace=&type=` | conflicting and shadowed routes and overlapping listeners (findings with both objects, a stable `id` and the winner), see below. The same findings are folded into `/api/overview` (`problems`, `conflicts`), `/api/routes` (a `conflicts` count per route) and `/api/object` (`conflicts` for routes and Gateways) |
 | `GET /api/metrics/routes`, `/api/metrics/route`, `/api/metrics/check` | Prometheus-backed route metrics and diagnostics |
 | `POST /api/apply`, `DELETE /api/object` | write mode only. `POST /api/apply?dryRun=true` has the apiserver validate the manifest (server-side dry run) and changes nothing; it needs the same authorization and is audit-logged with a `(dry-run)` verb suffix |
-| `POST /api/refresh` | drop the server-side cache (rate limited) |
+| `POST /api/refresh` | drop the server-side cache (rate limited). In watch mode there is nothing to drop: it only interrupts a failing informer's back-off so the next try happens now; healthy informers are left alone |
 
 Views built from lists carry `incomplete`: a list of `{resource, label, class, status}` for everything they
 read whose latest LIST failed (empty when all is well). `/api/overview`, `/api/graph`, the list endpoints,

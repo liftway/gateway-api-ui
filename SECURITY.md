@@ -53,6 +53,17 @@ decision is memoised only for the duration of the request that asked for it (its
 and is keyed to that request's principal, so it is never served to another request or another user;
 `POST /api/refresh` drops it together with the resolver's cache.
 
+The default watch-mode cache changes where the listed objects live: one informer per resource (a
+paged LIST, then a WATCH stream) keeps them in the dashboard process's memory, as the TTL cache
+before it also did. It grants no new API access — the ClusterRole already allowed `list` and
+`watch` — and it never reads Secrets. The metrics endpoint reads only this in-process state; a
+scrape does not call the Kubernetes API.
+
+Kubernetes does not end a watch that is already open when a role is taken away. When the dashboard's
+ServiceAccount loses a read, objects of that kind therefore stay visible until its watch is opened
+again, at most six minutes later; then they are removed. Restart the pod to make it effective at once.
+This concerns the ServiceAccount only: what a signed-in user may see is decided per user, as above.
+
 ### Diagnostics bundles
 
 The diagnostics bundle (`GET /api/diagnostics?namespace=…` or `?gateway=namespace/name`) is made to
@@ -108,6 +119,11 @@ or contents of objects in namespaces outside their answer. The guarantees behind
 - Group names — in the allow-list, the write groups and the static map — match ASCII
   case-insensitively and ignore a leading `/`; a token group spelled with a Unicode look-alike
   character does not match a configured name, so it cannot pass a gate or receive namespaces.
+- The per-informer state table in `/api/context` (object counts, error classes) is served only to a
+  user who sees the whole cluster; a limited user gets the connection facts and the warm-up flag.
+- The `503 warming_up` body that read endpoints answer while the cache warms up carries counts only
+  (how many of the resources have a first answer), never resource names or error classes, so it is
+  the same for every user.
 
 Two coarse side channels are inherent to the design and accepted, not hidden: the response time of
 the whole-cluster conflict analysis grows with the cluster, not only with what the user can see, and

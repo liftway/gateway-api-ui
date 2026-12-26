@@ -120,6 +120,8 @@ EXPECTED_DIFFS = """
 6. every answer: the export strips server bookkeeping the dashboard never renders
    (uid; SECURITY.md names the fields), so it is dropped on both sides before
    comparing.
+7. /api/context: `cacheMode` names how the listing is served ("ttl" live, "bundle"
+   in an export) and is dropped on both sides before comparing.
 """
 
 
@@ -135,6 +137,9 @@ def _drop_bookkeeping(node):
 def normalize(path: str, body, side: str):
     """Apply EXPECTED_DIFFS: put each side into the shape the comparison allows."""
     body = _drop_bookkeeping(body)
+    if path == "/api/context":
+        # the two sides run different cache modes by design (diff 7); compared without it
+        body = {k: v for k, v in body.items() if k != "cacheMode"}
     if path == "/api/context" and side == "bundle":                       # 1
         body = {**body, "context": "fake"}
         body.pop("bundle", None)
@@ -422,11 +427,24 @@ def test_bundle_kube_mirrors_the_kubeclient_read_surface():
     kube_public = {m for m, f in vars(KubeClient).items()
                    if not m.startswith("_") and callable(f)}
     # create_subject_access_review: per-user visibility, which a bundle refuses to start with
+    # refresh_kind/stop_informers: the informer machinery, harmless no-ops on a bundle
     assert kube_public == READ_METHODS | {"probe_access", "probe_version", "create_subject_access_review",
-                                          "apply_object", "delete_object"}, \
+                                          "apply_object", "delete_object",
+                                          "refresh_kind", "stop_informers"}, \
         "KubeClient's surface changed; update BundleKube"
     for name in READ_METHODS | {"apply_object", "delete_object"}:
         assert callable(getattr(BundleKube, name, None)), f"BundleKube lacks {name}"
+
+
+def test_bundle_app_runs_its_lifecycle_without_informers(tmp_path):
+    """A bundle dashboard runs the whole app lifecycle with no informer at all:
+    start-up, /api/context reporting the bundle mode, and the shutdown that asks
+    the client to stop informers it never ran."""
+    opened = open_app(tmp_path)
+    with opened as c:
+        ctx = c.get("/api/context", headers=READER).json()
+        assert ctx["connected"] and ctx["cacheMode"] == "bundle"
+        assert "warming" not in ctx          # no informers, nothing to warm
 
 
 def test_bundle_kube_refuses_writes(tmp_path):

@@ -87,6 +87,12 @@ a statement of intent, not a promise of dates.
   This closes what used to be listed under "left out" as *per-user authorization of reads*: reads now
   follow the user's own rights instead of the ServiceAccount's. Writes still act with the
   ServiceAccount (see *Per-namespace write scoping* below).
+- **Watch-based live updates**: one informer per resource (a paged LIST, then a WATCH stream) keeps an
+  in-process store fresh; reads no longer poll with LISTs. Falls back to the previous TTL behaviour with
+  `CACHE_MODE=ttl`, and to timed lists per resource when the RBAC forbids watching. While the cache
+  warms up, read endpoints and the diagnostics export answer `503 warming_up` instead of showing a
+  half-empty cluster, and per-user decisions made then fail closed and are retried within seconds;
+  a failing informer retries with a growing back-off and keeps serving its last good content.
 
 ## Next
 
@@ -94,7 +100,6 @@ a statement of intent, not a promise of dates.
   `ReferenceGrant` validation ("does this route actually have permission?", which would also let the
   listener certificate view check a certificate in another namespace; it is "Not checked" today); per-object event
   timeline; more "why is this broken?" explanations (the common reasons are covered today).
-- **Live updates**: `watch`-based updates instead of polling.
 - **Deep links** to Hubble, Grafana or Kiali for the selected route.
 - **ListenerSet support.** ListenerSets (standard channel since Gateway API v1.7) let other teams attach
   listeners to a Gateway. They are detected today (capabilities, read-only RBAC) but have no list, detail
@@ -146,6 +151,7 @@ These were considered and consciously deferred; each one is a candidate for a fu
                      • auth: none | trusted-proxy headers | verified JWT
 ```
 
-- **Backend**: Python, FastAPI, the official Kubernetes client, short TTL cache. Tolerates missing CRDs.
+- **Backend**: Python, FastAPI, the official Kubernetes client. Watch-mode informers keep an in-process
+  store fresh (TTL-cached LISTs remain available via `CACHE_MODE=ttl`). Tolerates missing CRDs.
 - **Frontend**: static single-page app (Alpine.js, Lucide icon files, handwritten CSS), no build step.
 - **Packaging**: one non-root image (`ghcr.io/liftway/gateway-api-ui`), Helm chart and plain manifests.

@@ -50,6 +50,20 @@ def _port(value: str | None) -> int:
     return port
 
 
+CACHE_MODES = ("watch", "ttl")
+
+
+def cache_mode(raw: str | None) -> str:
+    """CACHE_MODE: "watch" (informer-backed store, the default) or "ttl" (the previous
+    LIST-and-expire behaviour). Anything else refuses to start, so a typo cannot silently
+    pick a cache mode the operator did not mean."""
+    mode = (raw or "").strip().lower() or "watch"
+    if mode not in CACHE_MODES:
+        raise ConfigError(
+            f"CACHE_MODE must be one of {', '.join(CACHE_MODES)}, got {raw!r}")
+    return mode
+
+
 def cert_warn_days(raw: str | None) -> int:
     """CERT_EXPIRY_WARN_DAYS: whole days, 1 to 3650. Anything else refuses to start, so a typo
     cannot silently turn the expiry warning off."""
@@ -70,6 +84,7 @@ def cert_warn_days(raw: str | None) -> int:
 class Settings:
     auth: AuthConfig = field(default_factory=AuthConfig)
     cache_ttl: float = 5.0
+    cache_mode: str = "watch"
     write_enabled: bool = False
     write_allow_unauthenticated: bool = False
     trusted_origins: frozenset[str] = frozenset()
@@ -103,6 +118,7 @@ class Settings:
             auth=auth,
             visibility=visibility,
             cache_ttl=float(env.get("CACHE_TTL_SECONDS") or "5"),
+            cache_mode=cache_mode(env.get("CACHE_MODE")),
             write_enabled=env_bool(env.get("WRITE_ENABLED")),
             write_allow_unauthenticated=env_bool(env.get("WRITE_ALLOW_UNAUTHENTICATED")),
             trusted_origins=frozenset(o.lower().rstrip("/") for o in env_csv(env.get("TRUSTED_ORIGINS"))),

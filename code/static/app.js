@@ -362,10 +362,19 @@ function gatewayUI() {
       rate_limited: 'rate limited', server_error: 'server error', connection: 'connection failed', tls: 'TLS error', client_error: 'rejected', other: 'error' },
     errorClass(c) { return this.ERROR_CLASS[c] || 'error'; },
     incompleteShown() { return this.incomplete.length > 0 && !this.clusterDown() && !['diagnostics', 'learn'].includes(this.view); },
+    // the moment since which the view shows the last known state of something (watch cache, cluster does not answer)
+    staleSince() {
+      const times = this.incomplete.map(g => g.staleSince).filter(Boolean).sort();
+      return times.length ? new Date(times[0]) : null;
+    },
     incompleteText() {
       const seen = new Set();
-      const parts = this.incomplete.filter(g => !seen.has(g.resource) && seen.add(g.resource)).map(g => g.label + ' (' + this.errorClass(g.class) + ')');
-      return parts.join(', ') + (parts.length === 1 ? ' was' : ' were') + ' not read, so this view can be missing items. It is not the same as nothing being there.';
+      const gaps = this.incomplete.filter(g => !seen.has(g.resource) && seen.add(g.resource));
+      const names = rows => rows.map(g => g.label + ' (' + this.errorClass(g.class) + ')').join(', ');
+      const old = gaps.filter(g => g.staleSince), missing = gaps.filter(g => !g.staleSince), out = [];
+      if (old.length) out.push('You see the last known state from ' + this.staleSince().toLocaleTimeString() + ' of ' + names(old) + '. Later changes are not shown.');
+      if (missing.length) out.push(names(missing) + (missing.length === 1 ? ' was' : ' were') + ' not read, so this view can be missing items. It is not the same as nothing being there.');
+      return out.join(' ');
     },
     diagState(i) {
       return { ok: 'Readable', forbidden: 'Not allowed', error: 'Error', absent: i.required ? 'Missing' : 'Not installed', unknown: 'Not checked' }[i.state] || 'Unknown';
@@ -729,6 +738,7 @@ function gatewayUI() {
     updatedLabel() {
       if (this.bundleMode()) return 'From bundle';
       if (!this.lastUpdated) return 'Loading…';
+      if (this.staleSince()) return 'Not up to date';
       const s = Math.max(0, Math.round((this.now - this.lastUpdated) / 1000));
       if (s < 5) return 'Updated just now';
       if (s < 60) return `Updated ${s}s ago`;
@@ -740,6 +750,7 @@ function gatewayUI() {
         return this.ctx.bundle.exportedAt ? 'Bundle exported at ' + this.fullDate(this.ctx.bundle.exportedAt)
                                           : 'Read from a diagnostics bundle';
       }
+      if (this.staleSince()) return 'The cluster has not answered since ' + this.staleSince().toLocaleTimeString();
       return this.lastUpdated ? 'Last refreshed at ' + new Date(this.lastUpdated).toLocaleTimeString() : '';
     },
     applyTheme(t) {

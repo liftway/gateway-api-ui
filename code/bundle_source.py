@@ -260,6 +260,10 @@ class BundleKube:
 
     in_cluster = False
     context_name = "diagnostics bundle"
+    # the informer machinery exists only on the live client: a bundle holds no
+    # live streams to stop or refresh, and /api/context reports the bundle mode
+    informers = None
+    cache_mode = "bundle"
 
     def __init__(self, data: Bundle) -> None:
         self.data = data
@@ -430,3 +434,11 @@ class BundleKube:
     def delete_object(self, kind: str, name: str, namespace: str | None) -> None:
         raise ValueError("This dashboard is showing a diagnostics bundle; "
                          "nothing can be deleted from it.")
+
+    # ----- informer machinery: harmless no-ops -----------------------------
+
+    def refresh_kind(self, kind: str) -> None:
+        """A bundle is a fixed picture of one past moment: nothing to re-list."""
+
+    def stop_informers(self) -> None:
+        """A bundle never ran informers; app shutdown calls this harmlessly."""

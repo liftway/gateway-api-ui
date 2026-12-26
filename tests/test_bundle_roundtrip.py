@@ -315,6 +315,8 @@ DIFFS = """
    data, not as text; `raw` is compared exactly.
 7. every answer: a certificate's `secondsLeft` counts down from the wall clock, so
    two answers read seconds apart cannot match; it is compared by the hour.
+8. /api/context: `cacheMode` names how the listing is served ("ttl" live, "bundle"
+   in an export) and is dropped on both sides before comparing.
 """
 
 
@@ -346,6 +348,9 @@ def normalize(path: str, body, side: str):
     object detail can be compared exactly, YAML text included.
     """
     body = _bucket_seconds_left(_drop_bookkeeping(body))
+    if path == "/api/context":
+        # the two sides run different cache modes by design (diff 8); compared without it
+        body = {k: v for k, v in body.items() if k != "cacheMode"}
     if path == "/api/context" and side == "bundle":                       # 1
         body = {**body, "context": "fake"}
         body.pop("bundle", None)
